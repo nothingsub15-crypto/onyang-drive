@@ -609,6 +609,15 @@ def main():
     check('buildBloom' in src_r and 'RRTAndODTFit' in src_r and 'toSRGB' in src_r and 'HalfFloatType' in src_r
           and 'RND.bloomStrength' in src_r and 'canvas.style.filter' in src_r and 'A3.sunHalo' in src,
           'round 4: quarter-res bloom pass (half-float HDR target, bright/blur/composite with ACES + sRGB), per-phase colour grade, sun halo')
+    # round 5 guards (MUST A: tree canopies as leaf clumps)
+    check('function texFoliage' in src_tex and 'function texLeafCard' in src_tex and 'dense inner leaf mass' in src_tex
+          and 'ragged leafy rim' in src_tex,
+          'round 5: dense leaf-cluster card atlas (solid leaf mass + ragged rim) and opaque foliage tile for the core blobs')
+    check('round-5 leaf clump card' in src_w and 'tangent to the canopy shell' in src_w and 'map: texLeafCard(), alphaTest: 0.36' in src_w
+          and 'var BSC = 0.40' in src_w and 'map: texFoliage()' in src_w,
+          'round 5: leaf-clump cards face outward on a ragged shell around shrunken foliage-tiled core blobs (BSC 0.40, alphaTest 0.36)')
+    check('bare branches stay under the crown' in src_w and 'W3.stats.bareLeafy = true' in src_w and 'W3.stats.leafClumps = true' in src_w,
+          'round 5: no leafless trees — former bare trees keep branches under a leafy canopy; clump cards tracked in stats')
     # headless 3D init does not touch WebGL (OD.lighting reports defaults without renderer)
     check(ctxd.eval('OD.RND.ready') is False, 'logic-only init keeps the WebGL renderer uninitialised (headless-safe)')
 

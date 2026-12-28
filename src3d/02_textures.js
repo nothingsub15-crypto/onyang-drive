@@ -145,7 +145,8 @@ function texDrain() {
   g.strokeStyle = '#6c7074'; g.lineWidth = 3; g.strokeRect(1.5, 1.5, 61, 45);
   return cvTex(k.c, true, false);
 }
-/* leaf-cluster card atlas (2x2 variants of small leaves, white so vertex colour tints them) */
+/* leaf-cluster card atlas (2x2 variants of dense small-leaf clumps, white so vertex colour tints them);
+   round 5: a solid overlapping leaf mass with a ragged leafy rim (was a sparse stipple of leaves that showed the core blob through) */
 var _TEX_LEAF = null;
 function texLeafCard() {
   if (_TEX_LEAF) { return _TEX_LEAF; }
@@ -153,29 +154,74 @@ function texLeafCard() {
   g.clearRect(0, 0, S, S);
   for (var q = 0; q < 4; q++) {
     var ox = (q % 2) * 128, oy = Math.floor(q / 2) * 128, cx = ox + 64, cy = oy + 64;
-    // fine-grained leaf mass: many small overlapping leaves fill the middle, larger ones break up the rim
-    for (var i = 0; i < 165; i++) {
-      var rim = i >= 130;
+    // a few dark twigs through the middle (seen in the gaps between leaves)
+    g.strokeStyle = 'rgba(120,120,120,0.9)'; g.lineWidth = 1.6;
+    for (var tw = 0; tw < 4; tw++) {
+      var ta = tw * 1.57 + rnd1(q * 7.7 + tw * 2.1) * 1.0, tl = 30 + rnd1(q * 3.1 + tw) * 16;
+      g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + Math.cos(ta) * tl, cy + Math.sin(ta) * tl); g.stroke();
+    }
+    // dense inner leaf mass: 310 overlapping elliptical leaves fill the core ellipse almost solid
+    for (var i = 0; i < 310; i++) {
       var an = rnd1(q * 31.7 + i * 3.13) * 6.283;
-      var rd = Math.pow(rnd1(q * 17.3 + i * 5.7), 0.5) * (rim ? 54 : 47);
+      var rd = Math.pow(rnd1(q * 17.3 + i * 5.7), 0.42) * 45;
       var lx = cx + Math.cos(an) * rd, ly = cy + Math.sin(an) * rd * 0.94;
       var rot = rnd1(q * 7.1 + i * 2.7) * 3.14;
-      var lw = (rim ? 4.0 : 2.4) + rnd1(q * 3.3 + i * 8.1) * (rim ? 3.2 : 2.2), lh = (rim ? 2.6 : 1.6) + rnd1(q * 9.9 + i) * (rim ? 2.0 : 1.4);
-      var br = 220 + Math.floor(rnd1(q * 5.5 + i * 1.9) * 35 - (ly - cy) * 0.16);
-      if (br > 255) { br = 255; } if (br < 192) { br = 192; }
+      var lw = 3.2 + rnd1(q * 3.3 + i * 8.1) * 2.6, lh = 2.0 + rnd1(q * 9.9 + i) * 1.5;
+      var br = 206 + Math.floor(rnd1(q * 5.5 + i * 1.9) * 49 - (ly - cy) * 0.22);
+      if (br > 255) { br = 255; } if (br < 168) { br = 168; }
       g.save(); g.translate(lx, ly); g.rotate(rot);
       g.fillStyle = 'rgb(' + br + ',' + br + ',' + br + ')';
       g.beginPath(); g.ellipse(0, 0, lw, lh, 0, 0, 6.283); g.fill();
       g.restore();
     }
-    // a few dark gaps inside the mass for depth
-    for (var gd = 0; gd < 10; gd++) {
-      var ga = rnd1(q * 13.1 + gd * 4.7) * 6.283, gr2 = rnd1(q * 7.7 + gd * 2.1) * 42;
-      g.fillStyle = 'rgba(172,172,172,0.55)';
-      g.beginPath(); g.ellipse(cx + Math.cos(ga) * gr2, cy + Math.sin(ga) * gr2 * 0.94, 2.8, 1.8, ga, 0, 6.283); g.fill();
+    // ragged leafy rim: leaves poking out past the core ellipse
+    for (var r2 = 0; r2 < 95; r2++) {
+      var ra = rnd1(q * 23.1 + r2 * 4.71) * 6.283;
+      var rr2 = 42 + rnd1(q * 13.3 + r2 * 2.9) * 13;
+      var rx2 = cx + Math.cos(ra) * rr2, ry2 = cy + Math.sin(ra) * rr2 * 0.94;
+      var rot2 = ra + (rnd1(q * 5.9 + r2 * 3.3) - 0.5) * 1.9;
+      var lw2 = 3.0 + rnd1(q * 4.1 + r2 * 6.7) * 2.4, lh2 = 1.8 + rnd1(q * 8.3 + r2 * 1.7) * 1.3;
+      var br2 = 212 + Math.floor(rnd1(q * 6.7 + r2 * 2.3) * 43);
+      g.save(); g.translate(rx2, ry2); g.rotate(rot2);
+      g.fillStyle = 'rgb(' + br2 + ',' + br2 + ',' + br2 + ')';
+      g.beginPath(); g.ellipse(0, 0, lw2, lh2, 0, 0, 6.283); g.fill();
+      g.restore();
+    }
+    // a few darker gaps inside the mass for depth
+    for (var gd = 0; gd < 16; gd++) {
+      var ga = rnd1(q * 13.1 + gd * 4.7) * 6.283, gr2 = rnd1(q * 7.7 + gd * 2.1) * 38;
+      g.fillStyle = 'rgba(118,118,118,0.75)';
+      g.beginPath(); g.ellipse(cx + Math.cos(ga) * gr2, cy + Math.sin(ga) * gr2 * 0.94, 3.6, 2.2, ga, 0, 6.283); g.fill();
     }
   }
-  var t = cvTex(k.c, true, false); t.anisotropy = 4; _TEX_LEAF = t; return t;
+  var t = cvTex(k.c, true, false); t.anisotropy = 8; _TEX_LEAF = t; return t;
+}
+/* dense foliage tile (round 5): opaque overlapping leaves in grey levels, tinted by the canopy vertex colour and
+   mapped onto the shrunken interior core blobs so any gap between the leaf cards reads as leafy mass, not a smooth blob */
+var _TEX_FOLIAGE = null;
+function texFoliage() {
+  if (_TEX_FOLIAGE) { return _TEX_FOLIAGE; }
+  var S = 128, k = mkCv(S, S), g = k.g;
+  g.fillStyle = 'rgb(96,96,96)'; g.fillRect(0, 0, S, S);
+  for (var i = 0; i < 520; i++) {
+    var lx = rnd1(i * 3.71 + 1.3) * S, ly = rnd1(i * 5.17 + 2.9) * S, rot = rnd1(i * 2.33) * 3.14;
+    var lw = 3.8 + rnd1(i * 7.31) * 4.2, lh = 2.2 + rnd1(i * 4.91) * 2.4;
+    var br = 128 + Math.floor(rnd1(i * 6.13 + 0.7) * 124);
+    if (br > 253) { br = 253; }
+    g.fillStyle = 'rgb(' + br + ',' + br + ',' + br + ')';
+    for (var ox = -1; ox <= 1; ox++) {
+      for (var oy = -1; oy <= 1; oy++) {
+        g.save(); g.translate(lx + ox * S, ly + oy * S); g.rotate(rot);
+        g.beginPath(); g.ellipse(0, 0, lw, lh, 0, 0, 6.283); g.fill(); g.restore();
+      }
+    }
+  }
+  // small dark pockets between leaves for depth
+  for (var d = 0; d < 90; d++) {
+    g.fillStyle = 'rgba(60,60,60,0.55)';
+    g.beginPath(); g.ellipse(rnd1(d * 4.3 + 2) * S, rnd1(d * 6.7 + 5) * S, 1.8, 1.1, rnd1(d * 3.1) * 3.14, 0, 6.283); g.fill();
+  }
+  var t = cvTex(k.c, true, true); t.anisotropy = 4; _TEX_FOLIAGE = t; return t;
 }
 function texRoofTile() {
   var k = mkCv(256, 256), g = k.g;
