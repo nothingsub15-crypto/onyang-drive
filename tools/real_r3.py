@@ -149,7 +149,7 @@ async def main():
         await pg.evaluate("OD.placeCar(%f, %f, %f)" % (v3[0], v3[1], v3[2])); await pg.wait_for_timeout(500)
         await pg.screenshot(path=SH + "real_r3_apartment.png")
         n_apt = await pg.evaluate("OD.M.fill.filter(function(f){return f.t===2}).length")
-        check(n_apt == 13, "mid-rise apartment blocks in the fill list (%d)" % n_apt)
+        check(8 <= n_apt <= 14, "mid-rise apartment blocks in the fill list (%d; round 6 slabs are larger 15-25 floors so fewer fit)" % n_apt)
 
         ops = await pg.evaluate("OD.G.ops.length")
         check(ops < 6000, "desktop last frame ops under 6000 (%d)" % ops)

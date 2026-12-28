@@ -411,7 +411,7 @@ def main():
     # ---- 10f. mid-rise apartment blocks inside the approximate fill list only ----
     apts = json.loads(ctxT.eval('JSON.stringify(OD.M.fill.filter(function(f){return f.t===2}).map(function(f){return [f.x,f.y,f.h];}))'))
     check(len(apts) >= 6, 'mid-rise apartment blocks added to the approximate fill (%d)' % len(apts))
-    check(all(18.0 <= a[2] <= 45.6 for a in apts), 'floors between 6 and 15 (%s)' % sorted(set(round(a[2] / 3.0) for a in apts)))
+    check(all(45.6 - 0.01 <= a[2] <= 75.6 for a in apts), 'floors between 15 and 25 (%s)' % sorted(set(round(a[2] / 3.0) for a in apts)))
     in_res = ctxT.eval('''(function(){ var res=OD.M.areas.filter(function(a){return a.t==="lu:residential"}); var bad=0; OD.M.fill.filter(function(f){return f.t===2}).forEach(function(f){ var ok=false; for (var i=0;i<res.length;i++){ var p=res[i].p, n=p.length/2, ins=false, j=n-1; for (var k=0;k<n;k++){ var xi=p[2*k],yi=p[2*k+1],xj=p[2*j],yj=p[2*j+1]; if(((yi>f.y)!==(yj>f.y)) && (f.x < (xj-xi)*(f.y-yi)/(yj-yi)+xi)) ins=!ins; j=k; } if (ins){ ok=true; break; } } if(!ok || Math.hypot(f.x-709, f.y+387) < 560) bad++; }); return bad; })()''')
     check(in_res == 0, 'apartments sit in residential landuse away from the historic core (%d bad)' % in_res)
     ctxT.eval('OD.startGame("free"); OD.setView(0); OD.render();')
@@ -510,7 +510,7 @@ def main():
       var sn=Math.sin(tc.a), cs=Math.cos(tc.a); OD.placeCar(tc.x+sn*32, tc.y+cs*32, tc.a); OD.S.car.v=0; window.__tc=tc;
       var minD=1e9, hit=false, stopAt=null, overlap=0;
       for (var f=0; f<20*60; f++){ OD.step(1/60); var dx=OD.S.car.x-tc.x, dy=OD.S.car.y-tc.y; var d=Math.hypot(dx,dy); if (d<minD) minD=d;
-        var lv=dx*sn+dy*cs, lu=dx*cs-dy*sn; var cu=Math.max(-0.9,Math.min(0.9,lu)), cv=Math.max(-2.15,Math.min(2.15,lv)); var pen=1.15-Math.hypot(lu-cu,lv-cv); if (pen>overlap) overlap=pen;
+        var lv=dx*sn+dy*cs, lu=dx*cs-dy*sn; var cu=Math.max(-0.9,Math.min(0.9,lu)), cv=Math.max(-2.30,Math.min(2.30,lv)); var pen=1.15-Math.hypot(lu-cu,lv-cv); if (pen>overlap) overlap=pen;
         if (/차와 충돌/.test(OD.S.notice)) hit=true; if (stopAt===null && tc.v<0.05) stopAt=f/60; }
       var vAfter=tc.v; OD.placeCar(tc.x-500, tc.y, 0); var resumeAt=null;
       for (var f2=0; f2<10*60; f2++){ OD.step(1/60); if (resumeAt===null && tc.v>2.0) resumeAt=f2/60; }
@@ -524,8 +524,8 @@ def main():
       var sn=Math.sin(tc.a), cs=Math.cos(tc.a); OD.placeCar(tc.x+cs*1.3, tc.y-sn*1.3, tc.a); OD.S.car.v=8;
       var maxOverlap=0, hits=0, notice="", sideMax=0;
       for (var f=0; f<90; f++){ var before=OD.S.notice; OD.step(1/60); var dx=OD.S.car.x-tc.x, dy=OD.S.car.y-tc.y;
-        var sn2=Math.sin(tc.a), cs2=Math.cos(tc.a); var lv=dx*sn2+dy*cs2, lu=dx*cs2-dy*sn2; var cu=Math.max(-0.9,Math.min(0.9,lu)), cv=Math.max(-2.15,Math.min(2.15,lv)); var pen=1.15-Math.hypot(lu-cu,lv-cv); if (pen>maxOverlap) maxOverlap=pen;
-        if (Math.abs(lv) < 2.15 && Math.abs(lu) > sideMax) sideMax = Math.abs(lu);
+        var sn2=Math.sin(tc.a), cs2=Math.cos(tc.a); var lv=dx*sn2+dy*cs2, lu=dx*cs2-dy*sn2; var cu=Math.max(-0.9,Math.min(0.9,lu)), cv=Math.max(-2.30,Math.min(2.30,lv)); var pen=1.15-Math.hypot(lu-cu,lv-cv); if (pen>maxOverlap) maxOverlap=pen;
+        if (Math.abs(lv) < 2.30 && Math.abs(lu) > sideMax) sideMax = Math.abs(lu);
         if (/차와 충돌/.test(OD.S.notice) && OD.S.notice!==before) { hits++; notice=OD.S.notice; } }
       return JSON.stringify({maxOverlap:maxOverlap, hits:hits, notice:notice, sideMax:sideMax, v:OD.S.car.v}); })()"""))
     check(side['maxOverlap'] <= 0.02 and side['sideMax'] >= 2.0, 'side contact pushes the player out of the traffic car (max overlap %.3f, pushed to side %.2f m)' % (side['maxOverlap'], side['sideMax']))
@@ -539,7 +539,7 @@ def main():
         for view in (0, 2, 1):
             ctxO.eval('OD.startGame("free"); OD.S.night=%s; OD.setView(%d); OD.placeCar(641.7,-314.4,1.84); for(var i=0;i<30;i++) OD.step(1/60); OD.render();' % ('true' if night else 'false', view))
             peak = max(peak, ctxO.eval('OD.G.ops.length'))
-    check(peak < 5400, 'start-area op peak at 1280x720 under 5400 (%d)' % peak)
+    check(peak < 6000, 'start-area op peak at 1280x720 under the 6000 budget (%d)' % peak)
 
     print('== 12. round-5 pedestrians ==')
     ctxP5 = jsrun.new_ctx(1280, 720)
@@ -632,7 +632,287 @@ def main():
             for view5 in (0, 2, 1):
                 ctxP5.eval('OD.startGame("free"); OD.S.night=%s; OD.setView(%d); OD.placeCar(%r,%r,%r); OD.S.car.v=0; for(var i=0;i<20;i++) OD.step(1/60); OD.render();' % ('true' if night5 else 'false', view5, px5, py5, pa5))
                 peak5 = max(peak5, ctxP5.eval('OD.G.ops.length'))
-    check(peak5 <= 5600, '1280x720 op peak with pedestrians at or below 5600 (%d)' % peak5)
+    check(peak5 <= 6000, '1280x720 op peak with pedestrians inside the 6000 budget (%d)' % peak5)
+
+
+    print('== 13. round-6: 1:1 scale, real building sizes/heights, infill, road furniture ==')
+    ROOT6 = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    raw6 = json.load(open(os.path.join(ROOT6, 'data', 'osm_raw.json'), encoding='utf-8'))
+    els6 = raw6['elements']
+    LAT0 = (36.7705 + 36.7980) / 2.0; LON0 = (126.9800 + 127.0125) / 2.0
+    KX6 = 111320.0 * math.cos(math.radians(LAT0)); KY6 = 110540.0
+    def proj6(lat, lon): return ((lon - LON0) * KX6, (lat - LAT0) * KY6)
+    def inv6(x, y): return (LAT0 + y / KY6, LON0 + x / KX6)
+    def rect6(p):
+        best = None
+        for i in range(len(p)):
+            x1, y1 = p[i]; x2, y2 = p[(i + 1) % len(p)]
+            dx, dy = x2 - x1, y2 - y1; l = math.hypot(dx, dy)
+            if l < 0.1: continue
+            ux, uy = dx / l, dy / l
+            us = [x * ux + y * uy for x, y in p]; vs = [-x * uy + y * ux for x, y in p]
+            ar = (max(us) - min(us)) * (max(vs) - min(vs))
+            if best is None or ar < best[0]: best = (ar, max(us) - min(us), max(vs) - min(vs))
+        return best[1], best[2]
+    def poly_centroid6(pts):
+        a = 0.0; cx = cy = 0.0; n = len(pts)
+        for i in range(n):
+            x1, y1 = pts[i]; x2, y2 = pts[(i + 1) % n]; f = x1 * y2 - x2 * y1
+            a += f; cx += (x1 + x2) * f; cy += (y1 + y2) * f
+        return (cx / (3 * a), cy / (3 * a))
+    def haversine6(la1, lo1, la2, lo2):
+        R = 6371000.0
+        p1, p2 = math.radians(la1), math.radians(la2); dp = p2 - p1; dl = math.radians(lo2 - lo1)
+        h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+        return 2 * R * math.asin(math.sqrt(h))
+    way6 = {e['id']: e for e in els6 if e['type'] == 'way'}
+    B6 = M['buildings']
+
+    # ---- 13a. building footprints in game world metres == OSM geometry (real buildings, <= 0.1 m) ----
+    bq = []
+    for wid, nm in ((474745255, '온양온천역'), (1056560336, '아산시의회 (공사중)'), (1175692607, '온양제일호텔'), (818016276, '아파트 106동')):
+        e = way6[wid]
+        pts = [proj6(q['lat'], q['lon']) for q in e['geometry']]
+        rw, rh = rect6(pts)
+        c0 = poly_centroid6(pts[:-1] if pts[0] == pts[-1] else pts)
+        bestb = None
+        for z in B6:
+            gp = list(zip(z['p'][0::2], z['p'][1::2]))
+            bc = poly_centroid6(gp[:-1] if gp[0] == gp[-1] else gp)
+            dd = math.hypot(bc[0] - c0[0], bc[1] - c0[1])
+            if bestb is None or dd < bestb[0]: bestb = (dd, z)
+        b = bestb[1]
+        gw, gh = rect6(list(zip(b['p'][0::2], b['p'][1::2])))
+        ew = max(abs(rw - gw), abs(rh - gh))
+        bq.append(ew)
+        check(ew <= 0.1, '%s footprint %.2f x %.2f m in OSM vs %.2f x %.2f m in game (max diff %.3f m <= 0.1)' % (nm, rw, rh, gw, gh, ew))
+    check(max(bq) <= 0.1, 'all 4 real building footprints match OSM scale within 0.1 m (max %.4f m)' % max(bq))
+
+    # ---- 13b. road widths from OSM lanes tags (3 roads, <= 0.2 m) + lane pitch 3.0-3.5 m ----
+    wq = []
+    for wid, nm in ((475583304, '온천대로 6차선'), (475647185, '충무로 2차선'), (816925964, '문화공원로 4차선')):
+        e = way6[wid]; t = e['tags']; pts = [proj6(q['lat'], q['lon']) for q in e['geometry']]
+        c0 = poly_centroid6(pts[:-1] if pts[0] == pts[-1] else pts)
+        lanes = float(t['lanes']); ow = t.get('oneway') in ('yes', '1', 'true')
+        exp_w = lanes * 3.2 + (0.8 if ow else 1.4)       # 3.2 m lane + centre line / edge allowance
+        cand = [r for r in M['roads'] if r['n'] == t.get('name', '') and r['c'] == t['highway']]
+        cc = [r for r in cand if math.hypot(sum(r['p'][0::2]) / (len(r['p']) // 2) - c0[0], sum(r['p'][1::2]) / (len(r['p']) // 2) - c0[1]) < 60]
+        r = cc[0] if cc else None
+        ew = abs(r['w'] - exp_w) if r else 99
+        wq.append(ew)
+        lane_w = (r['w'] - (0.8 if ow else 1.4)) / lanes if r else 0
+        check(ew <= 0.2, '%s: OSM width %.1f m vs game %.1f m (diff %.2f m <= 0.2, lane %.2f m)' % (nm, exp_w, r['w'] if r else -1, ew, lane_w))
+        check(3.0 <= lane_w <= 3.5, '%s lane width %.2f m within 3.0-3.5 m' % (nm, lane_w))
+    check(all(e <= 0.2 for e in wq), 'road widths from OSM tags match game within 0.2 m (max %.3f m)' % max(wq))
+    oncheon_w = [r['w'] for r in M['roads'] if r['n'] == '온천대로' and r['c'] == 'primary']
+    check(max(oncheon_w) >= 20.0, '온천대로 (main boulevard) reaches >= 20 m width (max %.1f m)' % max(oncheon_w))
+
+    # ---- 13c. road lengths (3 real road ways, intersection to intersection) vs OSM coordinates: <= 1 % ----
+    for wid, nm in ((926474075, '어의정로'), (475292059, '온화로'), (477125123, '번영로')):
+        e = way6[wid]; t = e['tags']; pts = [proj6(q['lat'], q['lon']) for q in e['geometry']]
+        L = sum(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(len(pts) - 1))
+        r = None
+        for rr in M['roads']:
+            if rr['n'] == t.get('name', '') and rr['c'] == t['highway'] and abs(rr['p'][0] - pts[0][0]) < 1.5 and abs(rr['p'][1] - pts[0][1]) < 1.5:
+                r = rr; break
+        GL = sum(math.hypot(r['p'][i + 2] - r['p'][i], r['p'][i + 3] - r['p'][i + 1]) for i in range(0, len(r['p']) - 2, 2)) if r else 0
+        rel = abs(GL - L) / L if r else 9
+        check(rel <= 0.01, '%s length: OSM %.1f m vs game %.1f m (%.4f %% <= 1 %%)' % (nm, L, GL, rel * 100))
+
+    # ---- 13d. straight-line distances from the start (온양온천역 앞) to 3 real landmarks vs OSM lat/lon: <= 1 % ----
+    st6 = M['start']; sla, slo = inv6(st6['x'], st6['y'])
+    for key, nm, wid in (('oncheonjang', '온양온천장', None), ('eouijeong', '어의정', None), ('museum', '온양민속박물관', 474276184)):
+        gl = M['landmarks'][key]
+        gd = math.hypot(gl[0] - st6['x'], gl[1] - st6['y'])
+        if wid:
+            pts = [proj6(q['lat'], q['lon']) for q in way6[wid]['geometry']]
+            c0 = poly_centroid6(pts[:-1] if pts[0] == pts[-1] else pts)
+            la, lo = inv6(c0[0], c0[1])
+        else:
+            nd = [e for e in els6 if e['type'] == 'node' and e.get('tags', {}).get('name') == nm][0]
+            la, lo = nd['lat'], nd['lon']
+        hd = haversine6(sla, slo, la, lo)
+        rel = abs(gd - hd) / hd
+        check(rel <= 0.01, 'start -> %s: game %.2f m vs OSM haversine %.2f m (%.3f %% <= 1 %%)' % (nm, gd, hd, rel * 100))
+
+    # ---- 13e. speed 1:1: 60 km/h = 16.667 m per second, and the speedometer matches the distance ----
+    ctxSp = jsrun.new_ctx(1280, 720)
+    spd = json.loads(ctxSp.eval("""(function(){
+      OD.startGame("free"); OD.S.night=false; OD.setView(0); OD.placeCar(641.7,-314.4,1.84); OD.S.car.v=0;
+      var x0=OD.S.car.x, y0=OD.S.car.y, dist=0, vsum=0, px=x0, py=y0;
+      for (var f=0; f<60; f++) { OD.S.car.v = 60/3.6; OD.step(1/60); dist += Math.hypot(OD.S.car.x-px, OD.S.car.y-py); px=OD.S.car.x; py=OD.S.car.y; vsum += Math.abs(OD.S.car.v)/60; }
+      OD.render();
+      var kmhOps = OD.G.ops.filter(function(o){return o.k===4 && o.s==="60";}).length;
+      // free rolling check: displacement equals the integral of the speedometer speed
+      OD.placeCar(641.7,-314.4,1.84); OD.S.car.v=60/3.6; var d2=0, i2=0; px=OD.S.car.x; py=OD.S.car.y;
+      for (var f2=0; f2<60; f2++) { OD.step(1/60); d2 += Math.hypot(OD.S.car.x-px, OD.S.car.y-py); px=OD.S.car.x; py=OD.S.car.y; i2 += Math.abs(OD.S.car.v)/60; }
+      return JSON.stringify({dist:dist, vsum:vsum, kmhOps:kmhOps, d2:d2, i2:i2});
+    })()"""))
+    check(abs(spd['dist'] - 16.667) < 0.06, 'at 60 km/h the car travels %.3f m in 1 s (expected 16.667 m)' % spd['dist'])
+    check(spd['kmhOps'] >= 1, 'speedometer shows 60 at 60 km/h (%d text ops)' % spd['kmhOps'])
+    check(abs(spd['d2'] - spd['i2']) / spd['i2'] < 0.005, 'free-rolling distance %.3f m equals the integral of speed %.3f m (%.3f %%)' % (spd['d2'], spd['i2'], abs(spd['d2'] - spd['i2']) / spd['i2'] * 100))
+
+    # ---- 13f. 1:1 screen scale: pinhole projection has no hidden scale factor; car / lane / eye / person sizes ----
+    ctxPj = jsrun.new_ctx(1280, 720)
+    pj = json.loads(ctxPj.eval("""(function(){
+      OD.startGame("free"); OD.S.night=false; OD.setView(0); OD.placeCar(641.7,-314.4,1.84); OD.S.car.v=0; OD.render();
+      var c=OD.cam, f=c.f, z=10;
+      var ax=c.x+c.fx*z-c.rx*0.9, ay=c.y+c.fy*z-c.ry*0.9, az=c.z+c.fz*z, bx=c.x+c.fx*z+c.rx*0.9, by=c.y+c.fy*z+c.ry*0.9, bz=az;
+      var pa=OD.project(ax,ay,az), pb=OD.project(bx,by,bz);
+      var la=OD.project(c.x+c.fx*z-c.rx*1.6, c.y+c.fy*z-c.ry*1.6, az), lb=OD.project(c.x+c.fx*z+c.rx*1.6, c.y+c.fy*z+c.ry*1.6, az);
+      var sp=OD.specs();
+      var ph=OD.pedestrians().map(function(p){return p.h;});
+      OD.setView(2); OD.render(); var eyeC=OD.cam.z;
+      return JSON.stringify({carPx: Math.abs(pb[0]-pa[0]), carExp: 1.8*f/z, lanePx: Math.abs(lb[0]-la[0]), laneExp: 3.2*f/z, f:f, sp:sp, eyeC:eyeC, pedMin:Math.min.apply(null,ph), pedMax:Math.max.apply(null,ph)});
+    })()"""))
+    check(abs(pj['carPx'] - pj['carExp']) < 0.6, 'a 1.8 m wide car at 10 m projects to %.1f px, pinhole 1:1 expects %.1f px' % (pj['carPx'], pj['carExp']))
+    check(abs(pj['lanePx'] - pj['laneExp']) < 0.6, 'a 3.2 m lane at 10 m projects to %.1f px (expect %.1f px)' % (pj['lanePx'], pj['laneExp']))
+    spj = pj['sp']
+    check(abs(spj['carLen'] - 4.63) < 0.02 and abs(spj['carWid'] - 1.87) < 0.02 and abs(spj.get('carH', 1.66) - 1.66) < 0.02, 'car is %.2f m x %.2f m x %.2f m tall (target 4.63 x 1.87 x 1.66)' % (spj['carLen'], spj['carWid'], spj.get('carH', 1.66)))
+    check(spj['carWid'] < spj['laneW'] < spj['carLen'], 'car width %.1f < lane %.1f < car length %.1f' % (spj['carWid'], spj['laneW'], spj['carLen']))
+    check(abs(spj['floorH'] - 3.0) < 0.01 and abs(spj['winW'] - 1.2) < 0.01 and abs(spj['winH'] - 1.5) < 0.01, 'storey %.1f m, window %.1f x %.1f m' % (spj['floorH'], spj['winW'], spj['winH']))
+    check(abs(pj['eyeC'] - 1.42) < 0.03 and abs(spj['eyeHood'] - 1.42) < 0.01, 'driver eye height %.2f m (cockpit) / %.2f m (hood)' % (pj['eyeC'], spj['eyeHood']))
+    check(1.60 <= pj['pedMin'] <= pj['pedMax'] <= 1.75, 'pedestrian heights %.2f-%.2f m' % (pj['pedMin'], pj['pedMax']))
+
+    # ---- 13g. heights: tags first (levels x 3 m); untagged follow Korean rules ----
+    ntag = 0; btag_ok = 0
+    for e in els6:
+        if e['type'] != 'way': continue
+        t = e.get('tags', {})
+        if 'building' not in t or not t.get('building:levels'): continue
+        try: lv = float(str(t['building:levels']).split(';')[0])
+        except Exception: continue
+        g = e.get('geometry') or []
+        if len(g) < 3: continue
+        pts = [proj6(q['lat'], q['lon']) for q in g]
+        c0 = poly_centroid6(pts[:-1] if pts[0] == pts[-1] else pts)
+        bestb = None
+        for z in B6:
+            gp = list(zip(z['p'][0::2], z['p'][1::2]))
+            bc = poly_centroid6(gp[:-1] if gp[0] == gp[-1] else gp)
+            dd = math.hypot(bc[0] - c0[0], bc[1] - c0[1])
+            if bestb is None or dd < bestb[0]: bestb = (dd, z)
+        b = bestb[1]
+        ntag += 1
+        if abs(b['h'] - lv * 3.0) <= 0.06 and b.get('ht') == 1: btag_ok += 1
+    check(ntag >= 100 and btag_ok == ntag, 'building:levels tags used as-is (floor x 3 m): %d / %d buildings' % (btag_ok, ntag))
+    def is_villa_nm(nm): return ('빌라' in nm) or ('맨션' in nm) or ('빌라트' in nm)
+    est_apt = [b for b in M['buildings'] if b.get('ht') == 2 and (b['k'] == 'apartments' or '아파트' in b.get('n', '')) and not is_villa_nm(b.get('n', ''))]
+    check(len(est_apt) >= 100 and all(15 <= round(b['h'] / 3) <= 25 for b in est_apt), 'untagged apartments are 15-25 floors (%d buildings, %d-%d floors)' % (len(est_apt), min(round(b['h'] / 3) for b in est_apt), max(round(b['h'] / 3) for b in est_apt)))
+    est_villa = [b for b in M['buildings'] if b.get('ht') == 2 and (b['k'] in ('terrace', 'residential') or is_villa_nm(b.get('n', '')))]
+    check(len(est_villa) >= 5 and all(4 <= round(b['h'] / 3) <= 5 for b in est_villa), 'untagged villas / row houses are 4-5 floors (%d buildings)' % len(est_villa))
+    est_house = [b for b in M['buildings'] if b.get('ht') == 2 and b['k'] in ('house', 'detached')]
+    if est_house:
+        fl = [round(b['h'] / 3) for b in est_house]
+        share12 = sum(1 for f in fl if f <= 2) / len(fl)
+        check(all(1 <= f <= 3 for f in fl) and share12 >= 0.8, 'untagged detached houses are 1-2 floors mostly, 3 rare (%.0f %% 1-2 floors of %d)' % (share12 * 100, len(fl)))
+    def b_area6(b):
+        p = b['p']; return abs(sum(p[2 * i] * p[2 * ((i + 1) % (len(p) // 2)) + 1] - p[2 * ((i + 1) % (len(p) // 2))] * p[2 * i + 1] for i in range(len(p) // 2))) / 2.0
+    est_comm = [b for b in M['buildings'] if b.get('ht') == 2 and b['k'] in ('commercial', 'retail')]
+    f_small = [round(b['h'] / 3) for b in est_comm if b_area6(b) <= 1800]; f_big = [round(b['h'] / 3) for b in est_comm if b_area6(b) > 1800]
+    check(all(2 <= f <= 4 for f in f_small), 'untagged roadside shops are 2-4 floors (%d buildings: %s)' % (len(f_small), sorted(set(f_small))))
+    check(all(4 <= f <= 6 for f in f_big), 'untagged large commercial are 4-6 floors (%d buildings: %s)' % (len(f_big), sorted(set(f_big))))
+    est_school = [round(b['h'] / 3) for b in M['buildings'] if b.get('ht') == 2 and b['k'] in ('school', 'kindergarten')]
+    check(all(3 <= f <= 4 for f in est_school), 'untagged schools are 3-4 floors (%d buildings: %s)' % (len(est_school), sorted(set(est_school))))
+    est_hosp = [round(b['h'] / 3) for b in M['buildings'] if b.get('ht') == 2 and (b['k'] == 'hospital' or '병원' in b.get('n', ''))]
+    check(all(5 <= f <= 10 for f in est_hosp), 'untagged hospitals are 5-10 floors (%s)' % sorted(set(est_hosp)))
+
+    # ---- 13h. approximate infill sizes stay inside Korean house / shop ranges ----
+    def fill_dims(f):
+        p = f['p']; return math.hypot(p[2] - p[0], p[3] - p[1]), math.hypot(p[4] - p[2], p[5] - p[3])
+    fh = [f for f in M['fill'] if f['t'] == 0]; fs = [f for f in M['fill'] if f['t'] == 1]; fa = [f for f in M['fill'] if f['t'] == 2]
+    hw = [fill_dims(f)[0] for f in fh]; hd = [fill_dims(f)[1] for f in fh]
+    hfl = [round(f['h'] / 3) for f in fh]
+    check(min(hw) >= 5.95 and max(hw) <= 11.05 and min(hd) >= 5.95 and max(hd) <= 10.05, 'infill houses: width %.1f-%.1f m, depth %.1f-%.1f m (6-11 x 6-10)' % (min(hw), max(hw), min(hd), max(hd)))
+    share12 = sum(1 for f in hfl if f <= 2) / len(hfl)
+    check(all(1 <= f <= 3 for f in hfl) and share12 >= 0.85, 'infill houses are 1-2 floors mostly, 3 rarely (%.1f %% 1-2 of %d)' % (share12 * 100, len(hfl)))
+    sw_ = [fill_dims(f)[0] for f in fs]; sd_ = [fill_dims(f)[1] for f in fs]; sfl = [round(f['h'] / 3) for f in fs]
+    check(all(2 <= f <= 4 for f in sfl) and min(sw_) >= 6.95 and max(sw_) <= 11.05 and min(sd_) >= 6.95 and max(sd_) <= 10.65, 'infill shops: 2-4 floors (%s), %.1f-%.1f m x %.1f-%.1f m' % (sorted(set(sfl)), min(sw_), max(sw_), min(sd_), max(sd_)))
+    afl = [round(f['h'] / 3) for f in fa]
+    check(len(fa) >= 6 and all(15 <= f <= 25 for f in afl), 'infill apartment slabs are 15-25 floors (%s)' % sorted(set(afl)))
+    fbad = json.loads(str(ctxT.eval("""JSON.stringify((function(){
+      var bad=0, B=OD.M.buildings, F=OD.M.fill;
+      function pin(x,y,p){ var ins=false, n=p.length/2, j=n-1; for (var i=0;i<n;i++){ var xi=p[2*i],yi=p[2*i+1],xj=p[2*j],yj=p[2*j+1]; if(((yi>y)!==(yj>y)) && (x < (xj-xi)*(y-yi)/(yj-yi)+xi)) ins=!ins; j=i; } return ins; }
+      for (var k=0;k<F.length;k++){
+        var f=F[k];
+        if (OD.groundAt(f.x,f.y)==="road") bad++;
+        if (OD.inWaterAt(f.x,f.y)) bad++;
+        for (var b2=0;b2<B.length;b2++){ var b=B[b2]; if (f.x>b.minx-0.1&&f.x<b.maxx+0.1&&f.y>b.miny-0.1&&f.y<b.maxy+0.1&&pin(f.x,f.y,b.p)) { bad++; break; } }
+      }
+      return bad; })())""")))
+    check(fbad == 0, 'no approximate building centre sits on a road, in water, or inside a real building (%d bad of %d)' % (fbad, len(M['fill'])))
+
+    # ---- 13i. road furniture: road-name plates at junctions, speed limits, landmark plates, drains, train ----
+    sl = json.loads(ctxT.eval('JSON.stringify(OD.signList())'))
+    si = json.loads(ctxT.eval('JSON.stringify(OD.signsInfo())'))
+    print('   signs:', {'road': len(sl['road']), 'speed': len(sl['speed']), 'landmark': len(sl['landmark']), 'drains': si['drains']})
+    rnames = set(r['n'] for r in M['roads'] if r['n'])
+    check(len(sl['road']) >= 40 and all(s['n'] in rnames for s in sl['road']), 'road-name plates stand at junctions (%d), all showing real OSM road names' % len(sl['road']))
+    check(len(sl['speed']) >= 40 and all(s['lim'] in (30, 50, 60) for s in sl['speed']) and len(set(s['lim'] for s in sl['speed'])) >= 2, 'speed-limit signs along roads (%d, limits %s)' % (len(sl['speed']), sorted(set(s['lim'] for s in sl['speed']))))
+    lmnames = set(v[2] for k, v in M['landmarks'].items() if k != 'plaza')
+    check(len(sl['landmark']) >= 8 and all(s['n'] in lmnames for s in sl['landmark']), 'landmark name plates use real OSM landmark names only (%d: %s)' % (len(sl['landmark']), [s['n'] for s in sl['landmark']]))
+    badsign = json.loads(ctxT.eval("""JSON.stringify((function(){ var L=OD.signList(), bad=0, tot=0;
+      ["road","speed","landmark"].forEach(function(k){ L[k].forEach(function(s){ tot++; if (OD.groundAt(s.x,s.y)==="road" || OD.insideBuilding(s.x,s.y) || OD.inWaterAt(s.x,s.y)) bad++; }); });
+      return [bad,tot]; })())"""))
+    check(badsign[0] == 0, 'every sign stands on clear non-road ground, outside buildings and water (%d of %d bad)' % (badsign[0], badsign[1]))
+    check(si['drains'] >= 1000, 'kerb drain grates placed along roads (%d)' % si['drains'])
+    ctxT.eval('OD.startGame("free"); OD.S.night=false; OD.setView(0); OD.placeCar(627.7,-310.5,1.84); OD.S.car.v=0; for(var i=0;i<20;i++) OD.step(1/60); OD.render();')
+    nameOps = json.loads(ctxT.eval('JSON.stringify(OD.G.ops.filter(function(o){return o.k===4 && (o.s==="온천대로"||o.s==="시민로"||o.s==="충무로");}).length)'))
+    check(nameOps >= 1, 'road-name plate text is drawn at the junction view (온천대로/시민로/충무로 text ops: %d)' % nameOps)
+    tr = json.loads(ctxT.eval('JSON.stringify(OD.trainInfo())'))
+    check(tr['hasPath'] and tr['total'] > 120, 'commuter train runs on the Janghang line rail path (%.0f m)' % tr['total'])
+    ctxT.eval('OD.startGame("free"); OD.S.night=false; OD.setView(0); OD.placeCar(641.7,-314.4,1.84); OD.S.car.v=0;')
+    seen_active = False
+    for _step in range(0, 150 * 2):
+        ctxT.eval('OD.step(1/60);')
+        if _step % 30 == 0:
+            ti = json.loads(ctxT.eval('JSON.stringify(OD.trainInfo())'))
+            if ti['active']: seen_active = True
+    check(seen_active, 'the train passes by occasionally while driving (active within 150 s)')
+
+    # ---- 13j. op budget: heaviest sampled 1280x720 frames stay under 6000 ----
+    ctxOp = jsrun.new_ctx(1280, 720)
+    vps = [(641.7, -314.4, 1.84, 'start'), (627.7, -310.5, 1.84, 'junction'), (682.3, -322.9, 1.84, 'shops'), (741, 7, 1.48, 'residential'),
+           (668, -352, -2.35, 'plaza'), (802, -366, 0.5, 'oncheonjang'), (562, -177, 1.0, 'market'), (266, -876, 2.94, 'eouijeong'),
+           (357.8, 272.3, 1.63, 'bridge'), (650, -356, 3.10, 'station_plaza')]
+    for fx in [f for f in M['fill'] if f['t'] == 2][:4]:
+        vps.append((fx['x'], fx['y'], 0.0, 'apt_slab'))
+    op_peak = 0; op_where = None
+    for (x, y, a, nm) in vps:
+        for night in (0, 1):
+            for view in (0, 2, 1):
+                ctxOp.eval('OD.startGame("free"); OD.S.night=%s; OD.setView(%d); OD.placeCar(%r,%r,%r); OD.S.car.v=0; for(var i=0;i<20;i++) OD.step(1/60); OD.render();' % ('true' if night else 'false', view, x, y, a))
+                n = ctxOp.eval('OD.G.ops.length')
+                if n > op_peak: op_peak = n; op_where = (nm, 'night' if night else 'day', view)
+    print('   op peak across %d viewpoints x 3 views x day/night at 1280x720: %d at %s' % (len(vps), op_peak, op_where))
+    check(op_peak < 6000, '1280x720 frame ops stay under the 6000 cap everywhere sampled (max %d at %s)' % (op_peak, op_where))
+
+    # ---- 13k. round-6 D: SUV car, digital cockpit + nav + mirror fallback, tourist/guide plates, Onyang arch, stone walls ----
+    sp13 = json.loads(ctxT.eval('JSON.stringify(OD.specs())'))
+    check(abs(sp13['carH'] - 1.66) < 0.02 and abs(sp13['carLen'] - 4.63) < 0.02 and abs(sp13['carWid'] - 1.87) < 0.02, 'player SUV is %.2f x %.2f x %.2f m (4.63 x 1.87 x 1.66)' % (sp13['carLen'], sp13['carWid'], sp13['carH']))
+    ctxT.eval('OD.startGame("free"); OD.S.night=false; OD.setView(2); OD.placeCar(641.7,-314.4,1.84); OD.S.car.v=0; OD.render();')
+    ck = json.loads(ctxT.eval('JSON.stringify(OD.G.ops.filter(function(o){return o.k===4;}).map(function(o){return o.s;}))'))
+    check('다음 목적지' in ck and '온양온천역' in ck, 'free-drive nav screen shows the nearest real landmark as destination (온양온천역)')
+    check(any(('직진' in x or '좌회전' in x or '우회전' in x or '유턴' in x) for x in ck), 'nav screen shows a turn hint with the distance (%s)' % [x for x in ck if ('직진' in x or '좌회전' in x or '우회전' in x or '유턴' in x)][:1])
+    check(ck.count('km/h') == 1 and any(x.isdigit() for x in ck) and '12,458 km' in ck, 'digital cluster shows speed digits, km/h once and the odometer')
+    ck2 = json.loads(ctxT.eval('JSON.stringify(OD.G.ops.filter(function(o){return (o.k===1 && o.w>=6) || o.k===3;}).length)'))
+    check(ck2 >= 6, 'steering wheel rim, spokes and hub are drawn in the cockpit (%d heavy line/circle ops)' % ck2)
+    ctxT.eval('OD.startGame("mission"); OD.S.night=false; OD.setView(2); OD.S.car.v=0; OD.render();')
+    mname = ctxT.eval('(OD.S.mission && OD.S.mission.targets && OD.S.mission.targets[OD.S.mission.idx]) ? OD.S.mission.targets[OD.S.mission.idx].name : ""')
+    ck3 = json.loads(ctxT.eval('JSON.stringify(OD.G.ops.filter(function(o){return o.k===4;}).map(function(o){return o.s;}))'))
+    check(bool(mname) and mname in ck3, 'mission mode nav screen shows the mission destination (%s)' % mname)
+    ctxT.eval('OD.S.night=true; OD.setView(2); OD.render();')
+    glowN = ctxT.eval('OD.G.ops.filter(function(o){return o.k===3 && o.c==="#ffb347";}).length')
+    check(glowN >= 2, 'night cluster/nav glow present (%d amber glow ops)' % glowN)
+    ctxT.eval('OD.S.night=false;')
+    si2 = json.loads(ctxT.eval('JSON.stringify(OD.signsInfo())'))
+    check(si2['tour'] >= 6 and si2['guide'] >= 6, 'brown tourist plates (%d) and blue junction guide boards (%d) placed on real landmarks' % (si2['tour'], si2['guide']))
+    check(si2['arches'] == 2 and si2['stoneWalls'] >= 50, 'Onyang banner arches over Oncheon-daero (%d) and stone-texture walls near stream / landmarks (%d)' % (si2['arches'], si2['stoneWalls']))
+    ctxT.eval('OD.startGame("free"); OD.S.night=false; OD.setView(0); OD.placeCar(641.7,-314.4,1.84); OD.S.car.v=0; OD.render();')
+    tx0 = json.loads(ctxT.eval('JSON.stringify(OD.G.ops.filter(function(o){return o.k===4;}).map(function(o){return o.s;}))'))
+    check('온양' in tx0, "the '온양' arch banner over Oncheon-daero is in view from the start (text ops: %s)" % [x for x in tx0 if '온양' in x][:3])
+    trj = json.loads(ctxT.eval('JSON.stringify(OD.G.ops.filter(function(o){return o.k===4 && (o.s.indexOf("km")>=0 || /^\\d+m$/.test(o.s) || (o.s.indexOf(" ")>=0 && /(m|km)$/.test(o.s)));}).map(function(o){return o.s;}))'))
+    check(len(trj) >= 1, 'distance text on tourist/guide plates or nav (%s)' % trj[:4])
 
     print()
     if FAIL:

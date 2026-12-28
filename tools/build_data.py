@@ -133,7 +133,7 @@ def dp(pts, tol):
     return [p for k, p in enumerate(pts) if keep[k]]
 
 
-def clean_ring(pts, tol, dedupe=0.4):
+def clean_ring(pts, tol, dedupe=0.4, prec=1):
     # drop closing duplicate
     if len(pts) > 1 and abs(pts[0][0] - pts[-1][0]) < 1e-6 and abs(pts[0][1] - pts[-1][1]) < 1e-6:
         pts = pts[:-1]
@@ -151,8 +151,12 @@ def clean_ring(pts, tol, dedupe=0.4):
         return None
     # round & dedupe after rounding
     rr = []
+    def rp(v):
+        if prec <= 1:
+            return r1(v)
+        return round(v * 100) / 100.0
     for p in simp:
-        q = (r1(p[0]), r1(p[1]))
+        q = (rp(p[0]), rp(p[1]))
         if not rr or q != rr[-1]:
             rr.append(q)
     if len(rr) > 1 and rr[0] == rr[-1]:
@@ -282,9 +286,9 @@ def relation_rings(rel):
 ROAD_CLASSES = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential',
                 'living_street', 'service', 'pedestrian', 'track', 'motorway_link', 'trunk_link',
                 'primary_link', 'secondary_link', 'tertiary_link', 'road'}
-WIDTHS = {'motorway': 20.0, 'trunk': 18.0, 'primary': 13.0, 'primary_link': 7.0, 'trunk_link': 8.0,
-          'motorway_link': 7.0, 'secondary': 10.0, 'secondary_link': 6.5, 'tertiary': 9.0, 'tertiary_link': 6.0,
-          'unclassified': 6.2, 'residential': 6.0, 'living_street': 5.0, 'service': 3.6, 'pedestrian': 6.5,
+WIDTHS = {'motorway': 20.0, 'trunk': 20.0, 'primary': 20.0, 'primary_link': 7.0, 'trunk_link': 8.0,
+          'motorway_link': 7.0, 'secondary': 11.0, 'secondary_link': 6.5, 'tertiary': 10.0, 'tertiary_link': 6.0,
+          'unclassified': 7.0, 'residential': 6.5, 'living_street': 6.0, 'service': 3.6, 'pedestrian': 6.5,
           'track': 3.2, 'road': 6.0}
 SIDEWALK = {'primary': 2.6, 'primary_link': 1.5, 'secondary': 2.3, 'secondary_link': 1.4, 'tertiary': 2.1,
             'tertiary_link': 1.3, 'unclassified': 1.3, 'residential': 1.3, 'living_street': 0.9,
@@ -364,40 +368,92 @@ def b_kind(t):
     return b
 
 
-DEFAULT_H = {  # floors -> metres (3 m per floor)
-    'apartments': 45.0, 'dormitory': 30.0, 'retail': 12.0, 'commercial': 14.0, 'office': 18.0,
-    'hotel': 24.0, 'school': 13.0, 'university': 16.0, 'college': 14.0, 'hospital': 18.0,
-    'train_station': 10.0, 'industrial': 9.0, 'church': 11.0, 'chapel': 10.0, 'cathedral': 14.0,
-    'temple': 8.0, 'house': 6.0, 'detached': 6.0, 'garage': 3.0, 'garages': 3.0, 'shed': 2.8,
-    'roof': 3.0, 'kiosk': 3.0, 'hut': 3.0, 'greenhouse': 3.5, 'warehouse': 8.0, 'civic': 13.0,
-    'public': 12.0, 'government': 14.0, 'kindergarten': 8.0, 'yes': 0.0,
+DEFAULT_H = {  # let floor-based default (metres) for kinds where no better rule applies
+    'retail': 9.0, 'commercial': 9.0, 'office': 15.0, 'hotel': 18.0, 'school': 10.5, 'university': 13.5,
+    'college': 12.0, 'hospital': 21.0, 'train_station': 9.0, 'industrial': 7.5, 'church': 7.5,
+    'chapel': 7.5, 'cathedral': 10.0, 'temple': 6.0, 'garage': 3.0, 'garages': 3.0, 'shed': 2.8,
+    'roof': 3.0, 'kiosk': 3.0, 'hut': 3.0, 'greenhouse': 3.2, 'warehouse': 7.0, 'civic': 10.5,
+    'public': 10.5, 'government': 12.0, 'kindergarten': 7.5, 'police': 9.0, 'dormitory': 18.0,
 }
 
 
+def pick_floors(lo, hi, h):
+    """Deterministic integer floor count in [lo, hi] from a 0..1 hash."""
+    k = lo + int(h * (hi - lo + 0.9999))
+    return lo if k < lo else (hi if k > hi else k)
+
+
 def building_height(t, area, seed):
+    """Return (metres, source): source 0 = height tag, 1 = building:levels tag (3 m/floor), 2 = Korean default estimate.
+    Priority: height tag -> building:levels x 3 m -> realistic Korean building type / name / footprint defaults.
+    All random choices are seeded by the OSM element id so rebuilding gives the same city."""
     hh = num(t.get('height')) if t.get('height') else None
     if hh and 2 <= hh <= 120:
-        return hh
+        return hh, 0
     lv = num(t.get('building:levels')) if t.get('building:levels') else None
     if lv and 1 <= lv <= 45:
-        return lv * 3.0 + 1.0
+        return lv * 3.0, 1
     k = b_kind(t)
     name = t.get('name', '')
+    r = h01(seed)
+    # --- villas / row houses (빌라·다세대·연립): 4-5 floors ---
+    if '빌라' in name or '맨션' in name or '빌라트' in name or k in ('terrace', 'residential'):
+        return pick_floors(4, 5, h01(seed + 'v')) * 3.0, 2
+    # --- apartments: 15-25 floors ---
     if '아파트' in name or k == 'apartments':
-        return 36.0 + 9.0 * h01(seed + 'ap')
-    if '빌라' in name or '맨션' in name:
-        return 13.0 + 5.0 * h01(seed + 'v')
-    if k in DEFAULT_H and DEFAULT_H[k] > 0:
-        base = DEFAULT_H[k]
-        return base * (0.85 + 0.3 * h01(seed))
-    # 'yes' and others: by area
-    if area > 900:
-        return 10.0 + 6.0 * h01(seed)
-    if area > 380:
-        return 9.0 + 3.0 * h01(seed)
-    if area > 140:
-        return 6.5 + 3.0 * h01(seed)
-    return 5.5 + 2.0 * h01(seed)
+        return pick_floors(15, 25, h01(seed + 'ap')) * 3.0, 2
+    # --- detached / multi-household houses: 1-2 floors, rarely 3 (with rooftop room) ---
+    if k in ('house', 'detached', 'bungalow'):
+        if r < 0.44:
+            return 3.0, 2
+        if r < 0.92:
+            return 6.0, 2
+        return 9.0, 2
+    # --- name hints on building=yes and other kinds ---
+    if '호텔' in name or k == 'hotel':
+        return pick_floors(5, 10, h01(seed + 'ho')) * 3.0, 2
+    if '병원' in name or '의원' in name or k == 'hospital':
+        return pick_floors(5, 10, h01(seed + 'hp')) * 3.0, 2
+    if '주차타워' in name:
+        return pick_floors(4, 6, h01(seed + 'pt')) * 3.0, 2
+    if '상가동' in name:
+        return pick_floors(2, 3, h01(seed + 'sg')) * 3.0, 2
+    if '교회' in name or k in ('church', 'chapel'):
+        return pick_floors(2, 3, h01(seed + 'ch')) * 3.0, 2
+    if '학교' in name or '초등' in name or '중학' in name or '고등' in name or k in ('school', 'kindergarten'):
+        return pick_floors(3, 4, h01(seed + 'sc')) * 3.0, 2
+    if k in ('university', 'college'):
+        return pick_floors(3, 5, h01(seed + 'un')) * 3.0, 2
+    if '도서관' in name:
+        return pick_floors(2, 4, h01(seed + 'lb')) * 3.0, 2
+    if '빌딩' in name or '타워' in name:
+        return pick_floors(5, 9, h01(seed + 'bd')) * 3.0, 2
+    # --- kind defaults ---
+    if k in ('commercial', 'retail'):
+        base = pick_floors(2, 4, h01(seed + 'cm'))
+        if area > 1800:
+            base = pick_floors(4, 6, h01(seed + 'cmb'))
+        return base * 3.0, 2
+    if k == 'office':
+        return pick_floors(4, 8, h01(seed + 'of')) * 3.0, 2
+    if k in ('public', 'government', 'civic', 'police', 'train_station'):
+        return pick_floors(2, 4, h01(seed + 'pb')) * 3.0, 2
+    if k == 'dormitory':
+        return pick_floors(5, 8, h01(seed + 'dm')) * 3.0, 2
+    if k in DEFAULT_H:
+        return DEFAULT_H[k], 2
+    # --- building=yes and anything else: by footprint area ---
+    if area < 120:
+        return pick_floors(1, 2, h01(seed + 'ya')) * 3.0, 2
+    if area < 300:
+        return 2.0 * 3.0, 2
+    if area < 600:
+        return pick_floors(2, 3, h01(seed + 'yb')) * 3.0, 2
+    if area < 1200:
+        return pick_floors(3, 4, h01(seed + 'yc')) * 3.0, 2
+    if area < 2500:
+        return pick_floors(3, 4, h01(seed + 'yd')) * 3.0, 2
+    return pick_floors(4, 5, h01(seed + 'ye')) * 3.0, 2
 
 
 buildings = []
@@ -408,7 +464,7 @@ def add_building(t, ring_w, seed):
     ring = clip_poly_rect(ring_w, CX0, CY0, CX1, CY1)
     if len(ring) < 3:
         return
-    cr = clean_ring(ring, 0.5)
+    cr = clean_ring(ring, 0.5, prec=2)
     if not cr:
         return
     a = abs(poly_area(cr))
@@ -416,9 +472,9 @@ def add_building(t, ring_w, seed):
         return
     t2 = dict(t)
     t2['building'] = t.get('building') or 'yes'
-    h = building_height(t2, a, seed)
+    h, hsrc = building_height(t2, a, seed)
     cx, cy = poly_centroid(cr)
-    rec = {'k': t2['building'], 'h': r1(h), 'p': flat(cr)}
+    rec = {'k': t2['building'], 'h': r1(h), 'ht': hsrc, 'p': flat(cr)}
     if t.get('name'):
         rec['n'] = t['name']
     for kk in ('amenity', 'shop', 'tourism'):
@@ -780,9 +836,7 @@ for pl in plazas:
 rseg_grid = SGrid(40.0)   # road segments with clearance limit (for validation)
 rseg_all = []
 for ri, r in enumerate(roads):
-    if r['c'] == 'track':
-        continue
-    lim = r['w'] / 2 + r['sw'] + 3.0
+    lim = r['w'] / 2 + r['sw'] + (1.5 if r['c'] == 'track' else 3.0)   # tracks are drivable in the game too: keep fill off them
     p = r['p']
     for i in range(0, len(p) - 2, 2):
         seg = (p[i], p[i + 1], p[i + 2], p[i + 3], lim, ri)
@@ -931,14 +985,17 @@ for ri, r in enumerate(roads):
                     continue
                 is_comm = r['c'] in ('primary', 'secondary', 'tertiary') and math.hypot(px - station_xy[0], py - station_xy[1]) < 330
                 if is_comm:
-                    w = 7.5 + hv * 4.0
-                    d = 7.5 + h1(px, py, 'd') * 4.0
+                    w = 7.2 + hv * 3.8
+                    d = 7.0 + h1(px, py, 'd') * 3.6
                     floors = 2 + int(h1(px, py, 'f') * 3.0)   # 2..4
+                    if floors > 4:
+                        floors = 4
                     typ = 1
                 else:
-                    w = 7.2 + hv * 3.8
-                    d = 6.4 + h1(px, py, 'd') * 3.0
-                    floors = 1 + int(h1(px, py, 'f') * 2.2)   # 1..3
+                    w = 6.3 + hv * 4.5                            # 6.3..10.8 m
+                    d = 6.2 + h1(px, py, 'd') * 3.6               # 6.2..9.8 m
+                    rf = h1(px, py, 'f')
+                    floors = 1 if rf < 0.42 else (2 if rf < 0.90 else 3)   # 1-2 floors, 3 rare
                     typ = 0
                 setback = 2.6 + h1(px, py, 's') * 2.6
                 off = r['w'] / 2 + r['sw'] + setback + d / 2
@@ -950,7 +1007,7 @@ for ri, r in enumerate(roads):
                 if hv > 0.62 and not is_comm and len(fill) < 2400:
                     cx2 = px + (-ty) * (off + d * 0.5 + 2.6 + d / 2) * side
                     cy2 = py + tx * (off + d * 0.5 + 2.6 + d / 2) * side
-                    add_fill(cx2, cy2, ang, w * 0.92, d * 0.9, 1 + int(h1(px, py, 'f2') * 2.0), 0)
+                    add_fill(cx2, cy2, ang, max(6.2, w * 0.92), max(6.1, d * 0.92), 1 if h1(px, py, 'f2') < 0.62 else 2, 0)
         acc += dl
         if len(fill) >= 2600:
             break
@@ -993,11 +1050,11 @@ for ar in areas:
             if hv < 0.32:
                 continue
             apt_dbg['hv']+=1
-            floors = 6 + int(h1(jx, jy, 'aptf') * 10.0)          # 6..15 floors
-            if floors > 15:
-                floors = 15
-            w = 22.0 + h1(jx, jy, 'aptw') * 12.0                 # slab length 22..34 m
-            d = 10.5 + h1(jx, jy, 'aptd') * 2.0                  # slab depth 10.5..12.5 m
+            floors = 15 + int(h1(jx, jy, 'aptf') * 11.0)         # 15..25 floors
+            if floors > 25:
+                floors = 25
+            w = 26.0 + h1(jx, jy, 'aptw') * 14.0                 # slab length 26..40 m
+            d = 11.0 + h1(jx, jy, 'aptd') * 2.0                  # slab depth 11..13 m
             # orient along the nearest road when one is near, otherwise a slight deterministic angle
             bestseg = None
             for seg in rseg_grid.at(jx, jy):
@@ -1052,9 +1109,15 @@ for ar in areas:
                         if bestseg is None or d0 < bestseg[0]:
                             bestseg = (d0, seg)
                     ang = math.atan2(bestseg[1][3] - bestseg[1][1], bestseg[1][2] - bestseg[1][0]) if bestseg else 0.0
-                    w = (8.0 if comm else 7.5) + hv * 4.0
-                    d = (7.5 if comm else 6.5) + h1(jx, jy, 'lu2') * 3.2
-                    floors = (2 + int(h1(jx, jy, 'luf') * 3.0)) if comm else (1 + int(h1(jx, jy, 'luf') * 2.2))
+                    w = (7.2 if comm else 6.3) + hv * 3.8
+                    d = (7.0 if comm else 6.2) + h1(jx, jy, 'lu2') * 3.6
+                    if comm:
+                        floors = 2 + int(h1(jx, jy, 'luf') * 3.0)
+                        if floors > 4:
+                            floors = 4
+                    else:
+                        rl2 = h1(jx, jy, 'luf')
+                        floors = 1 if rl2 < 0.42 else (2 if rl2 < 0.90 else 3)
                     add_fill(jx, jy, ang, w, d, floors, 1 if comm else 0)
             xx += 12.5
         yy += 12.5
