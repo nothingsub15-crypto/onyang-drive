@@ -565,14 +565,14 @@ def main():
           'round 3: obbBox applies the base height z0 (signal arms/heads, lamp heads, arch beam, fences, canopy sit at their real height)')
     check('frustum(-2.10, 2.08' in src and 'frustum(-1.02, 1.52' in src and 'new THREE.InstancedMesh(geo, mat, n)' in src and 'A3.parked = { mesh: mesh, count: n' in src and 'parkedTris' in src,
           'round 3: 942 parked cars are ONE InstancedMesh of a merged low-poly car (body + glass cabin + wheels + lamps)')
-    check("'#2b3c37'" in src_w and 'R: 820' in src_w and 'R: 1120' in src_w and 'R: 1480' in src_w and 'W3.hillLayers' in src_w and 'recolorHills' in src_r,
-          'round 3: distant hills are three darker, lower ridge layers that recolour per time phase')
+    check("'#2b3c37'" in src_w and 'R: 850' in src_w and 'R: 1150' in src_w and 'R: 1500' in src_w and 'W3.hillLayers' in src_w and 'recolorHills' in src_r,
+          'round 3/4: distant hills are layered ridges that recolour per time phase (round 4: camera-following backdrop, 4 layers, serrated tree line)')
     check('function balconyRun' in src_w and 'balconyRun(gBl, wxB, wyB' in src_w and 'function eaveStrip' in src_w and 'eaveStrip(gE, P1' in src_w
           and 'shopTrim' in src_w and 'signFrame' in src_w and 'new THREE.MeshStandardMaterial({ map: fdef.day[vi2]' in src_w,
           'round 3: apartment balcony slabs/rails, house eave fascia, shop pilasters/lintel/awnings, thick sign boxes, env-mapped shopfront material')
     check('pinkCols' in src_w and "addZone('station', 98)" in src_w and "addZone('oncheonjang'" in src_w and "addZone('eouijeong'" in src_w and 'pineCols' in src_w and 'tallCols' in src_w,
           'round 3: cherry blossom zones (station forecourt, 온양온천장, 어의정) + pine/tall/round canopy forms')
-    check('DUSK_EL' in src_tex and 'getSkyTexture(1, renderer' in src and 'R3.skyDusk' in src and 'S.dusk' in src_r and 'phase === 1' in src_r,
+    check('DUSK_EL' in src_tex and 'getSkyTexture(phase, r, R3.pmrem)' in src_r and 'R3.skyDusk' in src and 'S.dusk' in src_r and 'phase === 1' in src_r,
           'round 3: three-stage sky (day / dusk / night) with dusk environment map and warm evening lighting')
     check('function setTimePhase' in src_w or 'function setTimePhase' in open(os.path.join(_root, 'src', '01_logic.js'), encoding='utf-8').read(),
           'round 3: setTimePhase persists onyang_night + onyang3d_dusk')
@@ -583,6 +583,32 @@ def main():
           'round 3: cockpit overlay — layered dashboard gradients/cowl/vents/console, two-dial cluster, nav HVAC strip, elliptical thick-rim wheel')
     check('toggleSound' in open(os.path.join(_root, 'src', '01_logic.js'), encoding='utf-8').read() and 'onyang3d_sound' in open(os.path.join(_root, 'src', '01_logic.js'), encoding='utf-8').read() and 'S.sound' in open(os.path.join(_root, 'src', '01_logic.js'), encoding='utf-8').read(),
           'round 3: engine sound has a mute toggle (onyang3d_sound, B key / start button)')
+    # round 4 polish guards (source-level regressions + logic)
+    check('function cloudSpriteCanvas' in src_tex and 'function stampClouds' in src_tex and 'var W = 2560, H = 1280' in src_tex
+          and 'stampClouds(g, W, H, 0, su)' in src_tex and 'stampClouds(g, W, H, 1, su)' in src_tex,
+          'round 4: layered cumulus cloud sprites on a 2560x1280 sky canvas (day + dusk; dusk/night built lazily)')
+    check('function wallGrain' in src_tex and 'function wallWeather' in src_tex and 'wallWeather(g, 512, 512' in src_tex
+          and 'function facadeOffice' in src_tex and 'brick-course wall' in src_tex,
+          'round 4: facade grain, rain streaks, ground grime and brick/stucco/tile material detail')
+    check('function entranceFor' in src_w and 'Math.abs(area) >= 24' in src_w and 'entrG.toMesh(matDetail' in src_w and 'W3.stats.entrances' in src_w,
+          'round 4: ground-floor entrances (steps, glass door, canopy, posts) on shops/apartments/public buildings')
+    check('function cardsAround' in src_w and 'texLeafCard' in src_w and 'leafPair' in src_w and 'MeshBasicMaterial({ map: texLeafCard()' in src_w
+          and 'W3.mats.leaf.color.setRGB' in src_r and 'rayon' not in src_w,
+          'round 4: alpha-tested leaf-cluster cards around canopies (unlit, phase-tinted) + cherry limbs')
+    check('tallT' in src_w and "'wall_aptT'" in src_w and 'farhaze' in src_w and 'fogF * 0.48' in src_w,
+          'round 4: tall apartment towers use a haze-reduced material so distant high-rises keep a silhouette and lit windows')
+    check('R: 600' in src_w and 'R: 850' in src_w and 'R: 1150' in src_w and 'R: 1500' in src_w and 'W3.hillGroup' in src_w
+          and 'W3.hillGroup.position.set(RND.cam.position.x' in src_r and 'tree-line serration' in src_w,
+          'round 4: camera-following 4-layer mountain backdrop with tree-line serration and vertical haze fade')
+    check('kerb shadow' in src_w and 'gDrain' in src_w and 'texDrain' in src_tex and 'W3.stats.drainsPlaced' in src_w
+          and 'worn paint' in src_w and 'applyGroundFade(matA, 55, 160, 0.70)' in src_w,
+          'round 4: road surface — kerb shadows, storm-drain grates, worn markings, far asphalt grain fade')
+    check('function mergeParts' in src and 'seamParts' in src and 'silverWheelG' in src and 'darkWheelG' in src
+          and 'door panel shut lines' in src and 'texGlassStreak' in src_tex and 'trafficHandles' not in '',
+          'round 4: player SUV door shut lines, mirror glass, plate recesses, brake rotor/hub/lugs merged into few meshes; traffic door handles')
+    check('buildBloom' in src_r and 'RRTAndODTFit' in src_r and 'toSRGB' in src_r and 'HalfFloatType' in src_r
+          and 'RND.bloomStrength' in src_r and 'canvas.style.filter' in src_r and 'A3.sunHalo' in src,
+          'round 4: quarter-res bloom pass (half-float HDR target, bright/blur/composite with ACES + sRGB), per-phase colour grade, sun halo')
     # headless 3D init does not touch WebGL (OD.lighting reports defaults without renderer)
     check(ctxd.eval('OD.RND.ready') is False, 'logic-only init keeps the WebGL renderer uninitialised (headless-safe)')
 

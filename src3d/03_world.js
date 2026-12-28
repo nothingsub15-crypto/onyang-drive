@@ -250,6 +250,7 @@ function buildRoads() {
     ribbon(g, r.pts, r.w / 2, -r.w / 2, roadY(r), 1 / 6, 1 / 6, C3(roadBaseColor(r)));
   }
   var matA = new THREE.MeshLambertMaterial({ map: texA, vertexColors: true, side: THREE.DoubleSide });
+  applyGroundFade(matA, 55, 160, 0.70);   // far asphalt drops its grain (mips flattened) while wear patches/tracks remain
   var m = g.toMesh(matA, false, true);
   addToScene(m); W3.mats.road = matA;
 
@@ -291,6 +292,7 @@ function applyGroundFade(mat, f0, f1, avg) {
 function buildRoadDetails(texA) {
   var gWear = new Geo();
   var MAN = [];
+  var gDrain = new Geo(), drainN = 0;
   var cross = M.crossings || [];
   function nearCrossing(x, y, r) {
     for (var c = 0; c < cross.length; c++) {
@@ -312,6 +314,14 @@ function buildRoadDetails(texA) {
       var off = -r.w / 2 + (ln + 0.5) * r.w / lanes;
       ribbon(gWear, pts, off + 0.56, off + 0.96, y0 + 0.0035, 1 / 6, 1 /6, trA);
       ribbon(gWear, pts, off - 0.96, off - 0.56, y0 + 0.0035, 1 / 6, 1 / 6, trB);
+    }
+    // 1b) kerb shadow: darker band running along both carriageway edges under the sidewalk kerb
+    if (r.sw > 0.05) {
+      var shA = tint3Arr(base, 0.62), shB = tint3Arr(base, 0.76);
+      ribbon(gWear, pts, r.w / 2, r.w / 2 - 0.24, y0 + 0.0032, 1 / 6, 1 / 6, shA);
+      ribbon(gWear, pts, r.w / 2 - 0.24, r.w / 2 - 0.60, y0 + 0.0032, 1 / 6, 1 / 6, shB);
+      ribbon(gWear, pts, -r.w / 2 + 0.24, -r.w / 2, y0 + 0.0032, 1 / 6, 1 / 6, shA);
+      ribbon(gWear, pts, -r.w / 2 + 0.60, -r.w / 2 + 0.24, y0 + 0.0032, 1 / 6, 1 / 6, shB);
     }
     // 2) repair patches + manholes along the polyline (deterministic per road)
     var acc = 0;
@@ -345,6 +355,21 @@ function buildRoadDetails(texA) {
           var mo = (rnd1(k * 8.9) - 0.5) * (r.w - 2.4);
           MAN.push([px - ty * mo, y0 + 0.0125, -(py + tx * mo), h3 * 6.283]);
         }
+        // storm drain grate tucked against the kerb (alternating sides), away from crossings
+        if (r.sw > 0.05 && !nearCrossing(px, py, 7)) {
+          var dside = rnd1(k * 5.7 + 2.3) < 0.5 ? 1 : -1;
+          var doff = dside * (r.w / 2 - 0.24);
+          var dcx = px - ty * doff, dcy = py + tx * doff, dl2 = 0.58, dw2 = 0.36;
+          var dnx = ty, dny = -tx;
+          var dq = [
+            [dcx - tx * dl2 / 2 - dnx * dw2 / 2, y0 + 0.0062, -(dcy - ty * dl2 / 2 - dny * dw2 / 2)],
+            [dcx + tx * dl2 / 2 - dnx * dw2 / 2, y0 + 0.0062, -(dcy + ty * dl2 / 2 - dny * dw2 / 2)],
+            [dcx + tx * dl2 / 2 + dnx * dw2 / 2, y0 + 0.0062, -(dcy + ty * dl2 / 2 + dny * dw2 / 2)],
+            [dcx - tx * dl2 / 2 + dnx * dw2 / 2, y0 + 0.0062, -(dcy - ty * dl2 / 2 + dny * dw2 / 2)]
+          ];
+          gDrain.quad(dq[0], dq[1], dq[2], dq[3], [[0, 1], [0, 0], [1, 0], [1, 1]], [1, 1, 1], [0, 1, 0]);
+          drainN++;
+        }
       }
       acc += dl;
     }
@@ -370,6 +395,12 @@ function buildRoadDetails(texA) {
     scene_addDetail(mesh);
     W3.stats.manholes = MAN.length;
   }
+  if (gDrain.nv) {
+    var matDrain = new THREE.MeshLambertMaterial({ map: texDrain(), polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide });
+    addToScene(gDrain.toMesh(matDrain, false, true));
+    W3.mats.drain = matDrain;
+  }
+  W3.stats.drainsPlaced = drainN;
   W3.stats.roadWearVerts = gWear.nv;
 }
 function scene_addDetail(mesh) { mesh.layers.enable(2); W3.scene.add(mesh); return mesh; }
@@ -384,7 +415,12 @@ function buildMarkings() {
     var nx = -dy / l * w / 2, ny = dx / l * w / 2;
     // three coords; order for upward normal: A(left at a) -> B(right at a)?? build CCW from above
     var a = [ax + nx, y, -(ay + ny)], b = [ax - nx, y, -(ay - ny)], c = [bx - nx, y, -(by - ny)], d = [bx + nx, y, -(by + ny)];
-    g.quad(a, b, c, d, null, col, [0, 1, 0]);
+    // worn paint: per-segment brightness from a spatial hash, a few badly scuffed segments
+    var hv = rnd1(Math.round(ax * 0.37 + ay * 0.71) * 1.31 + Math.round(bx * 0.53 + by * 0.29) * 0.77);
+    var f0 = 0.78 + rnd1(hv * 7.3 + 1.1) * 0.22, f1 = 0.78 + rnd1(hv * 3.7 + 5.3) * 0.22;
+    if (hv < 0.08) { f0 *= 0.60; f1 *= 0.64; }
+    var c0 = [col[0] * f0, col[1] * f0, col[2] * f0], c1 = [col[0] * f1, col[1] * f1, col[2] * f1];
+    g.quad(a, b, c, d, null, [c0, c0, c1, c1], [0, 1, 0]);
   }
   function polyQuad(p) {
     // p: [x0,y0, x1,y1, x2,y2, x3,y3] map coords
@@ -459,7 +495,10 @@ function buildMarkings() {
       var bx = colX + tx * (-barLen / 2) + nx * u1, by = colY + ty * (-barLen / 2) + ny * u1;
       var cxx = colX + tx * (barLen / 2) + nx * u1, cyy = colY + ty * (barLen / 2) + ny * u1;
       var dxx = colX + tx * (barLen / 2) + nx * u0, dyy = colY + ty * (barLen / 2) + ny * u0;
-      g.quad([ax, yC, -ay], [bx, yC, -by], [cxx, yC, -cyy], [dxx, yC, -dyy], null, colW, [0, 1, 0]);
+      var cwf = 0.80 + rnd1(i * 7.1 + j * 3.3) * 0.20;
+      if (rnd1(i * 2.9 + j * 5.7) < 0.12) { cwf *= 0.72; }
+      var cwC = [colW[0] * cwf, colW[1] * cwf, colW[2] * cwf];
+      g.quad([ax, yC, -ay], [bx, yC, -by], [cxx, yC, -cyy], [dxx, yC, -dyy], null, cwC, [0, 1, 0]);
     }
     if (cr[2]) {
       var slOff = 4.0 + 1.3;
@@ -538,6 +577,57 @@ function buildBuildings() {
   var balcReal = new Geo(), balcFill = new Geo();      // apartment balcony slabs + rails
   var shopTrim = new Geo();                             // shop pilasters / lintel / awnings
   var signFrame = new Geo();                            // sign box sides
+  var entrG = new Geo();                               // ground-floor entrances (steps, door, canopy, posts)
+  // ground-floor entrance facing the nearest road: two treads, door surround, glass door leaves, canopy slab on two posts
+  function entranceFor(b, pts, n, wallC, vUp) {
+    var nb0 = nearestSeg(b.cx, b.cy, 1);
+    if (!nb0 || nb0.d > 28) { return; }
+    var bi0 = -1, bd0 = 1e9, bLong = -1, bLongLen = 0;
+    for (var k = 0; k < n; k++) {
+      var k5 = (k + 1) % n;
+      var mx = (pts[2 * k] + pts[2 * k5]) / 2, my = (pts[2 * k + 1] + pts[2 * k5 + 1]) / 2;
+      var sl0 = Math.hypot(pts[2 * k5] - pts[2 * k], pts[2 * k5 + 1] - pts[2 * k + 1]);
+      if (sl0 > bLongLen) { bLongLen = sl0; bLong = k; }
+      if (sl0 < 4.0) { continue; }
+      var d0 = Math.hypot(mx - nb0.qx, my - nb0.qy);
+      if (d0 < bd0) { bd0 = d0; bi0 = k; }
+    }
+    if (bi0 < 0) { bi0 = bLong; }
+    if (bi0 < 0) { return; }
+    var k6 = (bi0 + 1) % n;
+    var sx1 = pts[2 * bi0], sy1 = pts[2 * bi0 + 1], sx2 = pts[2 * k6], sy2 = pts[2 * k6 + 1];
+    var sl = Math.hypot(sx2 - sx1, sy2 - sy1);
+    if (sl < 3.6) { return; }
+    if (ew > sl * 0.8) { ew = sl * 0.8; }
+    var ux = (sx2 - sx1) / sl, uy = (sy2 - sy1) / sl, onx = uy, ony = -ux;   // outward normal (CCW)
+    var ecx = (sx1 + sx2) / 2, ecy = (sy1 + sy2) / 2;
+    // slide the entrance along the edge toward the road snap point (projection, clamped)
+    var along = clamp(((nb0.qx - ecx) * ux + (nb0.qy - ecy) * uy), -sl * 0.30, sl * 0.30);
+    var ecx2 = ecx + ux * along, ecy2 = ecy + uy * along;
+    var edgeA = Math.atan2(ux, uy);
+    var isApt = vUp === 'apt', isShop = !!b.hasShop;
+    var ew = isApt ? Math.min(3.4, sl * 0.42) : (isShop ? 2.1 : 2.5);
+    if (ew < 1.5) { ew = 1.5; }
+    var plant = tint3Arr(wallC, 0.78);
+    var step1 = tint3Arr(C3('#b3aea2'), 0.93 + 0.12 * hsh(b.x, b.y, 71));
+    var step2 = tint3Arr(C3('#c2bdb1'), 0.93 + 0.12 * hsh(b.x, b.y, 73));
+    // two treads + landing
+    obbBox(entrG, ecx2 + onx * 0.62, ecy2 + ony * 0.62, 0, edgeA, ew / 2 + 0.55, 0.62, 0, 0.14, tint3Arr(step1, 0.84), step1);
+    obbBox(entrG, ecx2 + onx * 0.34, ecy2 + ony * 0.34, 0, edgeA, ew / 2 + 0.30, 0.42, 0, 0.28, tint3Arr(step2, 0.84), step2);
+    // door surround + glass door leaves + centre mullion
+    var doorC = C3('#33414f');
+    obbBox(entrG, ecx2 + onx * 0.035, ecy2 + ony * 0.035, 0.28, edgeA, ew / 2 + 0.14, 0.06, 0, 2.42, plant);
+    obbBox(entrG, ecx2 + onx * 0.075, ecy2 + ony * 0.075, 0.30, edgeA, ew / 2 - 0.08, 0.04, 0, 2.18, doorC);
+    obbBox(entrG, ecx2 + onx * 0.105, ecy2 + ony * 0.105, 0.30, edgeA, 0.035, 0.02, 0, 2.18, tint3Arr(C3('#9aa3ac'), 0.95));
+    // canopy slab + two posts (apartments get a deeper canopy)
+    var dep = isApt ? 1.35 : 0.95, cw = ew / 2 + (isApt ? 0.6 : 0.45);
+    var canC = isApt ? tint3Arr(wallC, 0.72) : C3('#3c434c');
+    obbBox(entrG, ecx2 + onx * dep * 0.5, ecy2 + ony * dep * 0.5, 2.78, edgeA, cw, dep * 0.5, 0, 0.15, canC, tint3Arr(canC, 1.22));
+    var postC = tint3Arr(C3('#4a5159'), 0.9);
+    obbBox(entrG, ecx2 + onx * (dep - 0.08) - ux * (cw - 0.09), ecy2 + ony * (dep - 0.08) - uy * (cw - 0.09), 0, edgeA, 0.055, 0.055, 0, 2.78, postC);
+    obbBox(entrG, ecx2 + onx * (dep - 0.08) + ux * (cw - 0.09), ecy2 + ony * (dep - 0.08) + uy * (cw - 0.09), 0, edgeA, 0.055, 0.055, 0, 2.78, postC);
+    entrG.n = (entrG.n || 0) + 1;
+  }
   W3.signGlowList = [];
   for (i = 0; i < buildings.length; i++) {
     var b = buildings[i];
@@ -551,14 +641,20 @@ function buildBuildings() {
       pts = rev;
     }
     var h = Math.max(2.4, b.h);
-    var wallC = tint3Arr(C3(WALLC[b.pal] || '#d8d2c6'), 0.92 + hsh(b.x, b.y, 31) * 0.14);
+    var wbase = C3(WALLC[b.pal] || '#d8d2c6');
+    var wbri = 0.86 + hsh(b.x, b.y, 31) * 0.22;            // per-building brightness (0.86 .. 1.08)
+    var wsh = (hsh(b.x, b.y, 43) - 0.5) * 0.09;            // slight warm/cool shift so neighbouring walls never match exactly
+    var wallC = [wbase[0] * wbri * (1 + wsh), wbase[1] * wbri * (1 + wsh * 0.25), wbase[2] * wbri * (1 - wsh)];
     var vUp = bldVariant(b);
     var shopBand = !!b.hasShop && h > 3.6;
     // per-building texture variant + horizontal phase so the same window pattern never repeats wall after wall
     var vi = hsh(b.x, b.y, 29) < 0.5 ? 0 : 1;
     var svi = hsh(b.x, b.y, 37) < 0.5 ? 0 : 1;
     var uOff = hsh(b.x, b.y, 23) * 4;
-    var gUp = getG(vUp, vi, fill);
+    // tall apartment towers (h >= 24 m) get their own mesh + a haze-reduced material so distant high-rises keep a
+    // faint silhouette (and their lit windows at night) instead of dissolving completely into the fog
+    var tallT = (!fill && vUp === 'apt' && h >= 24);
+    var gUp = getG(tallT ? 'aptT' : vUp, vi, fill);
     var gSh = shopBand ? getG('shop', svi, fill) : null;
     var fu = F[vUp], fsu = F.shop;
     // walls
@@ -688,6 +784,8 @@ function buildBuildings() {
         }
       }
     }
+    // ground-floor entrance (steps + glass door + canopy on posts) on shops, apartments and public buildings
+    if (!b.house && h >= 4.2 && Math.abs(area) >= 24) { entranceFor(b, pts, n, wallC, vUp); }
     // apartment balconies: stacked slab + glass rail strips along BOTH long facades (Korean slab apartments)
     if (vUp === 'apt' && b.floors >= 3) {
       var obA = obb2D(pts);
@@ -729,6 +827,22 @@ function buildBuildings() {
       }
     }
   }
+  // tall apartment towers: same facade atlases, but fog only blends 48 % so far towers stay as soft silhouettes
+  for (var tvi = 0; tvi < FACADE_VARIANTS; tvi++) {
+    var tgg = geos['aptT' + tvi]; if (!tgg || !tgg.nv) { continue; }
+    var tmat = new THREE.MeshLambertMaterial({ map: F.apt.day[tvi], emissive: 0xffffff, emissiveMap: F.apt.emi[tvi], emissiveIntensity: 0, vertexColors: true, side: THREE.DoubleSide });
+    tmat.name = 'wall_aptT' + tvi;
+    tmat.onBeforeCompile = function (shader) {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>',
+        '#ifdef USE_FOG\n  { float fogF = smoothstep( fogNear, fogFar, vFogDepth ); gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogF * 0.48 ); }\n#endif');
+    };
+    tmat.customProgramCacheKey = function () { return 'farhaze'; };
+    W3.mats['wall_aptT' + tvi] = tmat;
+    if (tvi === 0) { W3.mats['wall_aptT'] = tmat; }
+    addToScene(tgg.toMesh(tmat, true, true));
+    W3.stats.tallAptMeshes = (W3.stats.tallAptMeshes || 0) + 1;
+    W3.stats.tallAptVerts = (W3.stats.tallAptVerts || 0) + tgg.nv;
+  }
   var matRT = new THREE.MeshLambertMaterial({ map: texRoofTile(), vertexColors: true, side: THREE.DoubleSide });
   addToScene(roofTiles.toMesh(matRT, true, true));
   var matRF = new THREE.MeshLambertMaterial({ map: texRoofFlat(), vertexColors: true, side: THREE.DoubleSide });
@@ -742,7 +856,9 @@ function buildBuildings() {
   if (balcFill.nv) { addToScene(balcFill.toMesh(matDetail, false, true), { fill: true }); }
   if (shopTrim.nv) { addToScene(shopTrim.toMesh(matDetail, true, true)); }
   if (signFrame.nv) { addToScene(signFrame.toMesh(matDetail, false, true)); }
-  W3.stats.detail = { eaveVerts: eaveReal.nv + eaveFill.nv, balconyVerts: balcReal.nv + balcFill.nv, shopTrimVerts: shopTrim.nv, signFrameVerts: signFrame.nv, signGlow: W3.signGlowList.length };
+  if (entrG.nv) { addToScene(entrG.toMesh(matDetail, false, true)); }
+  W3.stats.detail = { eaveVerts: eaveReal.nv + eaveFill.nv, balconyVerts: balcReal.nv + balcFill.nv, shopTrimVerts: shopTrim.nv, signFrameVerts: signFrame.nv, entranceVerts: entrG.nv, signGlow: W3.signGlowList.length };
+  W3.stats.entrances = entrG.n || 0;
   // building signs (one merged quad mesh using the shop atlas)
   if (signQuads.length) {
     var sg = new Geo();
@@ -899,6 +1015,45 @@ function buildTrees() {
     gc.nv += n;
   }
   var gb = new Geo(); // bare branches
+  var gl = new Geo(), leafN = 0;  // alpha-tested leaf-cluster cards (fin pairs) around the canopy shell
+  function leafPair(cx2, cy2, cz2, dx2, dy2, dz2, size, col, seed) {
+    var al = Math.hypot(dx2, dy2, dz2) || 1; var ax = dx2 / al, ay = dy2 / al, az = dz2 / al;
+    var hx = Math.abs(ay) > 0.92 ? 1 : 0, hy = Math.abs(ay) > 0.92 ? 0 : 1, hz = 0;
+    var t1x = ay * hz - az * hy, t1y = az * hx - ax * hz, t1z = ax * hy - ay * hx;
+    var l1 = Math.hypot(t1x, t1y, t1z) || 1; t1x /= l1; t1y /= l1; t1z /= l1;
+    var t2x = ay * t1z - az * t1y, t2y = az * t1x - ax * t1z, t2z = ax * t1y - ay * t1x;
+    var qd = Math.floor(rnd1(seed * 3.1 + 0.7) * 4) % 4;
+    var u0 = (qd % 2) * 0.5, v0 = qd < 2 ? 0.5 : 0, u1 = u0 + 0.5, v1 = v0 + 0.5;
+    var cf = 0.98 + rnd1(seed * 7.7 + 1.3) * 0.26;
+    // match the blobs' top-lit shading so the cards melt into the canopy surface (same formula as blob())
+    var shC = 0.58 + 0.58 * (ay * 0.5 + 0.5);
+    var cO = [col[0] * cf * shC * 1.10, col[1] * cf * shC * 1.10, col[2] * cf * shC * 1.10];
+    var cI = [col[0] * cf * shC * 0.80, col[1] * cf * shC * 0.80, col[2] * cf * shC * 0.80];
+    var L0 = size * 0.50, L1 = size * 0.52, Wd = size * 0.54;
+    for (var q = 0; q < 2; q++) {
+      var wx = q === 0 ? t1x : t2x, wy = q === 0 ? t1y : t2y, wz = q === 0 ? t1z : t2z;
+      var p0 = [cx2 - ax * L0 - wx * Wd, cy2 - ay * L0 - wy * Wd, cz2 - az * L0 - wz * Wd];
+      var p1 = [cx2 - ax * L0 + wx * Wd, cy2 - ay * L0 + wy * Wd, cz2 - az * L0 + wz * Wd];
+      var p2 = [cx2 + ax * L1 + wx * Wd, cy2 + ay * L1 + wy * Wd, cz2 + az * L1 + wz * Wd];
+      var p3 = [cx2 + ax * L1 - wx * Wd, cy2 + ay * L1 - wy * Wd, cz2 + az * L1 - wz * Wd];
+      gl.quad(p0, p1, p2, p3, [[u0, v0], [u1, v0], [u1, v1], [u0, v1]], [cI, cI, cO, cO]);
+      leafN++;
+    }
+  }
+  // distribute leaf-cluster cards over an ellipsoidal canopy shell (golden-angle spiral): leafy texture + ragged silhouette
+  function cardsAround(cx2, cy2, cz2, rx2, ry2, rz2, nC2, sz0, sz1, colBase, seed, mixWhite, whiteCol) {
+    for (var k2 = 0; k2 < nC2; k2++) {
+      var uy = -0.34 + 1.60 * ((k2 + 0.5) / nC2);
+      var ce = Math.cos(uy), se = Math.sin(uy);
+      var az2 = k2 * 2.39996 + seed * 1.7;
+      var dx2 = ce * Math.cos(az2), dy2 = se, dz2 = ce * Math.sin(az2);
+      var cB = colBase;
+      if (mixWhite && rnd1(seed * 3.1 + k2 * 4.7) < mixWhite) { cB = whiteCol; }
+      else { var cb = 0.90 + rnd1(seed * 6.1 + k2 * 3.3) * 0.20; cB = [colBase[0] * cb, colBase[1] * cb, colBase[2] * cb]; }
+      leafPair(cx2 + dx2 * rx2 * 0.90, cy2 + dy2 * ry2 * 0.86, cz2 + dz2 * rz2 * 0.90, dx2, dy2, dz2,
+        sz0 + rnd1(seed * 5.3 + k2 * 2.7) * (sz1 - sz0), cB, seed + k2 * 1.37);
+    }
+  }
   // round street trees, tall oval trees, stacked-disc pines; cherry blossoms near the station forecourt, 온양온천장 and 어의정
   var pinkCols = ['#efc3d2', '#f5d8e2', '#f9e6eb', '#ecc0d0', '#f1cfda', '#e8b3c5'];
   var pineCols = ['#33503a', '#3c5a40', '#2e4936', '#415f46'];
@@ -934,13 +1089,25 @@ function buildTrees() {
       var pc = C3(pinkCols[Math.floor(hx * pinkCols.length) % pinkCols.length]);
       var pb = 0.94 + (t2.s || 0) * 0.14;
       pc = [pc[0] * pb, pc[1] * pb, pc[2] * pb];
-      // wide umbrella canopy of pale pink blossom
-      blob(t2.x, t2.h * 0.60, -t2.y + 0.08, r * 1.06, r * 0.68, r * 1.06, pc, sd, t2.s * 6.0);
-      blob(t2.x + r * 0.38 * Math.cos(sd), t2.h * 0.76, -t2.y - r * 0.24, r * 0.70, r * 0.50, r * 0.70, tint3Arr(pc, 1.10), sd + 3.1, t2.s * 4.0 + 1.0);
-      blob(t2.x - r * 0.36 * Math.cos(sd * 0.7), t2.h * 0.54, -t2.y + r * 0.30, r * 0.64, r * 0.46, r * 0.64, tint3Arr(pc, 0.90), sd + 7.7, t2.s * 5.0 + 2.0);
-      if (r > 2.0) {
-        blob(t2.x + r * 0.10 * Math.sin(sd), t2.h * 0.88, -t2.y + r * 0.05, r * 0.44, r * 0.34, r * 0.44, tint3Arr(pc, 1.18), sd + 11.3, t2.s * 3.0 + 0.5);
+      // wide umbrella canopy of pale pink blossom: several medium clumps (bumpy silhouette) instead of a few giant blobs
+      var ccs = Math.cos(sd), csn = Math.sin(sd);
+      blob(t2.x, t2.h * 0.64, -t2.y + 0.08, r * 0.80, r * 0.50, r * 0.80, pc, sd, t2.s * 6.0);
+      blob(t2.x + ccs * r * 0.52, t2.h * 0.65, -t2.y - csn * r * 0.18, r * 0.60, r * 0.44, r * 0.60, tint3Arr(pc, 1.05), sd + 3.1, t2.s * 4.0 + 1.0);
+      blob(t2.x - ccs * r * 0.50, t2.h * 0.60, -t2.y + csn * r * 0.30, r * 0.58, r * 0.42, r * 0.58, tint3Arr(pc, 0.95), sd + 7.7, t2.s * 5.0 + 2.0);
+      blob(t2.x - csn * r * 0.42, t2.h * 0.66, -t2.y - ccs * r * 0.50, r * 0.54, r * 0.40, r * 0.54, tint3Arr(pc, 1.04), sd + 9.3, t2.s * 3.7 + 0.6);
+      blob(t2.x + csn * r * 0.40, t2.h * 0.63, -t2.y + ccs * r * 0.48, r * 0.54, r * 0.40, r * 0.54, tint3Arr(pc, 0.96), sd + 1.9, t2.s * 4.6 + 1.6);
+      blob(t2.x + ccs * r * 0.10, t2.h * 0.80, -t2.y + csn * r * 0.12, r * 0.52, r * 0.40, r * 0.52, tint3Arr(pc, 1.10), sd + 11.3, t2.s * 3.0 + 0.5);
+      // dark limbs tucked under the blossom umbrella (only seen through gaps) + pale pink/white blossom cluster cards
+      for (var cb2 = 0; cb2 < 4; cb2++) {
+        var ban = cb2 * 1.571 + t2.s * 5.0;
+        var bsx = t2.x, bsy = t2.h * 0.44, bsz = -t2.y;
+        var bex = t2.x + Math.cos(ban) * r * 0.46, bey = t2.h * (0.57 + 0.07 * rnd1(t2.s * 43 + cb2)), bez = -t2.y + Math.sin(ban) * r * 0.46;
+        var bwx = -Math.sin(ban) * 0.06, bwz = Math.cos(ban) * 0.06;
+        gb.quad([bsx - bwx, bsy, bsz - bwz], [bsx + bwx, bsy, bsz + bwz], [bex + bwx * 0.35, bey, bez + bwz * 0.35], [bex - bwx * 0.35, bey, bez - bwz * 0.35], null, C3('#4b3a2f'));
+        gb.quad([bsx, bsy - 0.06, bsz], [bsx, bsy + 0.06, bsz], [bex, bey + 0.03, bez], [bex, bey - 0.03, bez], null, C3('#58443a'));
       }
+      var wcol = mixC3(pinkCols[Math.floor(hx * 6) % 6], '#fdf4f6', 0.42);
+      cardsAround(t2.x, t2.h * 0.64, -t2.y + 0.08, r * 1.02, r * 0.66, r * 1.02, 22, r * 0.34, r * 0.52, pc, sd, 0.45, wcol);
     } else if (hx < 0.20) {
       // pine: stacked flattened dark-green tiers
       nPine++;
@@ -950,6 +1117,7 @@ function buildTrees() {
       blob(t2.x, t2.h * 0.50, -t2.y, r * 1.10, r * 0.46, r * 1.10, pgc, sd, t2.s * 6.0);
       blob(t2.x, t2.h * 0.68, -t2.y, r * 0.84, r * 0.42, r * 0.84, tint3Arr(pgc, 1.12), sd + 3.3, t2.s * 4.4 + 1.0);
       blob(t2.x, t2.h * 0.86, -t2.y, r * 0.54, r * 0.38, r * 0.54, tint3Arr(pgc, 1.24), sd + 6.6, t2.s * 5.1 + 2.0);
+      cardsAround(t2.x, t2.h * 0.62, -t2.y, r * 0.98, r * 0.52, r * 0.98, 8, r * 0.56, r * 0.78, tint3Arr(pgc, 1.04), sd, 0, null);
     } else if (hx < 0.46) {
       // tall oval street tree (poplar / ginkgo-like)
       nTall++;
@@ -959,6 +1127,7 @@ function buildTrees() {
       blob(t2.x, t2.h * 0.62, -t2.y + 0.06, r * 0.80, r * 1.05, r * 0.80, tc, sd, t2.s * 6.0);
       blob(t2.x + r * 0.22 * Math.cos(sd), t2.h * 0.86, -t2.y - r * 0.16, r * 0.58, r * 0.80, r * 0.58, tint3Arr(tc, 1.12), sd + 3.1, t2.s * 4.0 + 1.0);
       blob(t2.x - r * 0.26 * Math.cos(sd * 0.7), t2.h * 0.44, -t2.y + r * 0.22, r * 0.56, r * 0.62, r * 0.56, tint3Arr(tc, 0.86), sd + 7.7, t2.s * 5.0 + 2.0);
+      cardsAround(t2.x, t2.h * 0.64, -t2.y + 0.06, r * 0.74, r * 1.02, r * 0.74, 10, r * 0.54, r * 0.78, tc, sd, 0, null);
     } else {
       blob(t2.x, t2.h * 0.64, -t2.y + 0.08, r * 1.02, r * 0.80, r * 1.02, col, sd, t2.s * 6.0);
       blob(t2.x + r * 0.32 * Math.cos(sd), t2.h * 0.83, -t2.y - r * 0.22, r * 0.66, r * 0.56, r * 0.66, tint3Arr(col, 1.12), sd + 3.1, t2.s * 4.0 + 1.0);
@@ -966,10 +1135,23 @@ function buildTrees() {
       if (r > 2.3) {
         blob(t2.x + r * 0.10 * Math.sin(sd), t2.h * 0.97, -t2.y + r * 0.05, r * 0.44, r * 0.40, r * 0.44, tint3Arr(col, 1.18), sd + 11.3, t2.s * 3.0 + 0.5);
       }
+      var nRc = r > 2.3 ? 11 : 9;
+      cardsAround(t2.x, t2.h * 0.64, -t2.y + 0.08, r * 0.98, r * 0.80, r * 0.98, nRc, r * 0.54, r * 0.80, col, sd, 0, null);
     }
   }
   addToScene(gc.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true }), true, false));
   addToScene(gb.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, false));
+  if (leafN) {
+    // unlit textured cards: lighting is baked into the leaf texture brightness + vertex colours, so the cards never
+    // pick up the brown ground hemisphere light (phase tint is applied through material.color in applySky)
+    var matLeaf = new THREE.MeshBasicMaterial({ map: texLeafCard(), alphaTest: 0.42, side: THREE.DoubleSide, vertexColors: true });
+    var leafMesh = gl.toMesh(matLeaf, false, false);
+    leafMesh.renderOrder = 1;
+    addToScene(leafMesh);
+    W3.mats.leaf = matLeaf;
+    W3.meshes.leafCards = leafMesh;
+  }
+  W3.stats.leafCards = leafN;
   W3.stats.treeSmooth = true;
   W3.stats.trees = { cherry: nCherry, pine: nPine, tall: nTall, round: trees.length - nCherry - nPine - nTall };
 }
@@ -1368,31 +1550,46 @@ function buildRail() {
 }
 
 function buildDistantHills() {
-  // three ridge layers at different radii/heights: low hazy mountain silhouettes that sink into the horizon haze
-  // (replace the single bright dome ring; colours are (re)set per time phase in recolorHills / applySky)
+  // Camera-centred backdrop ridges (a sky-dome of mountains): a near forested ridge with a serrated tree line plus
+  // three hazier mountain layers. Following the camera keeps them at a constant far distance from anywhere in the city
+  // (the fixed ring centred on the map origin used to cut through the city and read as a flat wall behind buildings).
   var layers = [
-    { R: 820,  base: 8,  amp: 21, col: '#2b3c37', haze: 0.10, seed: 1.3 },
-    { R: 1120, base: 10, amp: 29, col: '#33484a', haze: 0.30, seed: 2.7 },
-    { R: 1480, base: 12, amp: 37, col: '#3d5357', haze: 0.55, seed: 4.1 }
+    { R: 600,  base: 14, amp: 26,  col: '#2e463c', haze: 0.17, seed: 0.7, trees: 1.0 },
+    { R: 850,  base: 22, amp: 46,  col: '#2b3c37', haze: 0.10, seed: 1.3, trees: 0.45 },
+    { R: 1150, base: 28, amp: 72,  col: '#33484a', haze: 0.30, seed: 2.7, trees: 0.15 },
+    { R: 1500, base: 38, amp: 104, col: '#3d5357', haze: 0.55, seed: 4.1, trees: 0.0 }
   ];
   W3.hillLayers = [];
-  var N = 160;
+  W3.hillGroup = new THREE.Group();
+  W3.scene.add(W3.hillGroup);
+  var N = 1100;
   for (var L = 0; L < layers.length; L++) {
     var ly = layers[L], pos = [], idx = [], col = [];
     for (var i = 0; i <= N; i++) {
       var a = i / N * Math.PI * 2;
-      // jagged ridged profile: abs() harmonics give sharp crest lines and valleys like a distant mountain range
-      var h = ly.base
-        + ly.amp * 0.34 * Math.sin(a * 2 + ly.seed)
-        + ly.amp * 0.30 * Math.abs(Math.sin(a * 5 + ly.seed * 2.3))
-        + ly.amp * 0.26 * Math.abs(Math.sin(a * 11 + ly.seed * 0.7))
-        + ly.amp * 0.18 * Math.abs(Math.sin(a * 23 + ly.seed * 1.9))
-        + ly.amp * 0.10 * Math.abs(Math.sin(a * 37 + ly.seed * 3.1));
-      h *= 0.80 + 0.40 * rnd1(L * 17.7 + i * 3.13);
+      // rolling ridge profile: a few low harmonics with soft crests (no aliased sawtooth)
+      var w1 = 0.5 + 0.5 * Math.sin(a * 2 + ly.seed), w2 = 0.5 + 0.5 * Math.sin(a * 3 + ly.seed * 1.7 + 1.1);
+      var w3 = 0.5 + 0.5 * Math.sin(a * 5 + ly.seed * 2.9 + 0.4), w4 = Math.abs(Math.sin(a * 7 + ly.seed * 0.8));
+      var h = ly.base + ly.amp * (0.34 * w1 + 0.28 * w2 + 0.17 * w3 + 0.13 * w4 + 0.08 * Math.abs(Math.sin(a * 11 + ly.seed * 2.1)));
+      // broad stretch variation + tree-line serration (rounded bumps every ~2 columns instead of sub-Nyquist harmonics)
+      var groupCol = Math.floor(i / 4);
+      h *= 0.88 + 0.24 * rnd1(L * 17.7 + groupCol * 3.13);
+      if (ly.trees > 0) {
+        var clump = Math.floor(i / 2);
+        var tr = ly.trees * (0.8 + 0.5 * rnd1(L * 5.3 + clump * 1.7));
+        h += tr * (2.2 + 2.6 * rnd1(clump * 7.3 + L * 3.1) + 1.8 * Math.abs(Math.sin(a * 97 + clump * 0.7)));
+      }
       if (h < 4) { h = 4; }
-      pos.push(Math.cos(a) * ly.R, -5, Math.sin(a) * ly.R, Math.cos(a) * ly.R, h, Math.sin(a) * ly.R);
-      col.push(0.5, 0.5, 0.5, 0.5, 0.5, 0.5);
-      if (i < N) { var b = i * 2; idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2); }
+      var ca = Math.cos(a), sa = Math.sin(a);
+      var rr = ly.R, rC = rr - (ly.trees > 0.5 ? 22 : 10);
+      pos.push(ca * rr, -6, sa * rr);                    // row 0: foot (sunk in haze)
+      pos.push(ca * (rr - 8), h * 0.55, sa * (rr - 8));   // row 1: mid slope
+      pos.push(ca * rC, h, sa * rC);                      // row 2: crest
+      col.push(0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5);
+    }
+    for (var q = 0; q < N; q++) {
+      var b = q * 3;
+      idx.push(b, b + 3, b + 1, b + 1, b + 3, b + 4, b + 1, b + 4, b + 2, b + 2, b + 4, b + 5);
     }
     var g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -1401,24 +1598,39 @@ function buildDistantHills() {
     var mat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide });
     var m = new THREE.Mesh(g, mat);
     m.renderOrder = -2 + L;
-    W3.scene.add(m);
-    W3.hillLayers.push({ mesh: m, col: ly.col, haze: ly.haze });
+    m.frustumCulled = false;
+    W3.hillGroup.add(m);
+    W3.hillLayers.push({ mesh: m, col: ly.col, haze: ly.haze, trees: ly.trees });
   }
   W3.meshes.hills = W3.hillLayers[0].mesh;
 }
-/* colour the hill layers for one time phase: blend each layer's base colour toward that phase's horizon haze */
-function recolorHills(fogHex) {
+/* colour the hill layers for one time phase: crest = layer colour blended with the horizon haze, sun-facing crests warm;
+   foot blends almost fully into the horizon so the ridge sinks into the sky instead of reading as a flat band */
+function recolorHills(fogHex, phase) {
   if (!W3.hillLayers) { return; }
-  var fog = C3(fogHex);
+  var ph = phase === undefined ? ((typeof S !== 'undefined' && S.night) ? 2 : ((typeof S !== 'undefined' && S.dusk) ? 1 : 0)) : phase;
+  var hzHex = ph === 2 ? '#1a2740' : (ph === 1 ? '#e3a077' : '#c2d4df');
+  var litHex = ph === 2 ? '#6f82ab' : (ph === 1 ? '#ffb276' : '#cfd8c2');
+  var hz = C3(hzHex), lit = C3(litHex), litK = ph === 2 ? 0.10 : (ph === 1 ? 0.50 : 0.26);
+  var dirx = ph === 2 ? Math.sin(300 * DEG) : SUNX, diry = ph === 2 ? Math.cos(300 * DEG) : SUNY;
   for (var L = 0; L < W3.hillLayers.length; L++) {
     var hl = W3.hillLayers[L];
-    var base = C3(hl.col), hz = hl.haze;
-    var tr = lerp(base[0], fog[0], hz), tg = lerp(base[1], fog[1], hz), tb = lerp(base[2], fog[2], hz);
-    var br = lerp(tr, fog[0], 0.42), bg = lerp(tg, fog[1], 0.42), bb = lerp(tb, fog[2], 0.42);
-    var c3 = hl.mesh.geometry.attributes.color;
-    for (var k = 0; k < c3.count; k++) {
-      if (k % 2 === 1) { c3.setXYZ(k, tr, tg, tb); }
-      else { c3.setXYZ(k, br, bg, bb); }
+    var base = C3(hl.col);
+    var hzK = Math.min(0.92, hl.haze + (ph === 2 ? 0.30 : (ph === 1 ? 0.06 : 0)));
+    var pos = hl.mesh.geometry.attributes.position, c3 = hl.mesh.geometry.attributes.color;
+    var nCol = pos.count / 3;
+    for (var c = 0; c < nCol; c++) {
+      var px = pos.getX(c * 3), pz = pos.getZ(c * 3);
+      var a = Math.atan2(pz, px);
+      var dot = Math.cos(a) * dirx - Math.sin(a) * diry;
+      var lf = Math.max(0, dot); lf = lf * lf;
+      var noise = 0.93 + 0.14 * rnd1(L * 13.1 + Math.floor(c / 2) * 3.7);
+      var cr = lerp(base[0], hz[0], hzK) * noise, cgr = lerp(base[1], hz[1], hzK) * noise, cb = lerp(base[2], hz[2], hzK) * noise;
+      cr = lerp(cr, lit[0], litK * lf); cgr = lerp(cgr, lit[1], litK * lf); cb = lerp(cb, lit[2], litK * lf);
+      // rows: 0 foot (haze), 1 mid slope, 2 crest
+      c3.setXYZ(c * 3, lerp(cr, hz[0], 0.80), lerp(cgr, hz[1], 0.80), lerp(cb, hz[2], 0.80));
+      c3.setXYZ(c * 3 + 1, lerp(cr, hz[0], 0.40), lerp(cgr, hz[1], 0.40), lerp(cb, hz[2], 0.40));
+      c3.setXYZ(c * 3 + 2, cr, cgr, cb);
     }
     c3.needsUpdate = true;
   }

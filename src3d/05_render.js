@@ -1,6 +1,6 @@
 /* [05_render] WebGL renderer, cameras per view, sky/light day-night switching, sun shafts, scissor mirror passes */
 
-var RND = { renderer: null, canvas: null, w: 1280, h: 720, dpr: 1, cam: null, rearCam: null, sideCam: null, rearTgt: null, sideTgt: null, frameNo: 0, ready: false, stats: { calls: 0, tris: 0 }, shadowOn: true, volOn: true, nightApplied: null };
+var RND = { renderer: null, canvas: null, w: 1280, h: 720, dpr: 1, cam: null, rearCam: null, sideCam: null, rearTgt: null, sideTgt: null, frameNo: 0, ready: false, stats: { calls: 0, tris: 0 }, shadowOn: true, volOn: true, nightApplied: null, bloomOn: true, bloomStrength: 0.35 };
 var _v1 = null, _v2 = null;
 
 function initRenderer3D(cv) {
@@ -62,6 +62,80 @@ function carLocal(cx, cy, a, lx, ly, lz) {
   return [cx + lx * cs - lz * sn, ly, -cy + lx * sn + lz * cs];
 }
 
+/* ---------- low-res bloom (single bright-pass + blur + composite, quarter resolution) ----------
+   The scene is rendered into a half-float linear target, bright pixels are blurred at 1/4 res, then the composite
+   shader adds the glow and applies the ACES filmic tone map + sRGB transfer that the renderer would normally do. */
+function buildBloom() {
+  if (R3.bloom) { return; }
+  var r = RND.renderer, gl = r.getContext();
+  var hf = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+  if (!hf) { RND.bloomSupported = false; return; }
+  RND.bloomSupported = true;
+  var sz = r.getDrawingBufferSize(new THREE.Vector2());
+  var w = Math.max(4, Math.floor(sz.x)), h = Math.max(4, Math.floor(sz.y));
+  var type = THREE.HalfFloatType;
+  var rtScene = new THREE.WebGLRenderTarget(w, h, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: type, depthBuffer: true, stencilBuffer: false });
+  rtScene.texture.colorSpace = THREE.NoColorSpace;
+  var qOpt = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: type, depthBuffer: false, stencilBuffer: false };
+  var rtA = new THREE.WebGLRenderTarget(Math.max(2, w >> 2), Math.max(2, h >> 2), qOpt);
+  var rtB = new THREE.WebGLRenderTarget(Math.max(2, w >> 2), Math.max(2, h >> 2), qOpt);
+  var VERT = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+  var matBright = new THREE.ShaderMaterial({
+    uniforms: { tDiffuse: { value: null }, threshold: { value: 0.82 } },
+    vertexShader: VERT,
+    fragmentShader: 'uniform sampler2D tDiffuse; uniform float threshold; varying vec2 vUv;\n' +
+      'void main() { vec3 c = texture2D(tDiffuse, vUv).rgb; float l = max(c.r, max(c.g, c.b));\n' +
+      '  float k = smoothstep(threshold, threshold + 0.40, l); gl_FragColor = vec4(c * k, 1.0); }',
+    depthTest: false, depthWrite: false
+  });
+  var matBlur = new THREE.ShaderMaterial({
+    uniforms: { tDiffuse: { value: null }, dir: { value: new THREE.Vector2() } },
+    vertexShader: VERT,
+    fragmentShader: 'uniform sampler2D tDiffuse; uniform vec2 dir; varying vec2 vUv;\n' +
+      'void main() { vec3 s = texture2D(tDiffuse, vUv).rgb * 0.227;\n' +
+      '  s += (texture2D(tDiffuse, vUv + dir * 1.3846).rgb + texture2D(tDiffuse, vUv - dir * 1.3846).rgb) * 0.3162;\n' +
+      '  s += (texture2D(tDiffuse, vUv + dir * 3.2308).rgb + texture2D(tDiffuse, vUv - dir * 3.2308).rgb) * 0.0702;\n' +
+      '  gl_FragColor = vec4(s, 1.0); }',
+    depthTest: false, depthWrite: false
+  });
+  var matComp = new THREE.ShaderMaterial({
+    uniforms: { tScene: { value: null }, tBloom: { value: null }, strength: { value: 0.35 }, exposure: { value: 1.0 } },
+    vertexShader: VERT,
+    fragmentShader: 'uniform sampler2D tScene; uniform sampler2D tBloom; uniform float strength; uniform float exposure; varying vec2 vUv;\n' +
+      'vec3 RRTAndODTFit(vec3 v) { vec3 a = v * (v + 0.0245786) - 0.000090537; vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081; return a / b; }\n' +
+      'vec3 aces(vec3 color) {\n' +
+      '  const mat3 inM = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));\n' +
+      '  const mat3 outM = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));\n' +
+      '  color *= exposure / 0.6; color = inM * color; color = RRTAndODTFit(color); color = outM * color; return clamp(color, 0.0, 1.0); }\n' +
+      'vec3 toSRGB(vec3 c) { return mix(pow(c, vec3(1.0 / 2.4)) * 1.055 - 0.055, c * 12.92, step(c, vec3(0.0031308))); }\n' +
+      'void main() { vec3 base = texture2D(tScene, vUv).rgb; vec3 bl = texture2D(tBloom, vUv).rgb;\n' +
+      '  vec3 c = base + bl * strength; c = aces(c); gl_FragColor = vec4(toSRGB(c), 1.0); }',
+    depthTest: false, depthWrite: false, toneMapped: false
+  });
+  var quadScene = new THREE.Scene();
+  var quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  var quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), matBright);
+  quad.frustumCulled = false;
+  quadScene.add(quad);
+  R3.bloom = { rtScene: rtScene, rtA: rtA, rtB: rtB, matBright: matBright, matBlur: matBlur, matComp: matComp, quadScene: quadScene, quadCam: quadCam, quad: quad, w: w, h: h, scale: w / Math.max(1, RND.w) };
+}
+function resizeBloom() {
+  if (!R3.bloom || !RND.renderer) { return; }
+  var sz = RND.renderer.getDrawingBufferSize(new THREE.Vector2());
+  var w = Math.max(4, Math.floor(sz.x)), h = Math.max(4, Math.floor(sz.y));
+  if (w === R3.bloom.w && h === R3.bloom.h) { return; }
+  R3.bloom.w = w; R3.bloom.h = h; R3.bloom.scale = w / Math.max(1, RND.w);
+  R3.bloom.rtScene.setSize(w, h);
+  var qw = Math.max(2, w >> 2), qh = Math.max(2, h >> 2);
+  R3.bloom.rtA.setSize(qw, qh); R3.bloom.rtB.setSize(qw, qh);
+}
+function bloomPass(renderer, mat, target) {
+  var B = R3.bloom;
+  B.quad.material = mat;
+  renderer.setRenderTarget(target);
+  renderer.render(B.quadScene, B.quadCam);
+}
+
 /* ---------- apply time-of-day look (0 day / 1 dusk / 2 night): sky, env, fog, lights, emissives ---------- */
 function applySky() {
   if (!R3.scene || !RND.renderer) { return; }   // headless logic tests have no WebGL scene
@@ -69,35 +143,47 @@ function applySky() {
   var phase = night ? 2 : (dusk ? 1 : 0);
   RND.nightApplied = night; RND.duskApplied = dusk; RND.phase = phase;
   var sky = phase === 2 ? R3.skyNight : (phase === 1 ? R3.skyDusk : R3.skyDay);
+  if (!sky || !sky.bg) {
+    sky = getSkyTexture(phase, r, R3.pmrem);
+    if (phase === 2) { R3.skyNight = sky; } else if (phase === 1) { R3.skyDusk = sky; }
+  }
   scene.background = sky.bg;
   scene.environment = sky.env || null;
   var fogHex;
   if (phase === 2) {
     scene.backgroundIntensity = 0.9; scene.environmentIntensity = 0.16;
     fogHex = 0x18233a;
-    scene.fog.color.setHex(fogHex); scene.fog.near = 80; scene.fog.far = 400;
+    scene.fog.color.setHex(fogHex); scene.fog.near = 90; scene.fog.far = 540;
     A3.sun.color.setHex(0x9fb4e8); A3.sun.intensity = 0.45;
     A3.hemi.color.setHex(0x2a3a5c); A3.hemi.groundColor.setHex(0x14161c); A3.hemi.intensity = 0.55;
     A3.amb.intensity = 0.05;
     r.toneMappingExposure = 0.96;
+    RND.bloomStrength = 0.62; RND.bloomThreshold = 0.72;
   } else if (phase === 1) {
     // evening: low orange sun, long shadows, warm haze
     scene.backgroundIntensity = 1.0; scene.environmentIntensity = 0.44;
     fogHex = 0xd39f7c;
-    scene.fog.color.setHex(fogHex); scene.fog.near = 150; scene.fog.far = 600;
-    A3.sun.color.setHex(0xffab63); A3.sun.intensity = 2.35;
-    A3.hemi.color.setHex(0xd9a98a); A3.hemi.groundColor.setHex(0x4c4246); A3.hemi.intensity = 1.15;
+    scene.fog.color.setHex(fogHex); scene.fog.near = 160; scene.fog.far = 700;
+    A3.sun.color.setHex(0xffa957); A3.sun.intensity = 2.60;
+    A3.hemi.color.setHex(0xdfa886); A3.hemi.groundColor.setHex(0x544648); A3.hemi.intensity = 1.18;
     A3.amb.intensity = 0.10;
     r.toneMappingExposure = 1.0;
+    RND.bloomStrength = 0.26; RND.bloomThreshold = 0.90;
   } else {
     // day: slightly warm, soft
     scene.backgroundIntensity = 1.0; scene.environmentIntensity = 0.52;
-    fogHex = 0xc9d6de;
-    scene.fog.color.setHex(fogHex); scene.fog.near = 175; scene.fog.far = 640;
+    fogHex = 0xc4d4de;
+    scene.fog.color.setHex(fogHex); scene.fog.near = 210; scene.fog.far = 860;
     A3.sun.color.setHex(0xffe9cc); A3.sun.intensity = 2.55;
     A3.hemi.color.setHex(0xc4d6f0); A3.hemi.groundColor.setHex(0x968f80); A3.hemi.intensity = 1.62;
     A3.amb.intensity = 0.17;
     r.toneMappingExposure = 1.0;
+    RND.bloomStrength = 0.22; RND.bloomThreshold = 0.92;
+  }
+  // soft per-phase colour grade on the canvas (cheap film look; the bloom composite handles tone mapping)
+  if (RND.canvas && RND.canvas.style) {
+    RND.canvas.style.filter = phase === 2 ? 'saturate(1.05) contrast(1.06) brightness(1.01)'
+      : (phase === 1 ? 'saturate(1.16) contrast(1.06) brightness(1.01)' : 'saturate(1.10) contrast(1.035) brightness(1.005)');
   }
   // window / sign emissives (all facade variants)
   var wallEmi = phase === 2 ? 1.0 : (phase === 1 ? 0.50 : 0);
@@ -112,15 +198,21 @@ function applySky() {
     var sc = phase === 2 ? [0.84, 0.80, 0.72] : (phase === 1 ? [0.90, 0.88, 0.84] : [0.92, 0.92, 0.92]);
     W3.mats.signShop.color.setRGB(sc[0], sc[1], sc[2]);
   }
+  if (W3.mats.leaf) {
+    var lc = phase === 2 ? [0.05, 0.065, 0.115] : (phase === 1 ? [1.05, 0.74, 0.58] : [1.02, 1.03, 0.98]);
+    W3.mats.leaf.color.setRGB(lc[0], lc[1], lc[2]);
+  }
   // car lamps (headlights come on at dusk and night)
   if (A3.carMats) {
     A3.carMats.led.emissiveIntensity = phase === 2 ? 2.6 : (phase === 1 ? 1.8 : 0.35);
     A3.carMats.tail.emissiveIntensity = phase === 2 ? 2.0 : (phase === 1 ? 1.4 : 0.35);
+    // keep the white body's mirror-like sun/env reflection from blowing out into the bloom at dusk
+    A3.carMats.body.envMapIntensity = phase === 2 ? 0.35 : (phase === 1 ? 0.55 : 0.95);
   }
   var headOn = phase >= 1;
-  for (var h = 0; h < A3.headSpots.length; h++) { A3.headSpots[h].intensity = phase === 2 ? 38 : (phase === 1 ? 24 : 0); }
-  for (var g = 0; g < A3.headGlow.length; g++) { A3.headGlow[g].visible = headOn; if (A3.headGlow[g].material) { A3.headGlow[g].material.opacity = phase === 2 ? 0.7 : 0.5; } }
-  for (var c = 0; c < A3.cones.length; c++) { A3.cones[c].visible = headOn && RND.volOn; if (A3.cones[c].material) { A3.cones[c].material.opacity = phase === 2 ? 0.36 : 0.22; } }
+  for (var h = 0; h < A3.headSpots.length; h++) { A3.headSpots[h].intensity = phase === 2 ? 32 : (phase === 1 ? 22 : 0); }
+  for (var g = 0; g < A3.headGlow.length; g++) { A3.headGlow[g].visible = headOn; if (A3.headGlow[g].material) { A3.headGlow[g].material.opacity = phase === 2 ? 0.55 : 0.40; } }
+  for (var c = 0; c < A3.cones.length; c++) { A3.cones[c].visible = headOn && RND.volOn; if (A3.cones[c].material) { A3.cones[c].material.opacity = phase === 2 ? 0.26 : 0.16; } }
   if (A3.pedMats) {
     var pc = phase === 2 ? [0.52, 0.56, 0.70] : (phase === 1 ? [0.88, 0.80, 0.74] : [1.0, 1.0, 1.0]);
     for (var v = 0; v < A3.pedMats.length; v++) {
@@ -128,7 +220,7 @@ function applySky() {
     }
   }
   // distant ridge layers blend into this phase's haze
-  recolorHills('#' + ('000000' + fogHex.toString(16)).slice(-6));
+  recolorHills(fogHex, phase);
   if (A3.signGlow) { A3.signGlow.visible = phase >= 1; A3.signGlow.material.opacity = phase === 2 ? 0.30 : 0.16; }
   if (A3.traf) {
     A3.traf.tails.material.color.setHex(phase >= 1 ? 0xff2d20 : 0x9a2018);
@@ -199,6 +291,12 @@ function updateSunAndShadow() {
     A3.sunSprite.material.color.setHex(dusk ? 0xffb066 : 0xfff3d8);
     A3.sunSprite.material.opacity = dusk ? 0.55 : 0.60;
     A3.sunSprite.position.set(cx + dir.x * 900, dir.y * 900, cz + dir.z * 900);
+    if (A3.sunHalo) {
+      A3.sunHalo.visible = true;
+      A3.haloMat.color.setHex(dusk ? 0xff9a52 : 0xfff0d4);
+      A3.haloMat.opacity = dusk ? 0.30 : 0.15;
+      A3.sunHalo.position.set(cx + dir.x * 900, dir.y * 900, cz + dir.z * 900);
+    }
     _v1.set(cx + dir.x * 100, dir.y * 100, cz + dir.z * 100).project(RND.cam);
     var inFront = _v1.z < 1 && _v1.z > -1;
     var vis = 0;
@@ -220,6 +318,7 @@ function updateSunAndShadow() {
     }
   } else {
     A3.sunSprite.visible = false;
+    if (A3.sunHalo) { A3.sunHalo.visible = false; }
     if (A3.sunRays) { A3.sunRays.visible = false; }
   }
 }
@@ -240,31 +339,46 @@ function render3D(dt) {
   updatePedestrianVisual(RND.cam.position.x, RND.cam.position.z);
   updateLampGlow(cx, cz, S.night ? 2 : (S.dusk ? 1 : 0), RND.volOn);
   updateSunAndShadow();
+  if (W3.hillGroup) { W3.hillGroup.position.set(RND.cam.position.x, 0, RND.cam.position.z); }
   A3.carG.updateMatrixWorld(true);
   // mirror cameras aim at their local targets
   RND.rearCam.lookAt(RND.rearTgt.getWorldPosition(_v1));
   RND.sideCam.lookAt(RND.sideTgt.getWorldPosition(_v1));
 
+  if (!R3.bloom && RND.bloomSupported !== false) { buildBloom(); }
+  var B = R3.bloom;
+  if (B) { resizeBloom(); }
+  var useBloom = !!(B && RND.bloomOn && RND.volOn);
+
   r.shadowMap.autoUpdate = RND.shadowOn;
   r.autoClear = true;
   r.setScissorTest(false);
-  r.setViewport(0, 0, RND.w, RND.h);
-  r.render(scene, RND.cam);
+  if (useBloom) {
+    r.setRenderTarget(B.rtScene);
+    r.setViewport(0, 0, B.w, B.h);
+    r.render(scene, RND.cam);
+  } else {
+    r.setRenderTarget(null);
+    r.setViewport(0, 0, RND.w, RND.h);
+    r.render(scene, RND.cam);
+  }
   RND.stats.calls = r.info.render.calls;
   RND.stats.tris = r.info.render.triangles;
-  // cockpit mirrors: direct scissor renders of the real rear world
+
+  // cockpit mirrors: direct scissor renders of the real rear world (into the bloom target when it is active)
   var cockpitOn = (S.view === 2 && S.state === 'drive');
   if (cockpitOn && typeof document !== 'undefined' && DOM3.mirrorFrame && DOM3.sideFrame) {
     r.shadowMap.autoUpdate = false;
     r.autoClear = false;
     var H = window.innerHeight;
+    var msc = useBloom ? B.scale : 1;
     var rc = DOM3.mirrorFrame.getBoundingClientRect();
     var mw = rc.width - 12, mh = rc.height - 8;
     if (mw > 8 && mh > 6) {
       RND.rearCam.aspect = mw / mh; RND.rearCam.updateProjectionMatrix();
-      var rx = Math.round(rc.left + 6), ry = Math.round(H - (rc.bottom - 4));
-      r.setViewport(rx, ry, Math.round(mw), Math.round(mh));
-      r.setScissor(rx, ry, Math.round(mw), Math.round(mh));
+      var rx = Math.round((rc.left + 6) * msc), ry = Math.round((H - (rc.bottom - 4)) * msc);
+      r.setViewport(rx, ry, Math.round(mw * msc), Math.round(mh * msc));
+      r.setScissor(rx, ry, Math.round(mw * msc), Math.round(mh * msc));
       r.setScissorTest(true);
       r.clearDepth();
       r.render(scene, RND.rearCam);
@@ -273,15 +387,42 @@ function render3D(dt) {
     var sw = sc.width - 8, sh = sc.height - 6;
     if (sw > 8 && sh > 6) {
       RND.sideCam.aspect = sw / sh; RND.sideCam.updateProjectionMatrix();
-      var sx = Math.round(sc.left + 4), sy = Math.round(H - (sc.bottom - 3));
-      r.setViewport(sx, sy, Math.round(sw), Math.round(sh));
-      r.setScissor(sx, sy, Math.round(sw), Math.round(sh));
+      var sx = Math.round((sc.left + 4) * msc), sy = Math.round((H - (sc.bottom - 3)) * msc);
+      r.setViewport(sx, sy, Math.round(sw * msc), Math.round(sh * msc));
+      r.setScissor(sx, sy, Math.round(sw * msc), Math.round(sh * msc));
       r.setScissorTest(true);
       r.clearDepth();
       r.render(scene, RND.sideCam);
     }
     r.setScissorTest(false);
     r.autoClear = true;
+  }
+
+  if (useBloom) {
+    // bright pass -> quarter-res blur (H, V) -> composite with ACES + sRGB to the screen
     r.setViewport(0, 0, RND.w, RND.h);
+    r.autoClear = false;
+    B.matBright.uniforms.tDiffuse.value = B.rtScene.texture;
+    B.matBright.uniforms.threshold.value = RND.bloomThreshold === undefined ? 0.82 : RND.bloomThreshold;
+    bloomPass(r, B.matBright, B.rtA);
+    B.matBlur.uniforms.tDiffuse.value = B.rtA.texture;
+    B.matBlur.uniforms.dir.value.set(1 / Math.max(2, B.w >> 2), 0);
+    bloomPass(r, B.matBlur, B.rtB);
+    B.matBlur.uniforms.tDiffuse.value = B.rtB.texture;
+    B.matBlur.uniforms.dir.value.set(0, 1 / Math.max(2, B.h >> 2));
+    bloomPass(r, B.matBlur, B.rtA);
+    B.matBlur.uniforms.tDiffuse.value = B.rtA.texture;
+    B.matBlur.uniforms.dir.value.set(1 / Math.max(2, B.w >> 2), 0);
+    bloomPass(r, B.matBlur, B.rtB);
+    B.matBlur.uniforms.tDiffuse.value = B.rtB.texture;
+    B.matBlur.uniforms.dir.value.set(0, 1 / Math.max(2, B.h >> 2));
+    bloomPass(r, B.matBlur, B.rtA);
+    B.matComp.uniforms.tScene.value = B.rtScene.texture;
+    B.matComp.uniforms.tBloom.value = B.rtA.texture;
+    B.matComp.uniforms.strength.value = RND.bloomStrength;
+    B.matComp.uniforms.exposure.value = r.toneMappingExposure;
+    bloomPass(r, B.matComp, null);
+    r.autoClear = true;
+    r.setRenderTarget(null);
   }
 }

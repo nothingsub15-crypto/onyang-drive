@@ -12,10 +12,9 @@ function moonDir3() {
 /* ---------- lights, sky, shadows, fog ---------- */
 function buildSkyAndLights(renderer, scene) {
   R3.pmrem = new THREE.PMREMGenerator(renderer);
+  // only the day sky is generated at startup; dusk/night equirect skies + environment maps are built lazily on first use
   var day = getSkyTexture(0, renderer, R3.pmrem);
-  var dusk = getSkyTexture(1, renderer, R3.pmrem);
-  var night = getSkyTexture(2, renderer, R3.pmrem);
-  R3.skyDay = day; R3.skyDusk = dusk; R3.skyNight = night;
+  R3.skyDay = day; R3.skyDusk = null; R3.skyNight = null;
   scene.background = day.bg;
   scene.environment = day.env || null;
   scene.backgroundIntensity = 1.0;
@@ -54,6 +53,14 @@ function buildSkyAndLights(renderer, scene) {
   scene.add(rays);
   A3.raysMat = raysMat; A3.sunRays = rays;
 
+  // wide soft atmospheric halo around the sun (bloom-like glow blurred by the post pass)
+  var haloMat = new THREE.SpriteMaterial({ map: glow, color: 0xfff0d4, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.16, fog: false });
+  haloMat.toneMapped = false;
+  var halo = new THREE.Sprite(haloMat);
+  halo.scale.set(620, 620, 1);
+  scene.add(halo);
+  A3.sunHalo = halo; A3.haloMat = haloMat;
+
   // distant hills tint (day/night colour swap in applySky)
 }
 
@@ -80,6 +87,30 @@ function taperX(g, y0, y1, k) {
   p.needsUpdate = true;
   g.computeVertexNormals();
 }
+/* merge several basic geometries (each with its own transform) into one non-indexed BufferGeometry: keeps the
+   player car's detail parts in a handful of draw calls instead of dozens of separate meshes */
+function mergeParts(parts) {
+  var pos = [], nrm = [];
+  var m3 = new THREE.Matrix3(), v = new THREE.Vector3(), nm = new THREE.Matrix4();
+  for (var i = 0; i < parts.length; i++) {
+    var pt = parts[i], g = pt.geo.index ? pt.geo.toNonIndexed() : pt.geo.clone();
+    if (pt.m) { g.applyMatrix4(pt.m); }
+    var pa = g.attributes.position.array, na = g.attributes.normal.array;
+    for (var k = 0; k < pa.length; k++) { pos.push(pa[k]); nrm.push(na[k]); }
+    g.dispose();
+  }
+  var out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  out.computeBoundingSphere();
+  return out;
+}
+function partMatrix(x, y, z, rx, ry, rz, sx, sy, sz) {
+  var m = new THREE.Matrix4();
+  var q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx || 0, ry || 0, rz || 0));
+  m.compose(new THREE.Vector3(x || 0, y || 0, z || 0), q, new THREE.Vector3(sx === undefined ? 1 : sx, sy === undefined ? 1 : sy, sz === undefined ? 1 : sz));
+  return m;
+}
 function buildPlayerCar(scene) {
   var carG = new THREE.Group();
   var matBody = new THREE.MeshStandardMaterial({ color: 0xf1f2f3, metalness: 0.25, roughness: 0.30, envMapIntensity: 0.95 });
@@ -91,7 +122,10 @@ function buildPlayerCar(scene) {
   var matTail = new THREE.MeshStandardMaterial({ color: 0x5a0d0d, emissive: 0xff1e14, emissiveIntensity: 0.35, roughness: 0.4 });
   var matGrille = new THREE.MeshStandardMaterial({ map: texGrille(), roughness: 0.55, metalness: 0.3, color: 0xffffff });
   var matPlate = new THREE.MeshStandardMaterial({ color: 0xe9ecef, roughness: 0.6 });
+  var matSeam = new THREE.MeshStandardMaterial({ color: 0x1a1c1f, roughness: 0.7, metalness: 0.1 });
+  var matMirror = new THREE.MeshStandardMaterial({ color: 0x2a3646, roughness: 0.04, metalness: 0.95, envMapIntensity: 1.6 });
   A3.carMats = { body: matBody, glass: matGlass, led: matLED, tail: matTail, silver: matSilver, trim: matTrim };
+  var seamParts = [], mirrorParts = [], streakParts = [];   // merged into three meshes at the end
 
   // lower body: gentle wedge with rounded nose, hood slope, shoulders and tailgate
   var lower = extrudeProfile([[-2.30, 0.44], [-2.31, 0.62], [-2.31, 0.78], [-2.27, 0.90], [-2.21, 0.99], [-1.90, 1.05], [-1.10, 1.11], [-0.95, 1.15], [0.30, 1.16], [1.90, 1.15], [2.10, 1.13], [2.24, 1.06], [2.30, 0.95], [2.31, 0.78], [2.30, 0.44], [2.19, 0.34], [2.06, 0.31], [1.40, 0.31], [-1.40, 0.31], [-2.06, 0.31], [-2.22, 0.34]], 1.86, 0.055);
@@ -146,11 +180,22 @@ function buildPlayerCar(scene) {
     // sill / lower cladding
     var sill = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.15, 2.55), matTrim);
     sill.position.set(sgn * 0.925, 0.40, 0); carG.add(sill);
-    // door handles
+    // door handles (with a small dark recess behind each)
     for (var dh = 0; dh < 2; dh++) {
       var hd = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.035, 0.17), matSilver);
       hd.position.set(sgn * 0.935, 1.0, dh === 0 ? 0.12 : -0.78); carG.add(hd);
+      seamParts.push({ geo: new THREE.BoxGeometry(0.012, 0.055, 0.21), m: partMatrix(sgn * 0.928, 1.0, dh === 0 ? 0.12 : -0.78) });
     }
+    // door panel shut lines (three vertical seams per side: front edge, B-pillar line, rear door edge)
+    var seamZ = [-0.88, 0.36, 1.12];
+    for (var sm = 0; sm < 3; sm++) {
+      var sTop = sm === 2 ? 0.86 : 1.14, sBot = sm === 2 ? 0.84 : 0.42;
+      seamParts.push({ geo: new THREE.BoxGeometry(0.008, sTop - sBot, 0.014), m: partMatrix(sgn * 0.9305, (sTop + sBot) / 2, seamZ[sm], 0, 0, sgn * 0.08) });
+    }
+    // door mirror glass on the rear face of the mirror housing
+    mirrorParts.push({ geo: new THREE.BoxGeometry(0.17, 0.09, 0.012), m: partMatrix(sgn * 1.02, 1.20, -0.796) });
+    // side-window sky reflection streak (additive alpha band following the glass tumblehome)
+    streakParts.push({ geo: new THREE.PlaneGeometry(1.12, 0.22), m: partMatrix(sgn * 0.752, 1.44, 0.42, 0, sgn * Math.PI / 2, sgn * 0.17) });
     // LED headlights (thin) + lower vertical DRL
     var hl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.07, 0.06), matLED);
     hl.position.set(sgn * 0.67, 0.955, -2.30); carG.add(hl);
@@ -171,10 +216,13 @@ function buildPlayerCar(scene) {
   skidR.position.set(0, 0.36, 2.28); carG.add(skidR);
   var tbar = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.05, 0.05), matTail);
   tbar.position.set(0, 1.0, 2.29); carG.add(tbar);
-  var plateF = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.11, 0.03), matPlate);
-  plateF.position.set(0, 0.60, -2.325); carG.add(plateF);
-  var plateR = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.11, 0.03), matPlate);
-  plateR.position.set(0, 0.70, 2.32); carG.add(plateR);
+  // number-plate recess frames (blank plates, no characters or logos)
+  seamParts.push({ geo: new THREE.BoxGeometry(0.58, 0.17, 0.02), m: partMatrix(0, 0.60, -2.318) });
+  var plateF = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.11, 0.03), matPlate);
+  plateF.position.set(0, 0.60, -2.328); carG.add(plateF);
+  seamParts.push({ geo: new THREE.BoxGeometry(0.58, 0.17, 0.02), m: partMatrix(0, 0.70, 2.315) });
+  var plateR = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.11, 0.03), matPlate);
+  plateR.position.set(0, 0.70, 2.325); carG.add(plateR);
   var valanceF = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.16, 0.09), matTrim);
   valanceF.position.set(0, 0.41, -2.28); carG.add(valanceF);
   var valanceR = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.16, 0.09), matTrim);
@@ -186,25 +234,42 @@ function buildPlayerCar(scene) {
   var spoil = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.045, 0.2), matBody);
   spoil.position.set(0, 1.63, 1.28); carG.add(spoil);
 
-  // wheels: tyre + dark inner disc + 5 silver spokes + rim lip + hub
+  // wheels: tyre + [merged silver assembly: rim lips, 5 spokes, hub, brake rotor] + [merged dark assembly: inner disc, centre cap, lug bolts, caliper]
   var tireG = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 22); tireG.rotateZ(Math.PI / 2);
   var discG = new THREE.CylinderGeometry(0.235, 0.235, 0.272, 20); discG.rotateZ(Math.PI / 2);
   var hubG = new THREE.CylinderGeometry(0.065, 0.065, 0.30, 12); hubG.rotateZ(Math.PI / 2);
   var lipG = new THREE.TorusGeometry(0.228, 0.026, 6, 20); lipG.rotateY(Math.PI / 2);
   var spokeG = new THREE.BoxGeometry(0.288, 0.205, 0.05); spokeG.translate(0, 0.135, 0);
+  var capG = new THREE.CylinderGeometry(0.042, 0.042, 0.02, 12); capG.rotateZ(Math.PI / 2);
+  var lugG = new THREE.BoxGeometry(0.012, 0.012, 0.012);
+  var brakeG = new THREE.CylinderGeometry(0.185, 0.185, 0.018, 18); brakeG.rotateZ(Math.PI / 2);
+  var calG = new THREE.BoxGeometry(0.05, 0.11, 0.07);
+  var matBrake = new THREE.MeshStandardMaterial({ color: 0x9aa1a8, roughness: 0.45, metalness: 0.75 });
+  var silverParts = [];
+  silverParts.push({ geo: lipG, m: partMatrix(0.135, 0, 0) });
+  silverParts.push({ geo: lipG, m: partMatrix(-0.135, 0, 0) });
+  for (var ksp = 0; ksp < 5; ksp++) { silverParts.push({ geo: spokeG, m: partMatrix(0, 0, 0, ksp * Math.PI * 2 / 5, 0, 0) }); }
+  silverParts.push({ geo: hubG, m: partMatrix(0, 0, 0) });
+  silverParts.push({ geo: brakeG, m: partMatrix(0, 0, 0) });
+  var silverWheelG = mergeParts(silverParts);
+  var darkParts = [];
+  darkParts.push({ geo: discG, m: partMatrix(0, 0, 0) });
+  darkParts.push({ geo: calG, m: partMatrix(0, 0.10, -0.10) });
+  darkParts.push({ geo: capG, m: partMatrix(0.158, 0, 0) });
+  for (var lg = 0; lg < 5; lg++) {
+    var la = lg * Math.PI * 2 / 5;
+    darkParts.push({ geo: lugG, m: partMatrix(0.156, Math.cos(la) * 0.088, Math.sin(la) * 0.088) });
+  }
+  var darkWheelG = mergeParts(darkParts);
+  var matWheelSilver = new THREE.MeshStandardMaterial({ color: 0xc4c8ce, metalness: 0.85, roughness: 0.24, envMapIntensity: 1.2 });
+  var matWheelDark = new THREE.MeshStandardMaterial({ color: 0x1a1c1f, metalness: 0.25, roughness: 0.55 });
   var wheels = [];
   function addWheel(x, z, steer) {
     var pivot = new THREE.Group(); pivot.position.set(x, 0.36, z);
     var spin = new THREE.Group(); pivot.add(spin);
     var tire = new THREE.Mesh(tireG, matTire); tire.castShadow = true; spin.add(tire);
-    spin.add(new THREE.Mesh(discG, matTrim));
-    var lip = new THREE.Mesh(lipG, matSilver); lip.position.x = 0.135; spin.add(lip);
-    var lip2 = new THREE.Mesh(lipG, matSilver); lip2.position.x = -0.135; spin.add(lip2);
-    for (var k = 0; k < 5; k++) {
-      var sp = new THREE.Mesh(spokeG, matSilver);
-      sp.rotation.x = k * Math.PI * 2 / 5; spin.add(sp);
-    }
-    spin.add(new THREE.Mesh(hubG, matSilver));
+    spin.add(new THREE.Mesh(silverWheelG, matWheelSilver));
+    spin.add(new THREE.Mesh(darkWheelG, matWheelDark));
     carG.add(pivot);
     wheels.push({ pivot: pivot, spin: spin, steer: steer });
   }
@@ -235,6 +300,15 @@ function buildPlayerCar(scene) {
     carG.add(cone); A3.cones.push(cone);
   }
 
+  // merged detail meshes (shut lines + recesses, mirror glass, glass reflection streaks)
+  if (seamParts.length) { var seamMesh = new THREE.Mesh(mergeParts(seamParts), matSeam); carG.add(seamMesh); }
+  if (mirrorParts.length) { var mirMesh = new THREE.Mesh(mergeParts(mirrorParts), matMirror); carG.add(mirMesh); }
+  if (streakParts.length) {
+    var stMat = new THREE.MeshBasicMaterial({ map: texGlassStreak(), transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, side: THREE.DoubleSide });
+    stMat.toneMapped = false;
+    var stMesh = new THREE.Mesh(mergeParts(streakParts), stMat);
+    carG.add(stMesh);
+  }
   // exterior meshes hidden while the cockpit view looks out from the driver's seat (the DOM dashboard replaces them)
   A3.carExt = [];
   for (var ci = 0; ci < carG.children.length; ci++) {
@@ -291,6 +365,8 @@ function buildTraffic(scene) {
   var hubs = new THREE.InstancedMesh(hubG, new THREE.MeshStandardMaterial({ color: 0xb9bec5, roughness: 0.3, metalness: 0.8 }), n * 4);
   var tails = new THREE.InstancedMesh(lightBarG, new THREE.MeshBasicMaterial({ color: 0xff2d20 }), n * 2);
   var heads = new THREE.InstancedMesh(lightBarG, new THREE.MeshStandardMaterial({ color: 0xf2f4f6, roughness: 0.25, metalness: 0.2, emissive: 0xfff2d8, emissiveIntensity: 0.25 }), n * 2);
+  var handleG = new THREE.BoxGeometry(0.025, 0.03, 0.15);
+  var handles = new THREE.InstancedMesh(handleG, new THREE.MeshStandardMaterial({ color: 0xc8ccd2, roughness: 0.3, metalness: 0.8 }), n * 2);
   body.castShadow = true; cab.castShadow = true; roofT.castShadow = true;
   var col = new THREE.Color();
   for (var i = 0; i < n; i++) {
@@ -299,9 +375,9 @@ function buildTraffic(scene) {
   }
   if (body.instanceColor) { body.instanceColor.needsUpdate = true; }
   if (roofT.instanceColor) { roofT.instanceColor.needsUpdate = true; }
-  under.layers.enable(2); body.layers.enable(2); cab.layers.enable(2); tails.layers.enable(2); roofT.layers.enable(2); wheels.layers.enable(2); hubs.layers.enable(2); heads.layers.enable(2);
-  scene.add(under); scene.add(body); scene.add(cab); scene.add(roofT); scene.add(wheels); scene.add(hubs); scene.add(tails); scene.add(heads);
-  A3.traf = { under: under, body: body, cab: cab, roofT: roofT, tails: tails, heads: heads, wheels: wheels, hubs: hubs, n: n };
+  under.layers.enable(2); body.layers.enable(2); cab.layers.enable(2); tails.layers.enable(2); roofT.layers.enable(2); wheels.layers.enable(2); hubs.layers.enable(2); heads.layers.enable(2); handles.layers.enable(2);
+  scene.add(under); scene.add(body); scene.add(cab); scene.add(roofT); scene.add(wheels); scene.add(hubs); scene.add(tails); scene.add(heads); scene.add(handles);
+  A3.traf = { under: under, body: body, cab: cab, roofT: roofT, tails: tails, heads: heads, wheels: wheels, hubs: hubs, handles: handles, n: n };
   updateTrafficVisual(true);
 }
 var _tm = null, _tq = null, _tp = null, _ts = null, _ty = null, _tq2 = null, _te = null;   // THREE objects created lazily (headless logic tests load this file without three.js)
@@ -331,6 +407,12 @@ function updateTrafficVisual(now) {
       T.wheels.setMatrixAt(i * 4 + w, _tm);
       T.hubs.setMatrixAt(i * 4 + w, _tm);
     }
+    // door handles on both flanks (2 per car: left / right near the B-pillar)
+    for (var hd2 = -1; hd2 <= 1; hd2 += 2) {
+      var hlx = hd2 * 0.865, hlz = 0.10;
+      _tp.set(tc.x + hlx * cs2 - hlz * sn, 0.84, -tc.y + hlx * sn + hlz * cs2); _tm.compose(_tp, _tq, _ts);
+      T.handles.setMatrixAt(i * 2 + (hd2 > 0 ? 1 : 0), _tm);
+    }
     // lamps: local rear = +Z (tails), local front = -Z (headlights)
     for (var s = -1; s <= 1; s += 2) {
       var lx2 = s * 0.58, lz2 = 2.17;
@@ -342,7 +424,7 @@ function updateTrafficVisual(now) {
       _tp.set(fx, 0.74, fz); _tm.compose(_tp, _tq, _ts); T.heads.setMatrixAt(i * 2 + (s > 0 ? 1 : 0), _tm);
     }
   }
-  T.under.instanceMatrix.needsUpdate = true; T.body.instanceMatrix.needsUpdate = true; T.cab.instanceMatrix.needsUpdate = true; T.roofT.instanceMatrix.needsUpdate = true; T.tails.instanceMatrix.needsUpdate = true; T.heads.instanceMatrix.needsUpdate = true; T.wheels.instanceMatrix.needsUpdate = true; T.hubs.instanceMatrix.needsUpdate = true;
+  T.under.instanceMatrix.needsUpdate = true; T.body.instanceMatrix.needsUpdate = true; T.cab.instanceMatrix.needsUpdate = true; T.roofT.instanceMatrix.needsUpdate = true; T.tails.instanceMatrix.needsUpdate = true; T.heads.instanceMatrix.needsUpdate = true; T.wheels.instanceMatrix.needsUpdate = true; T.hubs.instanceMatrix.needsUpdate = true; T.handles.instanceMatrix.needsUpdate = true;
 }
 
 /* ---------- parked cars along side streets: ONE InstancedMesh of a merged low-poly car (40 tris: body 14, glass cabin 10, wheels 8, lamps 8) ---------- */
@@ -577,7 +659,7 @@ function updateLampGlow(cx, cz, phase, enabled) {
   pa.needsUpdate = true;
   pts.geometry.setDrawRange(0, n);
   pts.visible = true;
-  pts.material.opacity = night ? (enabled ? 0.75 : 0.30) : (enabled ? 0.42 : 0.18);
+  pts.material.opacity = night ? (enabled ? 0.62 : 0.26) : (enabled ? 0.40 : 0.18);
   for (var j = 0; j < A3.lampLights.length; j++) {
     var pl = A3.lampLights[j];
     if (j < n && enabled) {

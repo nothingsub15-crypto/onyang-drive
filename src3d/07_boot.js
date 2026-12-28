@@ -108,6 +108,29 @@ var OD = window.OD = {
       conesVisible: !!(A3.cones && A3.cones[0] && A3.cones[0].visible)
     };
   },
+  r4Info: function () {
+    var filt = (RND.canvas && RND.canvas.style) ? (RND.canvas.style.filter || '') : '';
+    var aptMats = 0;
+    for (var k in W3.mats) { if (k.indexOf('wall_aptT') === 0) { aptMats++; } }
+    return {
+      entrances: W3.stats.entrances || 0,
+      entranceVerts: (W3.stats.detail && W3.stats.detail.entranceVerts) || 0,
+      leafCards: W3.stats.leafCards || 0,
+      leafUnlit: !!(W3.mats.leaf && W3.mats.leaf.isMeshBasicMaterial && W3.mats.leaf.map && W3.mats.leaf.alphaTest > 0),
+      leafColor: W3.mats.leaf ? W3.mats.leaf.color.toArray() : null,
+      tallAptMeshes: W3.stats.tallAptMeshes || 0, tallAptVerts: W3.stats.tallAptVerts || 0, tallAptMats: aptMats,
+      drains: W3.stats.drainsPlaced || 0,
+      hills: W3.hillLayers ? W3.hillLayers.length : 0,
+      hillFollow: !!(W3.hillGroup && RND.cam && Math.abs(W3.hillGroup.position.x - RND.cam.position.x) < 0.05 && Math.abs(W3.hillGroup.position.z - RND.cam.position.z) < 0.05),
+      skyW: (R3.skyDay && R3.skyDay.bg && R3.skyDay.bg.image) ? R3.skyDay.bg.image.width : 0,
+      bloomSupported: RND.bloomSupported !== false, bloomBuilt: !!R3.bloom,
+      bloomOn: !!(R3.bloom && RND.bloomOn && RND.volOn), bloomStrength: RND.bloomStrength || 0, bloomThreshold: RND.bloomThreshold || 0,
+      grade: filt, halo: !!(A3.sunHalo && A3.sunHalo.isSprite),
+      carParts: A3.carG ? A3.carG.children.length : 0,
+      trafficHandles: (A3.traf && A3.traf.handles) ? A3.traf.handles.count : 0,
+      roadFogFar: (R3.scene && R3.scene.fog) ? R3.scene.fog.far : 0
+    };
+  },
   stats: function () { return { calls: RND.stats.calls, tris: RND.stats.tris, frame: RND.frameNo, cameraPos: RND.cam ? [RND.cam.position.x, RND.cam.position.y, RND.cam.position.z] : null, camFov: RND.cam ? RND.cam.fov : 0 }; },
   RND: RND, A3: A3, W3: W3, DOM3: DOM3, R3: R3
 };
