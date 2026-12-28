@@ -61,23 +61,88 @@ function buildHudDOM() {
   // ---------- cockpit overlay ----------
   var cp = elC('div', 'cockpit hidden', body, 'cockpit');
   DOM3.el.cockpit = cp;
-  // cabin frame (A pillars, roof edge, dashboard silhouette) as SVG with an even-odd cut-out for the windshield
+  // cabin frame (slim A pillars, wide windshield, layered dashboard with cowl, vents, console) as SVG
   var svgNS = 'http://www.w3.org/2000/svg';
   var svg = document.createElementNS(svgNS, 'svg');
   svg.setAttribute('class', 'cabinSvg'); svg.setAttribute('viewBox', '0 0 1000 562'); svg.setAttribute('preserveAspectRatio', 'none');
+  var WS_PATH = 'M 84,24 L 916,24 Q 950,30 962,96 L 1000,318 L 1000,372 Q 760,346 500,342 Q 240,346 0,372 L 0,318 L 38,96 Q 50,30 84,24 Z';
+  var FRAME_PATH = 'M0,0 H1000 V562 H0 Z ' + WS_PATH;
+  var dialTicks = '';
+  (function () {
+    function ticks(cx, cy) {
+      var out = '';
+      for (var i = 0; i <= 8; i++) {
+        var an = (150 + i * 30) * Math.PI / 180;
+        var r0 = i % 2 === 0 ? 32 : 35, r1 = 38;
+        out += '<line x1="' + (cx + Math.cos(an) * r0).toFixed(1) + '" y1="' + (cy + Math.sin(an) * r0).toFixed(1) + '" x2="' + (cx + Math.cos(an) * r1).toFixed(1) + '" y2="' + (cy + Math.sin(an) * r1).toFixed(1) + '" stroke="' + (i >= 7 ? '#c45a4c' : '#5e7188') + '" stroke-width="' + (i % 2 === 0 ? '2' : '1.2') + '"/>';
+        if (i % 2 === 0) {
+          out += '<text x="' + (cx + Math.cos(an) * 25).toFixed(1) + '" y="' + (cy + Math.sin(an) * 25 + 3).toFixed(1) + '" text-anchor="middle" font-size="8" fill="#7d91a8">' + i + '</text>';
+        }
+      }
+      return out;
+    }
+    dialTicks = ticks(62, 74) + ticks(198, 74);
+  })();
   svg.innerHTML = '' +
     '<defs>' +
-    '<linearGradient id="cgA" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#262b31"/><stop offset="0.35" stop-color="#15181d"/><stop offset="1" stop-color="#0b0d10"/></linearGradient>' +
-    '<linearGradient id="cgB" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#20242a"/><stop offset="1" stop-color="#0a0c0f"/></linearGradient>' +
-    '<linearGradient id="cgP" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3a4048"/><stop offset="0.25" stop-color="#1a1e24"/><stop offset="1" stop-color="#12151a"/></linearGradient>' +
+    '<linearGradient id="cgA" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="#2e333a"/><stop offset="0.4" stop-color="#171a1f"/><stop offset="1" stop-color="#090b0d"/></linearGradient>' +
+    '<linearGradient id="cgP" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4a515b"/><stop offset="0.45" stop-color="#252a31"/><stop offset="1" stop-color="#101317"/></linearGradient>' +
+    '<linearGradient id="cgR" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1c1f24"/><stop offset="1" stop-color="#2c3138"/></linearGradient>' +
+    '<linearGradient id="cgD" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3f47"/><stop offset="0.16" stop-color="#262a31"/><stop offset="0.5" stop-color="#15181c"/><stop offset="1" stop-color="#0b0d10"/></linearGradient>' +
+    '<linearGradient id="cgC" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3c424b"/><stop offset="0.35" stop-color="#22262c"/><stop offset="1" stop-color="#0e1013"/></linearGradient>' +
+    '<linearGradient id="cgG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="rgba(255,255,255,0.13)"/><stop offset="0.55" stop-color="rgba(255,255,255,0.02)"/><stop offset="1" stop-color="rgba(255,255,255,0)"/></linearGradient>' +
+    '<linearGradient id="cgH" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="rgba(255,225,195,0)"/><stop offset="1" stop-color="rgba(255,225,195,0.12)"/></linearGradient>' +
+    '<linearGradient id="cgV" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16191e"/><stop offset="1" stop-color="#07080a"/></linearGradient>' +
+    '<clipPath id="wsClip"><path d="' + WS_PATH + '"/></clipPath>' +
+    '<clipPath id="frameClip"><path clip-rule="evenodd" d="' + FRAME_PATH + '"/></clipPath>' +
     '</defs>' +
-    '<path fill="url(#cgA)" fill-rule="evenodd" d="M0,0 H1000 V562 H0 Z M118,26 L882,26 Q930,30 948,92 L1000,300 L1000,392 Q760,372 500,368 Q240,372 0,392 L0,300 L56,92 Q72,30 118,26 Z"/>' +
-    '<path fill="url(#cgP)" d="M118,26 L56,92 Q20,200 0,300 L0,392 L58,386 Q88,210 150,36 Z"/>' +
-    '<path fill="url(#cgB)" d="M882,26 L948,92 L1000,300 L1000,392 L944,386 Q912,214 850,36 Z"/>' +
-    '<path fill="#0d1013" d="M0,392 Q240,372 500,368 Q760,372 1000,392 L1000,562 L0,562 Z"/>' +
-    '<path fill="none" stroke="#2c323a" stroke-width="3" d="M0,392 Q240,372 500,368 Q760,372 1000,392"/>' +
-    '<path fill="#14171c" opacity="0.85" d="M0,398 Q250,380 500,376 Q750,380 1000,398 L1000,430 Q750,410 500,406 Q250,410 0,430 Z"/>' +
-    '<path fill="#0e1013" d="M0,0 H1000 V28 Q500,16 0,28 Z"/>';
+    // frame body (everything outside the windshield)
+    '<path fill="url(#cgA)" fill-rule="evenodd" d="' + FRAME_PATH + '"/>' +
+    '<g clip-path="url(#frameClip)">' +
+    '  <path fill="url(#cgP)" d="M 84,24 L 0,0 L 0,372 L 0,318 L 38,96 Q 50,30 84,24 Z"/>' +
+    '  <path fill="url(#cgP)" d="M 916,24 L 1000,0 L 1000,372 L 1000,318 L 962,96 Q 950,30 916,24 Z"/>' +
+    '</g>' +
+    // A-pillar rubber seals + highlight
+    '<path fill="none" stroke="#07080a" stroke-width="6" d="M 84,24 Q 50,30 38,96 L 0,318"/>' +
+    '<path fill="none" stroke="#07080a" stroke-width="6" d="M 916,24 Q 950,30 962,96 L 1000,318"/>' +
+    '<path fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="2" d="M 62,24 Q 30,32 18,98 L -14,300"/>' +
+    '<path fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="2" d="M 938,24 Q 970,32 982,98 L 1014,300"/>' +
+    // faint glass reflections inside the windshield
+    '<g clip-path="url(#wsClip)">' +
+    '  <path fill="url(#cgG)" d="M -40,330 L 430,-10 L 600,-10 L 70,356 Z"/>' +
+    '  <path fill="rgba(255,255,255,0.055)" d="M 720,-10 L 1040,190 L 1040,270 L 660,20 Z"/>' +
+    '  <rect x="0" y="268" width="1000" height="112" fill="url(#cgH)"/>' +
+    '</g>' +
+    // headliner, overhead console, mirror stem
+    '<path fill="url(#cgR)" d="M 0,0 H 1000 V 26 Q 500,12 0,26 Z"/>' +
+    '<path fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.5" d="M 0,25 Q 500,11 1000,25"/>' +
+    '<rect x="448" y="0" width="104" height="30" rx="7" fill="#1a1d22" stroke="#333a43" stroke-width="1.5"/>' +
+    '<circle cx="470" cy="14" r="5" fill="#2d333c" stroke="#4b535f"/>' +
+    '<circle cx="530" cy="14" r="5" fill="#2d333c" stroke="#4b535f"/>' +
+    '<rect x="491" y="9" width="18" height="10" rx="3" fill="#3a2a2a" stroke="#5a3d3a"/>' +
+    '<rect x="495" y="26" width="10" height="16" fill="#101216"/>' +
+    // dashboard top surface
+    '<path fill="url(#cgD)" d="M 0,372 Q 240,346 500,342 Q 760,346 1000,372 L 1000,562 L 0,562 Z"/>' +
+    '<path fill="#060708" opacity="0.55" d="M 0,372 Q 240,346 500,342 Q 760,346 1000,372 L 1000,386 Q 760,360 500,356 Q 240,360 0,386 Z"/>' +
+    '<path fill="none" stroke="#79818d" stroke-width="2.4" opacity="0.85" d="M 0,372 Q 240,346 500,342 Q 760,346 1000,372"/>' +
+    '<path fill="none" stroke="#414851" stroke-width="1.5" opacity="0.55" d="M 0,422 Q 250,399 500,395 Q 750,399 1000,422"/>' +
+    '<path fill="none" stroke="#5d646f" stroke-width="1.2" stroke-dasharray="7 5" opacity="0.55" d="M 660,388 Q 830,396 992,418"/>' +
+    '<path fill="none" stroke="#08090b" stroke-width="2" opacity="0.8" d="M 760,452 Q 880,456 1000,468"/>' +
+    // cluster cowl (hooded binnacle)
+    '<path fill="url(#cgC)" stroke="#4d5560" stroke-width="1.5" d="M 198,540 Q 202,424 345,410 Q 488,424 492,540 L 492,562 L 198,562 Z"/>' +
+    '<rect x="214" y="428" width="262" height="140" rx="18" fill="#07080a"/>' +
+    // center air vents + hazard + console
+    '<g>' +
+    '  <rect x="516" y="434" width="70" height="44" rx="7" fill="#0b0d10" stroke="#454d58" stroke-width="1.5"/>' +
+    '  <rect x="604" y="434" width="70" height="44" rx="7" fill="#0b0d10" stroke="#454d58" stroke-width="1.5"/>' +
+    '  <g stroke="#4b5460" stroke-width="2"><line x1="524" y1="444" x2="578" y2="444"/><line x1="524" y1="453" x2="578" y2="453"/><line x1="524" y1="462" x2="578" y2="462"/><line x1="524" y1="471" x2="578" y2="471"/><line x1="612" y1="444" x2="666" y2="444"/><line x1="612" y1="453" x2="666" y2="453"/><line x1="612" y1="462" x2="666" y2="462"/><line x1="612" y1="471" x2="666" y2="471"/></g>' +
+    '  <rect x="542" y="449" width="6" height="14" rx="2" fill="#8a94a2"/><rect x="630" y="449" width="6" height="14" rx="2" fill="#8a94a2"/>' +
+    '  <rect x="560" y="490" width="66" height="22" rx="5" fill="#14171b" stroke="#3c444f" stroke-width="1.5"/>' +
+    '  <path d="M 593,496 L 603,510 L 583,510 Z" fill="#b3382c" stroke="#e0614f" stroke-width="1"/>' +
+    '</g>' +
+    '<path fill="url(#cgV)" stroke="#343b45" stroke-width="1.2" d="M 470,562 L 520,514 L 660,514 L 710,562 Z"/>' +
+    '<rect x="566" y="526" width="48" height="20" rx="6" fill="#23272d" stroke="#4c5561" stroke-width="1.5"/>' +
+    '<rect x="584" y="520" width="12" height="7" rx="2" fill="#7e8895"/>';
   cp.appendChild(svg);
   DOM3.el.cabinSvg = svg;
 
@@ -87,13 +152,15 @@ function buildHudDOM() {
   var sf = elC('div', 'sideFrame', cp);
   DOM3.sideFrame = sf;
 
-  // instrument cluster
+  // instrument cluster (two round dials with ticks, digital speed, gear, odometer)
   var cl = elC('div', 'cluster', cp);
   cl.innerHTML = '<svg class="clSvg" viewBox="0 0 260 130">' +
-    '<path d="M10,100 A44,44 0 1 1 96,100" fill="none" stroke="#1b2430" stroke-width="7" stroke-linecap="round"/>' +
-    '<path id="clRpm" d="M10,100 A44,44 0 1 1 96,100" fill="none" stroke="#49b7ff" stroke-width="7" stroke-linecap="round" stroke-dasharray="40 400"/>' +
-    '<path d="M164,100 A44,44 0 1 1 250,100" fill="none" stroke="#1b2430" stroke-width="7" stroke-linecap="round"/>' +
-    '<path d="M164,100 A44,44 0 1 1 222,44" fill="none" stroke="#49b7ff" stroke-width="7" stroke-linecap="round" opacity="0.55"/>' +
+    '<path d="M 27.4,92 A 40,40 0 1 1 96.6,92" fill="none" stroke="#1b2532" stroke-width="7" stroke-linecap="round"/>' +
+    '<path id="clRpm" d="M 27.4,92 A 40,40 0 1 1 96.6,92" fill="none" stroke="#49b7ff" stroke-width="7" stroke-linecap="round" stroke-dasharray="40 400"/>' +
+    '<path d="M 163.4,92 A 40,40 0 1 1 232.6,92" fill="none" stroke="#1b2532" stroke-width="7" stroke-linecap="round"/>' +
+    '<path id="clSpd" d="M 163.4,92 A 40,40 0 1 1 232.6,92" fill="none" stroke="#49b7ff" stroke-width="7" stroke-linecap="round" stroke-dasharray="0 400" opacity="0.85"/>' +
+    dialTicks +
+    '<circle cx="130" cy="72" r="24" fill="#0a0d11" stroke="#26303c" stroke-width="1.5"/>' +
     '</svg>' +
     '<div class="clSpeed"><b id="clSpeed">0</b><small>km/h</small></div>' +
     '<div class="clGear" id="clGear">P</div>' +
@@ -103,8 +170,9 @@ function buildHudDOM() {
   DOM3.el.clGear = cl.querySelector('#clGear');
   DOM3.el.clOdo = cl.querySelector('#clOdo');
   DOM3.el.clRpm = cl.querySelector('#clRpm');
+  DOM3.el.clSpd = cl.querySelector('#clSpd');
 
-  // navigation screen
+  // navigation screen with glossy bezel, map, guidance and a small climate strip
   var nav = elC('div', 'navScreen', cp);
   var nm = elC('canvas', 'navMap', nav);
   nm.width = 300; nm.height = 240;
@@ -115,19 +183,37 @@ function buildHudDOM() {
   DOM3.el.navTurn = ninfo.querySelector('#navTurn');
   DOM3.el.navRoad = ninfo.querySelector('#navRoad');
   DOM3.el.nav = nav;
+  var nhvac = elC('div', 'navHvac', nav);
+  nhvac.innerHTML = '<span>10:24</span><span>AC 22.0°C · AUTO</span>';
 
-  // steering wheel (rotates with the steering input)
+  // steering wheel: thick leather rim, three spokes with silver trim and button pods, horn pad hub
   var ww = elC('div', 'wheelWrap', cp);
   ww.innerHTML = '<svg viewBox="0 0 400 400" class="wheelSvg">' +
-    '<defs><radialGradient id="rimG" cx="0.5" cy="0.5" r="0.5"><stop offset="0.70" stop-color="#0c0e11"/><stop offset="0.80" stop-color="#2a3038"/><stop offset="0.90" stop-color="#15181d"/><stop offset="0.97" stop-color="#3a424c"/><stop offset="1" stop-color="#0d0f12"/></radialGradient></defs>' +
-    '<circle cx="200" cy="200" r="168" fill="none" stroke="url(#rimG)" stroke-width="34"/>' +
-    '<circle cx="200" cy="200" r="150" fill="none" stroke="#3d4650" stroke-width="2" opacity="0.55"/>' +
-    '<g fill="#1a1f26" stroke="#2f3741" stroke-width="2">' +
-    '<path d="M200,185 L62,232 L56,262 L200,238 Z"/><path d="M200,185 L338,232 L344,262 L200,238 Z"/><path d="M186,214 L214,214 L222,352 L178,352 Z"/>' +
+    '<defs>' +
+    '<radialGradient id="rimG" cx="0.38" cy="0.28" r="0.82"><stop offset="0" stop-color="#4a525d"/><stop offset="0.32" stop-color="#262c34"/><stop offset="0.72" stop-color="#13161a"/><stop offset="1" stop-color="#08090b"/></radialGradient>' +
+    '<linearGradient id="spokeG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#343b45"/><stop offset="1" stop-color="#111418"/></linearGradient>' +
+    '<linearGradient id="silverG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c3cad3"/><stop offset="1" stop-color="#5a626e"/></linearGradient>' +
+    '</defs>' +
+    '<circle cx="200" cy="200" r="170" fill="none" stroke="url(#rimG)" stroke-width="42"/>' +
+    '<circle cx="200" cy="200" r="191" fill="none" stroke="#050608" stroke-width="2.5" opacity="0.85"/>' +
+    '<circle cx="200" cy="200" r="149" fill="none" stroke="#3c444f" stroke-width="2.5" opacity="0.65"/>' +
+    '<circle cx="200" cy="200" r="170" fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="1.4" stroke-dasharray="5 8"/>' +
+    '<path d="M 200,176 L 44,214 Q 38,238 42,264 L 200,236 Z" fill="url(#spokeG)" stroke="#3a424d" stroke-width="2"/>' +
+    '<path d="M 200,176 L 356,214 Q 362,238 358,264 L 200,236 Z" fill="url(#spokeG)" stroke="#3a424d" stroke-width="2"/>' +
+    '<path d="M 176,230 L 224,230 L 236,376 Q 200,386 164,376 Z" fill="url(#spokeG)" stroke="#3a424d" stroke-width="2"/>' +
+    '<path d="M 72,234 L 176,212 L 176,222 L 74,244 Z" fill="url(#silverG)" opacity="0.82"/>' +
+    '<path d="M 328,234 L 224,212 L 224,222 L 326,244 Z" fill="url(#silverG)" opacity="0.82"/>' +
+    '<path d="M 196,300 L 204,300 L 206,360 L 194,360 Z" fill="url(#silverG)" opacity="0.65"/>' +
+    '<g fill="#0d1013" stroke="#474f5b" stroke-width="1.5">' +
+    '<rect x="84" y="214" width="64" height="26" rx="8" transform="rotate(-6 116 227)"/>' +
+    '<rect x="252" y="214" width="64" height="26" rx="8" transform="rotate(6 284 227)"/>' +
     '</g>' +
-    '<ellipse cx="200" cy="212" rx="52" ry="34" fill="#1e232b" stroke="#39414c" stroke-width="3"/>' +
-    '<path d="M168,150 L168,176 L148,176 L148,150 Z" fill="#0f1216" opacity="0"/>' +
-    '<g fill="#0f1216"><rect x="172" y="134" width="56" height="6" rx="3"/></g>' +
+    '<g fill="#73808f"><circle cx="100" cy="227" r="3"/><circle cx="118" cy="226" r="3"/><circle cx="136" cy="225" r="3"/><circle cx="264" cy="225" r="3"/><circle cx="282" cy="226" r="3"/><circle cx="300" cy="227" r="3"/></g>' +
+    '<path d="M 200,168 C 236,168 252,188 252,212 C 252,238 234,254 200,254 C 166,254 148,238 148,212 C 148,188 164,168 200,168 Z" fill="url(#spokeG)" stroke="#3e4651" stroke-width="2.5"/>' +
+    '<ellipse cx="200" cy="210" rx="30" ry="22" fill="none" stroke="#5a6370" stroke-width="2.5" opacity="0.8"/>' +
+    '<ellipse cx="200" cy="210" rx="10" ry="8" fill="#3d4550" opacity="0.9"/>' +
+    '<rect x="186" y="120" width="28" height="5" rx="2.5" fill="#2b3139" stroke="#4c5560" stroke-width="1"/>' +
+    '<path d="M 56,126 A 168,168 0 0 1 190,32" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="8" stroke-linecap="round"/>' +
     '</svg>';
   DOM3.el.wheel = ww;
   DOM3.el.wheelSvg = ww.querySelector('svg');
@@ -251,7 +337,7 @@ function drawMiniMapCanvas(cv, R, night) {
 
 function drawNavMap() {
   var cv = DOM3.nav; if (!cv) { return; }
-  var g = cv.getContext('2d'), W = cv.width, H = cv.height, c = S.car, night = S.night;
+  var g = cv.getContext('2d'), W = cv.width, H = cv.height, c = S.car, night = S.night || S.dusk;
   g.fillStyle = night ? '#0d1626' : '#dfe7ee'; g.fillRect(0, 0, W, H);
   var R = 75, cx = W * 0.42, cy = H * 0.55, sc = (Math.min(W, H) * 0.52) / R;
   // road blocks (green patches) - skipped; draw roads
@@ -323,11 +409,11 @@ function updateHud(dt) {
     DOM3.el.notice.style.opacity = String(clamp(S.noticeT / 0.6, 0, 1));
   } else { DOM3.el.notice.classList.add('hidden'); }
   // hint line
-  if (driving && !narrow && !DOM3.short && S.view !== 2) { DOM3.el.hint.textContent = 'C 시점 · M 미니맵 · R 복귀 · N ' + (S.night ? '주간' : '야간') + ' · P 일시정지'; DOM3.el.hint.style.display = ''; }
+  if (driving && !narrow && !DOM3.short && S.view !== 2) { DOM3.el.hint.textContent = 'C 시점 · M 미니맵 · R 복귀 · N 시간대(' + (S.night ? '밤' : (S.dusk ? '저녁' : '낮')) + ') · P 일시정지'; DOM3.el.hint.style.display = ''; }
   else { DOM3.el.hint.style.display = 'none'; }
   // minimap
   var cpOn0 = (S.view === 2 && S.state === 'drive');
-  if (S.minimap && S.state !== 'start' && !(cpOn0 && narrow)) { DOM3.el.miniWrap.style.display = ''; drawMiniMapCanvas(DOM3.mini, narrow ? 130 : 185, S.night); }
+  if (S.minimap && S.state !== 'start' && !(cpOn0 && narrow)) { DOM3.el.miniWrap.style.display = ''; drawMiniMapCanvas(DOM3.mini, narrow ? 130 : 185, S.night || S.dusk); }
   else { DOM3.el.miniWrap.style.display = 'none'; }
 
   // ---------- cockpit ----------
@@ -347,7 +433,8 @@ function updateHud(dt) {
     var inGear = clamp((v - gLo[gi]) / (gHi[gi] - gLo[gi]), 0, 1);
     var thr = (S.keys.ArrowUp || S.keys.KeyW) ? 0.12 : 0;
     var frac = clamp(0.12 + inGear * 0.72 + thr, 0, 1);
-    DOM3.el.clRpm.setAttribute('stroke-dasharray', (frac * 210).toFixed(0) + ' 400');
+    DOM3.el.clRpm.setAttribute('stroke-dasharray', (frac * 168).toFixed(0) + ' 400');
+    if (DOM3.el.clSpd) { DOM3.el.clSpd.setAttribute('stroke-dasharray', (clamp(kmh / 110, 0.02, 1) * 168).toFixed(0) + ' 400'); }
     // steering wheel rotates with the wheel angle (max ~ +-0.56 rad -> ~ +-180 deg feel)
     var deg = -(c.steer || 0) * 330;
     DOM3.el.wheelSvg.style.transform = 'rotate(' + deg.toFixed(1) + 'deg)';
@@ -372,7 +459,9 @@ function syncUI() {
     el = document.getElementById('res-sub'); if (el) { el.textContent = S.newBest ? '최고 기록 갱신!' : ('최고 기록 ' + S.best + '점'); }
   }
   el = document.getElementById('best-line'); if (el) { el.textContent = S.best > 0 ? ('최고 점수 ' + S.best + '점') : ''; }
-  el = document.getElementById('btn-night'); if (el) { el.textContent = S.night ? '야간 모드: 켜짐' : '야간 모드: 꺼짐'; }
+  el = document.getElementById('btn-night'); if (el) { var tl = S.night ? '밤' : (S.dusk ? '저녁' : '낮'); el.textContent = '시간대: ' + tl + ' (N)'; el.setAttribute('aria-pressed', (S.night || S.dusk) ? 'true' : 'false'); }
+  el = document.getElementById('btn-sound'); if (el) { el.textContent = '소리: ' + (S.sound ? '켜짐' : '꺼짐'); el.setAttribute('aria-pressed', S.sound ? 'true' : 'false'); }
+  el = document.getElementById('btn-sound2'); if (el) { el.textContent = '소리: ' + (S.sound ? '켜짐' : '꺼짐'); el.setAttribute('aria-pressed', S.sound ? 'true' : 'false'); }
   el = document.getElementById('btn-fill'); if (el) { el.textContent = S.fillOn ? '지도에 없는 집 채우기: 켜짐' : '지도에 없는 집 채우기: 꺼짐'; el.setAttribute('aria-pressed', S.fillOn ? 'true' : 'false'); }
   el = document.getElementById('btn-fill2'); if (el) { el.textContent = S.fillOn ? '지도에 없는 집 채우기: 켜짐' : '지도에 없는 집 채우기: 꺼짐'; el.setAttribute('aria-pressed', S.fillOn ? 'true' : 'false'); }
   el = document.getElementById('btn-shadow'); if (el) { el.textContent = '그림자·소프트섀도우: ' + (RND.shadowOn ? '켜짐' : '꺼짐'); el.setAttribute('aria-pressed', RND.shadowOn ? 'true' : 'false'); }

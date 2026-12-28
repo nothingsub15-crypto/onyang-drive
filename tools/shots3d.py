@@ -10,21 +10,26 @@ os.environ["LD_LIBRARY_PATH"] = LIBS + (":" + os.environ["LD_LIBRARY_PATH"] if o
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SH = os.path.join(ROOT, "shots") + "/"
 
-# name, x, y, heading, view, night, extra pre JS
+# name, x, y, heading, view, phase (0 day, 1 dusk, 2 night), extra pre JS
 GAME_ARGS = ["--allow-file-access-from-files", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--enable-webgl", "--disable-gpu-sandbox"]
 
 POINTS = [
-    ("a", 641.7, -314.4, 1.84, 1, False),                                # start chase day
-    ("b", 641.7, -314.4, 1.84, 0, False),                                # start hood day
-    ("c", 641.7, -314.4, 1.84, 2, False),                                # start cockpit day
-    ("d", 627.7, -310.5, 1.84, 0, False),                                # junction approach hood day
-    ("e", 741.0, 7.0, 1.48, 1, False),                                   # residential alley chase day
-    ("f", 641.7, -314.4, 1.84, 2, True),                                 # night cockpit
-    ("g", 668.0, -352.0, -2.35, 1, False),                               # station forecourt chase
-    ("h", 641.7, -314.4, -1.955, 1, False),                              # sun / light shafts chase toward sun
-    ("i", 641.7, -314.4, 1.84, 1, True),                                 # night chase (headlight cones)
-    ("j", 682.3, -322.9, 1.84, 2, False),                                # 온천대로 shops cockpit
-    ("k", 641.7, -314.4, 1.84, 2, True),                                 # night cockpit (same as f)
+    ("a", 641.7, -314.4, 1.84, 1, 0),                                # start chase day
+    ("b", 641.7, -314.4, 1.84, 0, 0),                                # start hood day
+    ("c", 641.7, -314.4, 1.84, 2, 0),                                # start cockpit day
+    ("d", 627.7, -310.5, 1.84, 0, 0),                                # junction approach hood day
+    ("e", 741.0, 7.0, 1.48, 1, 0),                                   # residential alley chase day
+    ("f", 641.7, -314.4, 1.84, 2, 2),                                # night cockpit
+    ("g", 668.0, -352.0, -2.35, 1, 0),                               # station forecourt chase
+    ("h", 641.7, -314.4, -1.955, 1, 0),                              # sun / light shafts chase toward sun
+    ("i", 641.7, -314.4, 1.84, 1, 2),                                # night chase (headlight cones)
+    ("j", 682.3, -322.9, 1.84, 2, 0),                                # 온천대로 shops cockpit
+    ("k", 641.7, -314.4, 1.84, 2, 2),                                # night cockpit (same as f)
+    ("l", 641.7, -314.4, 1.84, 2, 1),                                # dusk cockpit
+    ("m", 641.7, -314.4, 1.84, 1, 1),                                # dusk chase
+    ("n", 641.7, -314.4, -1.955, 1, 1),                              # dusk toward the low sun
+    ("o", 682.3, -322.9, 1.84, 0, 0),                                # 온천대로 shops hood day
+    ("p", 640.0, -300.0, -1.955, 2, 2),                              # night cockpit looking toward signs
 ]
 
 
@@ -49,11 +54,11 @@ async def main():
         await pg.wait_for_timeout(3500)
         await pg.evaluate("localStorage.clear()")
         only = set(x for x in a.only.split(",") if x)
-        for (tag, x, y, hd, view, night) in POINTS:
+        for (tag, x, y, hd, view, phase) in POINTS:
             if only and tag not in only:
                 continue
             await pg.evaluate(
-                "OD.startGame('free'); OD.resetPedestrians && OD.resetPedestrians(); OD.shoveTraffic(%r,%r,26); OD.S.night=%s; OD.setView(%d); OD.placeCar(%r,%r,%r); OD.S.car.v=0; for(var _k=0;_k<10;_k++) OD.step(1/60);" % (x, y, "true" if night else "false", view, x, y, hd))
+                "OD.startGame('free'); OD.resetPedestrians && OD.resetPedestrians(); OD.shoveTraffic(%r,%r,26); OD.setTimePhase(%d); OD.setView(%d); OD.placeCar(%r,%r,%r); OD.S.car.v=0; for(var _k=0;_k<10;_k++) OD.step(1/60);" % (x, y, phase, view, x, y, hd))
             await pg.wait_for_timeout(a.settle)
             path = SH + "%s_%s.png" % (a.tag, tag)
             await pg.screenshot(path=path)
@@ -62,7 +67,7 @@ async def main():
         print("desktop errors:", len(errs), errs[:4])
         await ctx.close()
         if a.phone:
-            for (tag, x, y, hd, view, night, w, h) in [("portrait_hood", 641.7, -314.4, 1.84, 0, False, 390, 844), ("portrait_cockpit", 641.7, -314.4, 1.84, 2, False, 390, 844), ("land_hood", 641.7, -314.4, 1.84, 0, False, 844, 390)]:
+            for (tag, x, y, hd, view, phase, w, h) in [("portrait_hood", 641.7, -314.4, 1.84, 0, 0, 390, 844), ("portrait_cockpit", 641.7, -314.4, 1.84, 2, 0, 390, 844), ("land_cockpit", 641.7, -314.4, 1.84, 2, 0, 844, 390), ("land_hood", 641.7, -314.4, 1.84, 0, 0, 844, 390)]:
                 ctxp = await b.new_context(viewport={"width": w, "height": h}, has_touch=True, is_mobile=True, device_scale_factor=1)
                 pgp = await ctxp.new_page()
                 perrs = []
@@ -70,7 +75,7 @@ async def main():
                 pgp.on("console", lambda m: perrs.append("CONSOLE " + m.text[:200]) if m.type == "error" else None)
                 await pgp.goto(url)
                 await pgp.wait_for_timeout(3500)
-                await pgp.evaluate("OD.startGame('free'); OD.S.night=%s; OD.setView(%d); OD.placeCar(%r,%r,%r); OD.S.car.v=0;" % ("true" if night else "false", view, x, y, hd))
+                await pgp.evaluate("OD.startGame('free'); OD.setTimePhase(%d); OD.setView(%d); OD.placeCar(%r,%r,%r); OD.S.car.v=0;" % (phase, view, x, y, hd))
                 await pgp.wait_for_timeout(a.settle)
                 path = SH + "%s_%s.png" % (a.tag, tag)
                 await pgp.screenshot(path=path)

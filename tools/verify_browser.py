@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real-browser functional verification of the single-file 3D build (headless Chrome + SwiftShader WebGL)."""
-import argparse, asyncio, json, os, sys
+import argparse, asyncio, json, os, sys, time
 
 EXE = "/workspace/candy-tools/chrome-headless-shell-linux64/chrome-headless-shell"
 LIBS = "/workspace/candy-tools/debs-root/usr/lib/x86_64-linux-gnu:/workspace/candy-tools/debs-root/lib/x86_64-linux-gnu"
@@ -22,6 +22,19 @@ async def main():
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path=EXE, args=ARGS)
+        # round 3: load-to-first-frames timing on software WebGL
+        ctx0 = await b.new_context(viewport={"width": 1280, "height": 720})
+        pg0 = await ctx0.new_page()
+        t0 = time.time()
+        await pg0.goto(url, wait_until="commit")
+        try:
+            await pg0.wait_for_function("window.OD && OD.RND && OD.RND.frameNo >= 2", timeout=20000)
+            dt_load = time.time() - t0
+        except Exception:
+            dt_load = 99.0
+        print('   load to 2nd rendered frame: %.2f s' % dt_load)
+        check(dt_load < 10.0, 'page opens and renders within 10 s on software WebGL (%.2fs to 2nd frame)' % dt_load)
+        await ctx0.close()
         ctx = await b.new_context(viewport={"width": 1280, "height": 720})
         pg = await ctx.new_page()
         errs, cons, reqs = [], [], []
@@ -45,8 +58,8 @@ async def main():
         check(st['calls'] > 20 and st['tris'] > 100000, 'start scene renders: %d draw calls, %d triangles' % (st['calls'], st['tris']))
         vw = await pg.evaluate("OD.S.state")
         check(vw == 'start', 'starts on the start screen')
-        vis = await pg.evaluate("!document.getElementById('start').classList.contains('hidden') && !!document.getElementById('btn-free') && !!document.getElementById('btn-mission') && document.getElementById('btn-night') && document.getElementById('btn-fill') && document.getElementById('btn-shadow') && document.getElementById('btn-vol')")
-        check(vis, 'start overlay shows both modes, help, toggles (night / fill / shadow / light effects)')
+        vis = await pg.evaluate("!document.getElementById('start').classList.contains('hidden') && !!document.getElementById('btn-free') && !!document.getElementById('btn-mission') && document.getElementById('btn-night') && document.getElementById('btn-fill') && document.getElementById('btn-shadow') && document.getElementById('btn-vol') && document.getElementById('btn-sound')")
+        check(vis, 'start overlay shows both modes, help, toggles (time of day / sound / fill / shadow / light effects)')
         cred = await pg.evaluate("document.querySelector('.credit').textContent")
         check('OpenStreetMap contributors (ODbL)' in cred and '근사' in cred, 'OSM credit line present')
 
@@ -84,10 +97,14 @@ async def main():
         await pg.keyboard.press("KeyC"); await pg.wait_for_timeout(1100)   # -> chase
         check(await pg.evaluate("OD.S.view") == 1, 'back to chase view')
         await pg.keyboard.press("KeyN"); await pg.wait_for_timeout(1500)
-        ni = await pg.evaluate("({n:OD.S.night, ls:localStorage.getItem('onyang_night'), env:!!OD.R3.scene.environment, bg:OD.R3.scene.background===OD.R3.skyNight.bg, cone:OD.A3.cones[0].visible, spot:OD.A3.headSpots[0].intensity})")
-        check(ni['n'] and ni['ls'] == '1' and ni['bg'] and ni['cone'] and ni['spot'] > 0, 'N switches to night sky + headlights (cone visible, spot %.0f) %s' % (ni['spot'], ni))
-        await pg.keyboard.press("KeyN"); await pg.wait_for_timeout(900)
-        check(not await pg.evaluate("OD.S.night"), 'N switches back to day')
+        ni = await pg.evaluate("(function(){var s=OD.A3.sun, d=s.position.clone().sub(s.target.position); return {dusk:OD.S.dusk, n:OD.S.night, ls:localStorage.getItem('onyang_night'), ls2:localStorage.getItem('onyang3d_dusk'), bgDusk:OD.R3.scene.background===OD.R3.skyDusk.bg, cone:OD.A3.cones[0].visible, spot:OD.A3.headSpots[0].intensity, sunCol:s.color.getHexString(), sunEl:Math.round(Math.asin(d.y/d.length())*180/Math.PI*10)/10, fog:OD.R3.scene.fog.color.getHexString(), signGlow:OD.A3.signGlow.visible};})()")
+        check(ni['dusk'] and not ni['n'] and ni['ls'] == '0' and ni['ls2'] == '1' and ni['bgDusk'] and ni['cone'] and ni['spot'] > 0 and ni['sunCol'] == 'ffab63' and ni['sunEl'] < 12 and ni['fog'] == 'd39f7c', 'N (1st press) -> dusk: low warm sun (%.1f deg), warm haze, long shadows, headlights + glow on %s' % (ni['sunEl'], ni))
+        await pg.keyboard.press("KeyN"); await pg.wait_for_timeout(1500)
+        ni2 = await pg.evaluate("({n:OD.S.night, dusk:OD.S.dusk, ls:localStorage.getItem('onyang_night'), ls2:localStorage.getItem('onyang3d_dusk'), env:!!OD.R3.scene.environment, bg:OD.R3.scene.background===OD.R3.skyNight.bg, cone:OD.A3.cones[0].visible, spot:OD.A3.headSpots[0].intensity, signGlow:OD.A3.signGlow.visible})")
+        check(ni2['n'] and not ni2['dusk'] and ni2['ls'] == '1' and ni2['ls2'] == '0' and ni2['bg'] and ni2['cone'] and ni2['spot'] > 0 and ni2['signGlow'], 'N (2nd press) -> night sky + headlights + sign glow (cone visible, spot %.0f) %s' % (ni2['spot'], ni2))
+        await pg.keyboard.press("KeyN"); await pg.wait_for_timeout(1100)
+        ni3 = await pg.evaluate("({n:OD.S.night, dusk:OD.S.dusk, ls:localStorage.getItem('onyang_night'), ls2:localStorage.getItem('onyang3d_dusk'), bgDay:OD.R3.scene.background===OD.R3.skyDay.bg, spot:OD.A3.headSpots[0].intensity, cone:OD.A3.cones[0].visible, signGlow:OD.A3.signGlow.visible})")
+        check(not ni3['n'] and not ni3['dusk'] and ni3['ls'] == '0' and ni3['ls2'] == '0' and ni3['bgDay'] and ni3['spot'] == 0 and not ni3['cone'] and not ni3['signGlow'], 'N (3rd press) -> back to day (headlights off) %s' % ni3)
         await pg.keyboard.press("KeyM"); await pg.wait_for_timeout(1200)
         mm1 = await pg.evaluate("({on:OD.S.minimap, d:getComputedStyle(document.querySelector('.miniWrap')).display})")
         await pg.keyboard.press("KeyM"); await pg.wait_for_timeout(1200)
@@ -149,6 +166,38 @@ async def main():
         await pg.evaluate("OD.toggleVol()")
         await pg.wait_for_timeout(900)
         check(ray_on and not ray_off, 'light-effect toggle switches the sun burst on/off (%s -> %s)' % (ray_on, ray_off))
+
+        print('== round 3 polish ==')
+        r3 = await pg.evaluate("OD.r3Info()")
+        shy = r3['signalHeadY'] or [0, 0]
+        check(shy[0] > 5.0 and shy[1] > 5.4, 'signal heads/lamps hang at arm height (y %.2f..%.2f m — not lying on the road)' % (shy[0], shy[1]))
+        aby = r3['archBeamY'] or [0, 0]
+        check(aby[0] >= 5.1 and aby[1] >= 5.8, '온양 arch top beam sits above the banner (y %.2f..%.2f m)' % (aby[0], aby[1]))
+        det = r3['detail'] or {}
+        check(det.get('balconyVerts', 0) > 20000 and det.get('eaveVerts', 0) > 10000 and det.get('shopTrimVerts', 0) > 5000 and det.get('signFrameVerts', 0) > 1000,
+              'building 3D detail: balconies %d verts, eave fascia %d, shop trim %d, sign boxes %d' % (det.get('balconyVerts', 0), det.get('eaveVerts', 0), det.get('shopTrimVerts', 0), det.get('signFrameVerts', 0)))
+        tr = r3['trees'] or {}
+        check(tr.get('cherry', 0) >= 30 and tr.get('pine', 0) > 200 and tr.get('tall', 0) > 200 and tr.get('round', 0) > 500, 'tree variety + cherry blossoms: %s' % tr)
+        check(r3['hillLayers'] == 3, 'distant hills are 3 layered ridges (not a single bright dome)')
+        check(r3['parkedInstanced'] and r3['parkedCount'] == 942 and 30 <= r3['parkedTrisPerCar'] <= 60, 'parked cars: ONE InstancedMesh, %d cars x %d tris each' % (r3['parkedCount'], r3['parkedTrisPerCar']))
+        check(r3['manholes'] >= 100 and r3['roadWearVerts'] > 20000, 'road details: %d manholes, %d wear-track/patch verts' % (r3['manholes'], r3['roadWearVerts']))
+        check(r3['skyDusk'] and r3['skyNight'] and r3['shopStandard'] and r3['signGlow'], 'dusk sky texture, env-mapped shopfront material, sign-glow points present')
+        # cockpit layout + elements (day)
+        await pg.evaluate("OD.setView(2)"); await pg.wait_for_timeout(1300)
+        ck = await pg.evaluate("(function(){var r=function(s){var b=document.querySelector(s).getBoundingClientRect(); return {t:Math.round(b.top),bo:Math.round(b.bottom),l:Math.round(b.left),r:Math.round(b.right)};}; var els={cluster:r('.cluster'), nav:r('.navScreen'), wheel:r('.wheelWrap'), mirror:r('.mirrorFrame')}; var W=innerWidth,H=innerHeight; var band={t:Math.round(H*0.32),b:Math.round(H*0.58),l:Math.round(W*0.25),r:Math.round(W*0.75)}; function hit(a,b){return !(a.r<b.l||a.l>b.r||a.bo<b.t||a.t>b.b);} var blocked=[]; for(var k in els){ if(hit(els[k],band)) blocked.push(k); if(k!=='mirror' && els[k].t < Math.round(H*0.6)) blocked.push(k+'-high'); } return {blocked:blocked, paths:document.querySelectorAll('.clSvg path, .clSvg line').length, hvac:(document.querySelector('.navHvac')||{}).textContent||'', wheel:document.querySelector('.wheelSvg').style.transform, cluster:els.cluster, nav:els.nav, wheelR:els.wheel, mirror:els.mirror};})()")
+        check(len(ck['blocked']) == 0 and ck['cluster']['t'] >= 720 * 0.6 and ck['nav']['t'] >= 720 * 0.6, 'cockpit 1280x720: dash pieces sit below the road band (cluster top %d, nav top %d, wheel top %d, mirror bottom %d; blocked %s)' % (ck['cluster']['t'], ck['nav']['t'], ck['wheelR']['t'], ck['mirror']['bo'], ck['blocked']))
+        check(ck['paths'] >= 20 and 'AC' in ck['hvac'] and 'rotate' in ck['wheel'], 'cockpit details: cluster dials + ticks (%d svg paths/lines), nav climate strip, steering wheel rotation' % ck['paths'])
+        await pg.evaluate("OD.S.car.v = 14;"); await pg.wait_for_timeout(700)
+        spdd = await pg.evaluate("document.getElementById('clSpd').getAttribute('stroke-dasharray')")
+        await pg.evaluate("OD.S.car.v = 0;"); await pg.wait_for_timeout(400)
+        check(float(str(spdd).split()[0] or 0) > 10, 'speed dial arc fills with speed (dasharray %s)' % spdd)
+        # sound toggle button
+        await pg.evaluate("document.getElementById('btn-sound').click()"); await pg.wait_for_timeout(300)
+        snd = await pg.evaluate("({s:OD.S.sound, ls:localStorage.getItem('onyang3d_sound'), t:document.getElementById('btn-sound').textContent, night:document.getElementById('btn-night').textContent})")
+        check(snd['s'] is False and snd['ls'] == '0' and '꺼짐' in snd['t'], 'sound toggle button mutes engine audio (%s)' % snd)
+        await pg.evaluate("document.getElementById('btn-sound').click()"); await pg.wait_for_timeout(300)
+        check(await pg.evaluate("OD.S.sound") is True, 'sound toggle button back on')
+        await pg.evaluate("OD.setView(1)"); await pg.wait_for_timeout(500)
 
         print('== mission ==')
         await pg.evaluate("OD.togglePause();"); await pg.wait_for_timeout(200)
@@ -225,6 +274,9 @@ async def main():
         sb = ll['speed']
         hit = [x for x in ll['btns'] if not (sb['r'] < x['x'] - x['r'] or sb['l'] > x['x'] + x['r'] or sb['b'] < x['y'] - x['r'] or sb['t'] > x['y'] + x['r'])]
         check(len(hit) == 0, '844x390: speed panel does not overlap touch buttons (speed box t%d b%d l%d r%d)' % (sb['t'], sb['b'], sb['l'], sb['r']))
+        await pgl.evaluate("OD.setView(2)"); await pgl.wait_for_timeout(1000)
+        lc = await pgl.evaluate("(function(){var r=function(s){var b=document.querySelector(s).getBoundingClientRect();return {t:b.top,b:b.bottom,l:b.left,r:b.right};}; var els=[r('.cluster'), r('.navScreen')]; var bad=[]; OD.S.touchBtns.forEach(function(bt){ els.forEach(function(e,i){ if(!(e.r < bt.x-bt.r || e.l > bt.x+bt.r || e.b < bt.y-bt.r || e.t > bt.y+bt.r)) bad.push([bt.code,i]); }); }); return {bad:bad, wheelShown:getComputedStyle(document.querySelector('.wheelWrap')).display!=='none', cluster:els[0], nav:els[1]};})()")
+        check(len(lc['bad']) == 0 and not lc['wheelShown'], '844x390 cockpit: cluster/nav clear of the 6 touch buttons, wheel hidden (bad %s)' % lc['bad'])
         check(len(ler) == 0, 'phone 844x390: page/console errors %d' % len(ler))
         await ctxl.close()
         await b.close()

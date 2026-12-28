@@ -12,9 +12,10 @@ function moonDir3() {
 /* ---------- lights, sky, shadows, fog ---------- */
 function buildSkyAndLights(renderer, scene) {
   R3.pmrem = new THREE.PMREMGenerator(renderer);
-  var day = getSkyTexture(false, renderer, R3.pmrem);
-  var night = getSkyTexture(true, renderer, R3.pmrem);
-  R3.skyDay = day; R3.skyNight = night;
+  var day = getSkyTexture(0, renderer, R3.pmrem);
+  var dusk = getSkyTexture(1, renderer, R3.pmrem);
+  var night = getSkyTexture(2, renderer, R3.pmrem);
+  R3.skyDay = day; R3.skyDusk = dusk; R3.skyNight = night;
   scene.background = day.bg;
   scene.environment = day.env || null;
   scene.backgroundIntensity = 1.0;
@@ -344,26 +345,90 @@ function updateTrafficVisual(now) {
   T.under.instanceMatrix.needsUpdate = true; T.body.instanceMatrix.needsUpdate = true; T.cab.instanceMatrix.needsUpdate = true; T.roofT.instanceMatrix.needsUpdate = true; T.tails.instanceMatrix.needsUpdate = true; T.heads.instanceMatrix.needsUpdate = true; T.wheels.instanceMatrix.needsUpdate = true; T.hubs.instanceMatrix.needsUpdate = true;
 }
 
-/* ---------- parked cars along side streets (instanced) ---------- */
+/* ---------- parked cars along side streets: ONE InstancedMesh of a merged low-poly car (40 tris: body 14, glass cabin 10, wheels 8, lamps 8) ---------- */
 function buildParked(scene) {
   var n = parked.length; if (!n) { return; }
-  var under = new THREE.InstancedMesh(new THREE.BoxGeometry(1.62, 0.32, 3.95), new THREE.MeshLambertMaterial({ color: 0x17181b }), n);
-  var body = new THREE.InstancedMesh(taperBoxGeo(new THREE.BoxGeometry(1.78, 0.62, 4.2), 0.955, 0.975), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45, metalness: 0.3, envMapIntensity: 0.7 }), n);
-  var cab = new THREE.InstancedMesh(taperBoxGeo(new THREE.BoxGeometry(1.56, 0.5, 2.2), 0.78, 0.80), new THREE.MeshStandardMaterial({ color: 0x5a6a7c, roughness: 0.1, metalness: 0.86, envMapIntensity: 1.2 }), n);
-  body.castShadow = true; cab.castShadow = true;
+  var pos = [], nrm = [], colA = [];
+  function pushTri(a, b, c, col) {
+    var ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    var nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    var l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    nrm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    colA.push(col[0], col[1], col[2], col[0], col[1], col[2], col[0], col[1], col[2]);
+  }
+  function pushQuad(a, b, c, d, col, hint) {
+    if (hint) {
+      var ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+      var nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      if (nx * hint[0] + ny * hint[1] + nz * hint[2] < 0) { var tb = b; b = d; d = tb; }
+    }
+    pushTri(a, b, c, col); pushTri(a, c, d, col);
+  }
+  // box with different half-width/half-length at bottom and top (tumblehome): emits 4 sides + optional top/bottom
+  function frustum(zF0, zR0, w0, y0, zF1, zR1, w1, y1, col, topCol, bottomCol) {
+    var b0 = [[-w0, y0, zF0], [w0, y0, zF0], [w0, y0, zR0], [-w0, y0, zR0]];
+    var t0 = [[-w1, y1, zF1], [w1, y1, zF1], [w1, y1, zR1], [-w1, y1, zR1]];
+    pushQuad(b0[0], b0[1], t0[1], t0[0], col, [0, 0, -1]);   // front (-z)
+    pushQuad(b0[1], b0[2], t0[2], t0[1], col, [1, 0, 0]);    // right (+x)
+    pushQuad(b0[2], b0[3], t0[3], t0[2], col, [0, 0, 1]);    // rear (+z)
+    pushQuad(b0[3], b0[0], t0[0], t0[3], col, [-1, 0, 0]);   // left (-x)
+    if (topCol) { pushQuad(t0[0], t0[1], t0[2], t0[3], topCol, [0, 1, 0]); }
+    if (bottomCol) { pushQuad(b0[0], b0[3], b0[2], b0[1], bottomCol, [0, -1, 0]); }
+  }
+  var WHITE = [1, 1, 1], GLASS = C3('#46586c'), TIRE = C3('#121316'), TAIL = C3('#d83024'), HEAD = C3('#e9e5d8'), SKIRT = C3('#2a2c30');
+  // lower body (0.26..0.92 m) with slight shoulder taper, plus dark sill band
+  frustum(-2.10, 2.08, 0.86, 0.28, -2.02, 2.00, 0.84, 0.92, WHITE, WHITE, SKIRT);
+  // greenhouse: glass box narrowing to the roof; roof face keeps body colour
+  frustum(-1.02, 1.52, 0.80, 0.92, -0.46, 1.12, 0.64, 1.46, GLASS, WHITE, null);
+  // wheels: dark panels on both flanks (2 per side)
+  for (var sd = -1; sd <= 1; sd += 2) {
+    var wx = sd * 0.865, hw = [sd, 0, 0];
+    pushQuad([wx, 0.10, -1.66], [wx, 0.10, -1.04], [wx, 0.60, -1.04], [wx, 0.60, -1.66], TIRE, hw);
+    pushQuad([wx, 0.10, 1.00], [wx, 0.10, 1.62], [wx, 0.60, 1.62], [wx, 0.60, 1.00], TIRE, hw);
+  }
+  // rear lamp bar + front lights
+  pushQuad([-0.76, 0.72, 2.09], [-0.24, 0.72, 2.09], [-0.24, 0.86, 2.09], [-0.76, 0.86, 2.09], TAIL, [0, 0, 1]);
+  pushQuad([0.24, 0.72, 2.09], [0.76, 0.72, 2.09], [0.76, 0.86, 2.09], [0.24, 0.86, 2.09], TAIL, [0, 0, 1]);
+  pushQuad([-0.74, 0.70, -2.04], [-0.24, 0.70, -2.04], [-0.24, 0.84, -2.04], [-0.74, 0.84, -2.04], HEAD, [0, 0, -1]);
+  pushQuad([0.24, 0.70, -2.04], [0.74, 0.70, -2.04], [0.74, 0.84, -2.04], [0.24, 0.84, -2.04], HEAD, [0, 0, -1]);
+  var geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colA, 3));
+  geo.computeBoundingSphere();
+  var mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.40, metalness: 0.35, envMapIntensity: 0.8 });
+  var mesh = new THREE.InstancedMesh(geo, mat, n);
+  mesh.castShadow = true;
   var col = new THREE.Color(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(1, 1, 1), y = new THREE.Vector3(0, 1, 0);
   for (var i = 0; i < n; i++) {
     var pc = parked[i];
     q.setFromAxisAngle(y, -pc.a);
-    p.set(pc.x, 0.19, -pc.y); m.compose(p, q, s); under.setMatrixAt(i, m);
-    p.set(pc.x, 0.64, -pc.y); m.compose(p, q, s); body.setMatrixAt(i, m);
-    p.set(pc.x + Math.sin(pc.a) * 0.25, 1.17, -pc.y + Math.cos(pc.a) * 0.25); m.compose(p, q, s); cab.setMatrixAt(i, m);
-    col.set(CARC[pc.c % CARC.length]); body.setColorAt(i, col);
+    p.set(pc.x, 0, -pc.y); m.compose(p, q, s);
+    mesh.setMatrixAt(i, m);
+    col.set(CARC[pc.c % CARC.length]); mesh.setColorAt(i, col);
   }
-  if (body.instanceColor) { body.instanceColor.needsUpdate = true; }
-  under.layers.enable(2); body.layers.enable(2); cab.layers.enable(2);
-  scene.add(under); scene.add(body); scene.add(cab);
-  A3.parked = { under: under, body: body, cab: cab };
+  if (mesh.instanceColor) { mesh.instanceColor.needsUpdate = true; }
+  mesh.layers.enable(2);
+  scene.add(mesh);
+  W3.stats.parkedTris = (pos.length / 9) | 0;
+  A3.parked = { mesh: mesh, count: n, trisPerCar: (pos.length / 9) | 0 };
+}
+
+/* ---------- night glow halos at shop signs (one Points draw call, additive) ---------- */
+function buildSignGlow(scene) {
+  var list = W3.signGlowList || [];
+  if (!list.length) { return; }
+  var pg = new THREE.BufferGeometry();
+  var posArr = new Float32Array(list.length * 3);
+  for (var i = 0; i < list.length; i++) { posArr[i * 3] = list[i][0]; posArr[i * 3 + 1] = list[i][1]; posArr[i * 3 + 2] = list[i][2]; }
+  pg.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  var gmat = new THREE.PointsMaterial({ map: texGlow(), color: 0xffd9a6, size: 4.4, sizeAttenuation: true, transparent: true, opacity: 0.30, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+  gmat.toneMapped = false;
+  var pts = new THREE.Points(pg, gmat);
+  pts.frustumCulled = false; pts.visible = false; pts.renderOrder = 11;
+  scene.add(pts);
+  A3.signGlow = pts;
 }
 
 /* ---------- pedestrians: 60 canvas billboards, 12 colour variants x 3 walk poses + instanced contact shadows ---------- */
@@ -406,7 +471,7 @@ function updatePedestrianVisual(camX, camZ) {
   var sm = A3.pedShadow ? A3._psm : null;
   for (var i = 0; i < n; i++) {
     var p = pedestrians[i], m = A3.peds[i];
-    var active = S.night ? !!p.night : !p.night;
+    var active = (S.night || S.dusk) ? !!p.night : !p.night;
     var dx = p.x - camX, dz = -p.y - camZ;
     var d = Math.hypot(dx, dz);
     if (!active || d > 175) {
@@ -489,11 +554,13 @@ function buildLampGlow(scene) {
     A3.lampLights.push(pl);
   }
 }
-function updateLampGlow(cx, cz, night, enabled) {
+function updateLampGlow(cx, cz, phase, enabled) {
+  // phase: 0 day, 1 dusk, 2 night
   var pts = A3.lampPts; if (!pts) { return; }
-  if (!night) { pts.visible = false; for (var q = 0; q < A3.lampLights.length; q++) { A3.lampLights[q].visible = false; } return; }
-  // nearest lamps; when volumetric is disabled keep only the real point lights off and a tiny glow
-  var need = 44, arr = [];
+  if (!phase) { pts.visible = false; for (var q = 0; q < A3.lampLights.length; q++) { A3.lampLights[q].visible = false; } return; }
+  var night = phase === 2;
+  // nearest lamps; dusk shows a smaller, softer halo and dimmer point lights
+  var arr = [];
   for (var i = 0; i < lampsF.length; i++) {
     var L = lampsF[i];
     var dx = L.x - cx, dy = L.y - (-cz);
@@ -501,7 +568,7 @@ function updateLampGlow(cx, cz, night, enabled) {
     if (d2 < 130 * 130) { arr.push([d2, L]); }
   }
   arr.sort(function (a, b) { return a[0] - b[0]; });
-  var n = Math.min(enabled ? 44 : 16, arr.length);
+  var n = Math.min(enabled ? (night ? 44 : 24) : 16, arr.length);
   var pa = pts.geometry.attributes.position;
   for (var k = 0; k < n; k++) {
     var Lm = arr[k][1];
@@ -510,13 +577,13 @@ function updateLampGlow(cx, cz, night, enabled) {
   pa.needsUpdate = true;
   pts.geometry.setDrawRange(0, n);
   pts.visible = true;
-  pts.material.opacity = enabled ? 0.75 : 0.30;
+  pts.material.opacity = night ? (enabled ? 0.75 : 0.30) : (enabled ? 0.42 : 0.18);
   for (var j = 0; j < A3.lampLights.length; j++) {
     var pl = A3.lampLights[j];
     if (j < n && enabled) {
       var Lp = arr[j][1];
       pl.position.set(Lp._hx !== undefined ? Lp._hx : Lp.x, (Lp._hy !== undefined ? Lp._hy : Lp.h) - 0.4, Lp._hz !== undefined ? Lp._hz : -Lp.y);
-      pl.intensity = 30; pl.visible = true;
+      pl.intensity = night ? 30 : 12; pl.visible = true;
     } else { pl.intensity = 0; pl.visible = false; }
   }
 }

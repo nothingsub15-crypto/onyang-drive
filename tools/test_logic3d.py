@@ -156,9 +156,22 @@ def main():
     ctx7 = jsrun.new_ctx()
     check(len(json.loads(ctx7.eval('JSON.stringify(window.localStorage._d)'))) == 0, 'nothing written to localStorage at init')
     ctx7.eval('OD.startGame("free");')
-    ctx7.eval('OD.setKey("KeyN", true);')
-    check(ctx7.eval('window.localStorage.getItem("onyang_night")') == '1', 'night toggle writes onyang_night')
-    ctx7.eval('OD.setKey("KeyN", false);')
+    ctx7.eval('OD.setKey("KeyN", true); OD.setKey("KeyN", false);')
+    check(ctx7.eval('OD.S.dusk') is True and ctx7.eval('OD.S.night') is False and ctx7.eval('window.localStorage.getItem("onyang_night")') == '0' and ctx7.eval('window.localStorage.getItem("onyang3d_dusk")') == '1', 'round 3: first N press goes day -> dusk (onyang_night=0, onyang3d_dusk=1)')
+    ctx7.eval('OD.setKey("KeyN", true); OD.setKey("KeyN", false);')
+    check(ctx7.eval('OD.S.night') is True and ctx7.eval('OD.S.dusk') is False and ctx7.eval('window.localStorage.getItem("onyang_night")') == '1' and ctx7.eval('window.localStorage.getItem("onyang3d_dusk")') == '0', 'second N press goes dusk -> night (onyang_night=1, onyang3d_dusk=0)')
+    ctx7.eval('OD.setKey("KeyN", true); OD.setKey("KeyN", false);')
+    check(ctx7.eval('OD.S.night') is False and ctx7.eval('OD.S.dusk') is False and ctx7.eval('window.localStorage.getItem("onyang_night")') == '0', 'third N press returns night -> day')
+    # reload semantics: old onyang_night=1 loads as night; onyang3d_dusk=1 loads as dusk
+    ctx7.eval('window.localStorage.setItem("onyang_night","1"); window.localStorage.setItem("onyang3d_dusk","0"); OD.init({W:1280,H:720,headless:true});')
+    check(ctx7.eval('OD.S.night') is True and ctx7.eval('OD.S.dusk') is False, 'reload with onyang_night=1 restores night')
+    ctx7.eval('window.localStorage.setItem("onyang_night","0"); window.localStorage.setItem("onyang3d_dusk","1"); OD.init({W:1280,H:720,headless:true});')
+    check(ctx7.eval('OD.S.night') is False and ctx7.eval('OD.S.dusk') is True, 'reload with onyang3d_dusk=1 restores dusk')
+    ctx7.eval('OD.setTimePhase(0); OD.startGame("free");')
+    ctx7.eval('OD.setKey("KeyB", true); OD.setKey("KeyB", false);')
+    check(ctx7.eval('OD.S.sound') is False and ctx7.eval('window.localStorage.getItem("onyang3d_sound")') == '0', 'round 3: B key mutes sound (onyang3d_sound=0)')
+    ctx7.eval('OD.toggleSound();')
+    check(ctx7.eval('OD.S.sound') is True, 'sound toggle back on')
     ctx7.eval('OD.setKey("KeyC", true);')
     check(ctx7.eval('window.localStorage.getItem("onyang_view")') == '2', 'view toggle writes onyang_view (first C press cycles to cockpit = 2)')
     ctx7.eval('OD.setKey("KeyC", false);')
@@ -547,6 +560,29 @@ def main():
           'vehicles: extruded beveled traffic bodies with wheels/lamps, 5-spoke player wheels')
     check('var vi = hsh(b.x, b.y, 29)' in src_w and 'uOff = hsh(b.x, b.y, 23) * 4' in src_w and "W3.mats['wall_' + vname + vi2]" in src_w and 'acs.push' in src_w,
           'buildings: per-building texture variant + UV phase + colour tint, rooftop AC units')
+    # round 3 polish guards (source-level regressions + logic)
+    check('z0 + h' in src_w and 'function P(l, r, h) { return [x + fx * l + rx * r, z0 + h' in src_w,
+          'round 3: obbBox applies the base height z0 (signal arms/heads, lamp heads, arch beam, fences, canopy sit at their real height)')
+    check('frustum(-2.10, 2.08' in src and 'frustum(-1.02, 1.52' in src and 'new THREE.InstancedMesh(geo, mat, n)' in src and 'A3.parked = { mesh: mesh, count: n' in src and 'parkedTris' in src,
+          'round 3: 942 parked cars are ONE InstancedMesh of a merged low-poly car (body + glass cabin + wheels + lamps)')
+    check("'#2b3c37'" in src_w and 'R: 820' in src_w and 'R: 1120' in src_w and 'R: 1480' in src_w and 'W3.hillLayers' in src_w and 'recolorHills' in src_r,
+          'round 3: distant hills are three darker, lower ridge layers that recolour per time phase')
+    check('function balconyRun' in src_w and 'balconyRun(gBl, wxB, wyB' in src_w and 'function eaveStrip' in src_w and 'eaveStrip(gE, P1' in src_w
+          and 'shopTrim' in src_w and 'signFrame' in src_w and 'new THREE.MeshStandardMaterial({ map: fdef.day[vi2]' in src_w,
+          'round 3: apartment balcony slabs/rails, house eave fascia, shop pilasters/lintel/awnings, thick sign boxes, env-mapped shopfront material')
+    check('pinkCols' in src_w and "addZone('station', 98)" in src_w and "addZone('oncheonjang'" in src_w and "addZone('eouijeong'" in src_w and 'pineCols' in src_w and 'tallCols' in src_w,
+          'round 3: cherry blossom zones (station forecourt, 온양온천장, 어의정) + pine/tall/round canopy forms')
+    check('DUSK_EL' in src_tex and 'getSkyTexture(1, renderer' in src and 'R3.skyDusk' in src and 'S.dusk' in src_r and 'phase === 1' in src_r,
+          'round 3: three-stage sky (day / dusk / night) with dusk environment map and warm evening lighting')
+    check('function setTimePhase' in src_w or 'function setTimePhase' in open(os.path.join(_root, 'src', '01_logic.js'), encoding='utf-8').read(),
+          'round 3: setTimePhase persists onyang_night + onyang3d_dusk')
+    check('texManhole' in src_tex and 'buildRoadDetails' in src_w and 'applyGroundFade' in src_w and "var colY = C3('#dcb73a'), colW = C3('#cbc8be')" in src_w,
+          'round 3: manhole covers, wheel tracks/repair patches, near-only sidewalk tile pattern, softer crosswalk white')
+    check('clSpd' in open(os.path.join(_root, 'src', '06_hud.js'), encoding='utf-8').read() and 'navHvac' in open(os.path.join(_root, 'src', '06_hud.js'), encoding='utf-8').read()
+          and 'cgD' in open(os.path.join(_root, 'src', '06_hud.js'), encoding='utf-8').read() and 'scaleY(0.84)' in open(os.path.join(_root, 'src', 'style.css'), encoding='utf-8').read(),
+          'round 3: cockpit overlay — layered dashboard gradients/cowl/vents/console, two-dial cluster, nav HVAC strip, elliptical thick-rim wheel')
+    check('toggleSound' in open(os.path.join(_root, 'src', '01_logic.js'), encoding='utf-8').read() and 'onyang3d_sound' in open(os.path.join(_root, 'src', '01_logic.js'), encoding='utf-8').read() and 'S.sound' in open(os.path.join(_root, 'src', '01_logic.js'), encoding='utf-8').read(),
+          'round 3: engine sound has a mute toggle (onyang3d_sound, B key / start button)')
     # headless 3D init does not touch WebGL (OD.lighting reports defaults without renderer)
     check(ctxd.eval('OD.RND.ready') is False, 'logic-only init keeps the WebGL renderer uninitialised (headless-safe)')
 

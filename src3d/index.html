@@ -88,24 +88,27 @@ button.small[aria-pressed="true"] { border-color: #ffd24a; color: #ffd24a; }
 /* 운전석 시점 */
 .cockpit { position: fixed; inset: 0; pointer-events: none; z-index: 4; overflow: hidden; }
 .cabinSvg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.mirrorFrame { position: absolute; left: 50%; top: 4.2%; transform: translateX(-50%); width: 27vw; max-width: 400px; aspect-ratio: 2.9; border: 7px solid #0b0d10; border-radius: 18px; box-shadow: 0 0 0 2px #343b44, 0 5px 14px rgba(0,0,0,.55); }
-.sideFrame { position: absolute; left: 1.2%; top: 46%; width: 9vw; max-width: 122px; aspect-ratio: 1.22; border: 5px solid #0b0d10; border-radius: 14px; box-shadow: 0 0 0 2px #343b44, 0 4px 10px rgba(0,0,0,.5); }
-.cluster { position: absolute; left: 23%; bottom: 1.6%; width: 23vw; min-width: 250px; max-width: 360px; aspect-ratio: 2.0; background: radial-gradient(ellipse at 50% 62%, #141920 0%, #090b0f 78%); border-radius: 20px; border: 1px solid #2b333d; box-shadow: 0 2px 16px rgba(0,0,0,.6); }
+.mirrorFrame { position: absolute; left: 50%; top: 4.6%; transform: translateX(-50%); width: 26vw; max-width: 400px; aspect-ratio: 2.8; border: 7px solid #0b0d10; border-radius: 18px; box-shadow: 0 0 0 2px #343b44, 0 5px 14px rgba(0,0,0,.55); }
+.sideFrame { position: absolute; left: 0.8%; top: 47%; width: 8.2vw; max-width: 118px; aspect-ratio: 1.25; border: 5px solid #0b0d10; border-radius: 14px; box-shadow: 0 0 0 2px #343b44, 0 4px 10px rgba(0,0,0,.5); }
+.cluster { position: absolute; left: 23%; bottom: 4.2%; width: 23vw; min-width: 250px; max-width: 360px; aspect-ratio: 2.0; background: radial-gradient(ellipse at 50% 58%, #171d25 0%, #0a0c10 74%, #060709 100%); border-radius: 20px; border: 1px solid #2e3640; box-shadow: inset 0 2px 10px rgba(255,255,255,.05), inset 0 -8px 16px rgba(0,0,0,.6), 0 2px 16px rgba(0,0,0,.6); overflow: hidden; }
+.cluster::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(115deg, rgba(255,255,255,.09) 0%, rgba(255,255,255,0) 34%, rgba(255,255,255,.035) 68%, rgba(255,255,255,0) 100%); pointer-events: none; }
 .clSvg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.clSpeed { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); text-align: center; line-height: 1; }
-.clSpeed b { font-family: "Black Han Sans", "Jua", "Malgun Gothic", sans-serif; font-size: clamp(26px, 2.7vw, 46px); font-weight: 800; color: #f4f8ff; text-shadow: 0 0 12px rgba(73,183,255,.45); }
-.clSpeed small { display: block; font-size: clamp(9px, 0.8vw, 13px); color: #8ea3b8; letter-spacing: .5px; }
-.clGear { position: absolute; left: 67%; top: 77%; transform: translateX(-50%); font-size: clamp(11px, 1vw, 16px); font-weight: 800; color: #7fd0ff; letter-spacing: 1px; }
-.clOdo { position: absolute; left: 33%; top: 77%; transform: translateX(-50%); font-size: clamp(7px, 0.6vw, 10px); color: #8ea3b8; white-space: nowrap; }
-.navScreen { position: absolute; right: 4.6%; bottom: 2%; width: 27vw; min-width: 290px; max-width: 420px; aspect-ratio: 1.72; background: linear-gradient(160deg, #101b2e, #0a1120); border-radius: 12px; border: 1px solid #27364c; box-shadow: 0 2px 16px rgba(0,0,0,.6); display: flex; overflow: hidden; padding: 6px; gap: 6px; }
-.navMap { height: 100%; width: 52%; border-radius: 7px; display: block; object-fit: cover; }
+.clSpeed { position: absolute; left: 50%; top: 37%; transform: translate(-50%, -50%); text-align: center; line-height: 1; }
+.clSpeed b { font-family: "Black Han Sans", "Jua", "Malgun Gothic", sans-serif; font-size: clamp(22px, 2.35vw, 40px); font-weight: 800; color: #f4f8ff; text-shadow: 0 0 12px rgba(73,183,255,.45); }
+.clSpeed small { display: block; font-size: clamp(8px, 0.68vw, 11px); color: #8ea3b8; letter-spacing: .5px; }
+.clGear { position: absolute; left: 76%; top: 85%; transform: translateX(-50%); font-size: clamp(11px, 1.02vw, 17px); font-weight: 800; color: #7fd0ff; letter-spacing: 1px; }
+.clOdo { position: absolute; left: 24%; top: 85%; transform: translateX(-50%); font-size: clamp(7px, 0.62vw, 10px); color: #8ea3b8; white-space: nowrap; }
+.navScreen { position: absolute; right: 3.4%; bottom: 1.6%; width: 28vw; min-width: 290px; max-width: 430px; aspect-ratio: 1.78; background: linear-gradient(160deg, #16233a, #0a1120); border-radius: 10px; border: 3px solid #0c0e12; box-shadow: 0 0 0 1.5px #444c58, 0 5px 20px rgba(0,0,0,.7), inset 0 0 0 1px rgba(120,150,190,.25); display: flex; overflow: hidden; padding: 6px 6px 14px; gap: 6px; }
+.navScreen::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(118deg, rgba(255,255,255,.10) 0%, rgba(255,255,255,0) 30%, rgba(255,255,255,0) 78%, rgba(255,255,255,.04) 100%); }
+.navMap { height: 100%; width: 52%; border-radius: 6px; display: block; object-fit: cover; }
 .navInfo { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 0 4px; min-width: 0; }
 .navSmall { font-size: clamp(9px, 0.72vw, 12px); color: #8ea3b8; }
 .navDest { font-family: "Black Han Sans", "Jua", "Malgun Gothic", sans-serif; font-size: clamp(14px, 1.35vw, 23px); font-weight: 800; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .navTurn { font-size: clamp(11px, 0.98vw, 17px); font-weight: 800; color: #5fb8ff; }
 .navRoad { font-size: clamp(9px, 0.72vw, 12px); color: #8ea3b8; }
-.wheelWrap { position: absolute; left: 2.6%; bottom: -17%; width: 28vw; max-width: 420px; aspect-ratio: 1; }
-.wheelSvg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 4px 10px rgba(0,0,0,.55)); }
+.navHvac { position: absolute; left: 10px; right: 10px; bottom: 3px; display: flex; justify-content: space-between; font-size: clamp(7px, 0.58vw, 10px); color: #7c93ad; letter-spacing: .4px; pointer-events: none; }
+.wheelWrap { position: absolute; left: 10%; bottom: -38vh; width: min(46vw, 80vh); aspect-ratio: 1; transform: scaleY(0.84); transform-origin: 50% 50%; }
+.wheelSvg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 6px 12px rgba(0,0,0,.6)); }
 
 /* 좁은 세로 화면(폰) */
 html[data-narrow="1"] .roadChip { font-size: 13px; top: 10px; left: 10px; }
@@ -124,9 +127,9 @@ html[data-narrow="1"] .navScreen { right: 3%; bottom: 23.5%; width: 45vw; min-wi
 html[data-narrow="1"] .navMap { width: 100%; height: 46%; }
 html[data-narrow="1"] .navDest { font-size: 15px; } html[data-narrow="1"] .navTurn { font-size: 12px; }
 html[data-narrow="1"] .wheelWrap { display: none; }
-html[data-short="1"]:not([data-narrow="1"]) .cluster { width: 17vw; left: 26%; bottom: 1%; }
-html[data-short="1"]:not([data-narrow="1"]) .navScreen { width: 25vw; min-width: 230px; bottom: 1%; }
-html[data-short="1"]:not([data-narrow="1"]) .wheelWrap { width: 23vw; bottom: -22%; }
+html[data-short="1"]:not([data-narrow="1"]) .cluster { width: 24vw; left: 20%; bottom: 1.6%; min-width: 0; }
+html[data-short="1"]:not([data-narrow="1"]) .navScreen { width: 24vw; min-width: 0; left: 45.5%; right: auto; bottom: 1.6%; }
+html[data-short="1"]:not([data-narrow="1"]) .wheelWrap { display: none; }
 html[data-short="1"]:not([data-narrow="1"]) .mirrorFrame { width: 22vw; top: 3%; }
 html[data-short="1"]:not([data-narrow="1"]) .speedBox { top: 50px; bottom: auto; }
 html[data-short="1"]:not([data-narrow="1"]) .missionPanel { top: 8px; }
@@ -152,11 +155,12 @@ html[data-short="1"]:not([data-narrow="1"]) .lmBanner { top: 48px; }
     <div class="controls">
       <div><b>↑ W</b> 가속</div><div><b>↓ S</b> 브레이크·후진</div><div><b>← → A D</b> 조향</div>
       <div><b>Space</b> 핸드브레이크</div><div><b>C</b> 시점 전환</div><div><b>M</b> 미니맵</div>
-      <div><b>R</b> 도로 복귀</div><div><b>N</b> 야간 주행</div><div><b>P · Esc</b> 일시정지</div>
+      <div><b>R</b> 도로 복귀</div><div><b>N</b> 낮·저녁·밤</div><div><b>P · Esc</b> 일시정지</div>
       <div class="view-note">시점 3가지 (C): 후드(보닛) → 콕핏(운전석) → 추격(3인칭)</div>
     </div>
     <div class="opts">
-      <button id="btn-night" class="small">야간 모드: 꺼짐</button>
+      <button id="btn-night" class="small">시간대: 낮</button>
+      <button id="btn-sound" class="small" aria-pressed="true">소리: 켜짐</button>
       <button id="btn-fill" class="small" aria-pressed="true">지도에 없는 집 채우기: 켜짐</button>
       <button id="btn-shadow" class="small" aria-pressed="true">그림자·소프트섀도우: 켜짐</button>
       <button id="btn-vol" class="small" aria-pressed="true">빛 효과(햇살·전조등 빔): 켜짐</button>
@@ -177,6 +181,7 @@ html[data-short="1"]:not([data-narrow="1"]) .lmBanner { top: 48px; }
     <div class="view-note" style="margin-top:10px">C 키로 시점: 후드 → 콕핏(운전석) → 추격(3인칭)</div>
     <div class="opts" style="margin-top:10px">
       <button id="btn-fill2" class="small" aria-pressed="true">지도에 없는 집 채우기: 켜짐</button>
+      <button id="btn-sound2" class="small" aria-pressed="true">소리: 켜짐</button>
     </div>
   </div>
 </div>

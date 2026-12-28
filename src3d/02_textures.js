@@ -40,6 +40,28 @@ function texAsphalt() {
   }
   return cvTex(k.c, true, true);
 }
+/* cast-iron manhole cover, round (alpha outside the disc) — used as an InstancedMesh on the carriageway */
+var _TEX_MANHOLE = null;
+function texManhole() {
+  if (_TEX_MANHOLE) { return _TEX_MANHOLE; }
+  var S = 128, k = mkCv(S, S), g = k.g, c = S / 2;
+  g.clearRect(0, 0, S, S);
+  g.beginPath(); g.arc(c, c, 60, 0, 6.283); g.fillStyle = '#4a4c4e'; g.fill();
+  g.lineWidth = 5; g.strokeStyle = '#2f3133'; g.beginPath(); g.arc(c, c, 57, 0, 6.283); g.stroke();
+  g.lineWidth = 2; g.strokeStyle = '#6a6d70'; g.beginPath(); g.arc(c, c, 48, 0, 6.283); g.stroke();
+  // raised grid pattern
+  g.save(); g.beginPath(); g.arc(c, c, 47, 0, 6.283); g.clip();
+  for (var i = -6; i <= 6; i++) {
+    g.fillStyle = i % 2 === 0 ? 'rgba(120,124,128,0.40)' : 'rgba(30,32,34,0.45)';
+    g.fillRect(c + i * 9 - 2, 0, 4, S);
+    g.fillRect(0, c + i * 9 - 2, S, 4);
+  }
+  g.restore();
+  g.fillStyle = 'rgba(150,155,160,0.30)'; g.beginPath(); g.arc(c - 14, c - 16, 26, 0, 6.283); g.fill();
+  g.fillStyle = 'rgba(20,20,22,0.55)'; g.beginPath(); g.arc(c, c, 9, 0, 6.283); g.fill();
+  g.strokeStyle = '#1f2123'; g.lineWidth = 2; g.beginPath(); g.arc(c, c, 60, 0, 6.283); g.stroke();
+  var t = cvTex(k.c, true, false); _TEX_MANHOLE = t; return t;
+}
 var _TEX_SIDEWALK = null, _TEX_PLAZA = null;
 function texSidewalk() {
   // 256 px = 2 m, 4x4 pavement slabs of 0.5 m. Tile-to-tile brightness contrast is kept tiny on purpose:
@@ -169,6 +191,10 @@ function facadeOffice(night, v) {
       g.fillStyle = v === 0 ? '#59616b' : '#4a515a';
       for (var mx = 0; mx < mull; mx++) { g.fillRect(mx * mw - 2, y0 + 28, v === 0 ? 5 : 7, 70); }
       g.fillRect(0, y0 + 28, 512, 4); g.fillRect(0, y0 + 94, 512, 4);
+      // projecting sill + shadow beneath it, lintel shadow above (3D depth cue)
+      g.fillStyle = v === 0 ? '#f8f7f4' : '#efede8'; g.fillRect(0, y0 + 94, 512, 6);
+      g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(0, y0 + 100, 512, 6);
+      g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(0, y0 + 24, 512, 5);
       // random dark/curtain panes
       for (var p = 0; p < 8; p++) {
         var hh = rnd1(fl * 31 + p * 7.3 + v * 19.7);
@@ -214,6 +240,10 @@ function facadeApt(night, v) {
       g.fillStyle = '#c7ccd2';
       for (var b = 0; b < 10; b++) { g.fillRect(24 + b * 23, y0 + 24, 3, 62); g.fillRect(280 + b * 23, y0 + 24, 3, 62); }
       g.fillStyle = '#717985'; g.fillRect(16, y0 + 22, 224, 4); g.fillRect(16, y0 + 84, 224, 5); g.fillRect(272, y0 + 22, 224, 4); g.fillRect(272, y0 + 84, 224, 5);
+      // balcony slab shadow under the rail + outer slab lip highlight
+      g.fillStyle = 'rgba(0,0,0,0.15)'; g.fillRect(14, y0 + 89, 228, 7); g.fillRect(270, y0 + 89, 228, 7);
+      g.fillStyle = 'rgba(255,255,255,0.55)'; g.fillRect(16, y0 + 84, 224, 2); g.fillRect(272, y0 + 84, 224, 2);
+      g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(0, y0, 512, 6);
       g.fillRect(124, y0 + 22, 5, 64); g.fillRect(380, y0 + 22, 5, 64);
       g.fillStyle = 'rgba(0,0,0,0.05)'; g.fillRect(0, y0 + 122, 512, 4);
       for (var p = 0; p < 4; p++) { if (rnd1(fl * 9 + p * 3.1 + v * 13.3) < 0.3) { g.fillStyle = 'rgba(45,55,66,0.3)'; g.fillRect(20 + p * 128, y0 + 28, 118, 56); } }
@@ -245,9 +275,15 @@ function facadeHouse(night, v) {
     for (var fl = 0; fl < 2; fl++) {
       var y0 = 512 - (fl + 1) * 256;
       g.fillStyle = 'rgba(0,0,0,0.028)'; g.fillRect(0, y0 + 248, 512, 4);
+      // eave shadow across the top of the wall storey
+      var eg = g.createLinearGradient(0, y0, 0, y0 + 34); eg.addColorStop(0, 'rgba(0,0,0,0.20)'); eg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = eg; g.fillRect(0, y0, 512, 34);
       for (var w = 0; w < 2; w++) {
         var wx = 70 + w * 256 + (v === 1 ? (w === 0 ? 16 : -16) : 0), wy = y0 + 76;
+        g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(wx - 12, wy - 8, 144, 125);
         g.fillStyle = v === 0 ? '#d9d6cf' : '#c9c3b8'; g.fillRect(wx - 10, wy + 104, 140, 12);
+        g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(wx - 10, wy + 116, 140, 8);
+        g.fillStyle = 'rgba(255,255,255,0.5)'; g.fillRect(wx - 10, wy + 104, 140, 3);
         var gr = g.createLinearGradient(0, wy, 0, wy + 110);
         if (v === 0) { gr.addColorStop(0, '#9fb0c2'); gr.addColorStop(1, '#5f7186'); }
         else { gr.addColorStop(0, '#a9b8a6'); gr.addColorStop(1, '#67786c'); }
@@ -293,6 +329,10 @@ function facadePlain(night, v) {
         g.fillStyle = gr; g.fillRect(wx, wy, wW, 62);
         g.strokeStyle = '#dfe0e1'; g.lineWidth = 4; g.strokeRect(wx, wy, wW, 62);
         g.fillStyle = '#dfe0e1'; g.fillRect(wx + wW / 2 - 2, wy, 4, 62);
+        // sill + shadow, lintel shadow
+        g.fillStyle = v === 0 ? '#f6f5f2' : '#efede8'; g.fillRect(wx - 6, wy + 62, wW + 12, 6);
+        g.fillStyle = 'rgba(0,0,0,0.18)'; g.fillRect(wx - 6, wy + 68, wW + 12, 6);
+        g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(wx, wy - 4, wW, 4);
       }
     }
   } else {
@@ -325,6 +365,13 @@ function facadeShop(night, v) {
       g.fillStyle = gr; g.fillRect(x0 + 12, gy0, 104, gy1 - gy0);
       var hv = rnd1(bay * 7.7 + 1 + v * 17.3);
       g.fillStyle = 'rgba(255,240,210,' + (0.10 + hv * 0.15) + ')'; g.fillRect(x0 + 20, gy0 + 30, 88, 50);
+      // sky reflection streaks across the shop glass
+      g.save(); g.beginPath(); g.rect(x0 + 12, gy0, 104, gy1 - gy0); g.clip();
+      g.fillStyle = 'rgba(235,244,255,0.22)'; g.beginPath(); g.moveTo(x0 + 20, gy1); g.lineTo(x0 + 62, gy0); g.lineTo(x0 + 82, gy0); g.lineTo(x0 + 40, gy1); g.fill();
+      g.fillStyle = 'rgba(235,244,255,0.12)'; g.beginPath(); g.moveTo(x0 + 78, gy1); g.lineTo(x0 + 103, gy0 + 20); g.lineTo(x0 + 112, gy0 + 20); g.lineTo(x0 + 94, gy1); g.fill();
+      g.restore();
+      // top frame shadow under the fascia
+      g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(x0 + 12, gy0, 104, 7);
       g.fillStyle = 'rgba(40,32,28,0.25)'; g.fillRect(x0 + 16, gy1 - 24, 96, 24);
       // door leaf (glass door with dark frame + handle) in every bay, side varies by variant
       var doorLeft = v === 0 ? (bay % 2 === 0) : (bay % 2 === 1);
@@ -339,6 +386,7 @@ function facadeShop(night, v) {
       if (v === 0 || bay % 2 === 0) {
         g.fillStyle = ['#b23b32', '#2e6a4b', '#2b5a8c', '#b7872c'][Math.floor(hv * 4) % 4];
         g.fillRect(x0 + 12, gy0 - 14, 104, 10);
+        g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(x0 + 12, gy0 - 4, 104, 5);
       }
     }
   } else {
@@ -722,14 +770,16 @@ function texPedShadow() {
   return cvTex(k.c, true, false);
 }
 
-/* ---------- sky (equirectangular, HDR-style: sun, glowing horizon, gradient zenith, clouds) ---------- */
-var SKY = { day: null, night: null };
-function buildSkyCanvas(night) {
+/* ---------- sky (equirectangular, HDR-style: sun, glowing horizon, gradient zenith, clouds) — phase 0 day, 1 dusk, 2 night ---------- */
+var SKY = { day: null, dusk: null, night: null };
+var DUSK_EL = 8 * DEG;   // low evening sun (long shadows)
+function buildSkyCanvas(phase) {
   var W = 2048, H = 1024, k = mkCv(W, H), g = k.g;
   var KS = W / 1024;   // pixel scale relative to the 1024x512 design
+  var night = phase === 2, dusk = phase === 1;
   // sky vertical gradient
   var gr = g.createLinearGradient(0, 0, 0, H);
-  if (!night) {
+  if (!night && !dusk) {
     gr.addColorStop(0.00, '#0d3f8f');
     gr.addColorStop(0.18, '#1b58ad');
     gr.addColorStop(0.34, '#3a7cc4');
@@ -738,6 +788,16 @@ function buildSkyCanvas(night) {
     gr.addColorStop(0.5, '#cfdde4');
     gr.addColorStop(0.505, '#8e9490');
     gr.addColorStop(1, '#5e625e');
+  } else if (dusk) {
+    gr.addColorStop(0.00, '#16264a');
+    gr.addColorStop(0.16, '#243a6b');
+    gr.addColorStop(0.30, '#45507f');
+    gr.addColorStop(0.39, '#8a5f7b');
+    gr.addColorStop(0.445, '#d4795c');
+    gr.addColorStop(0.482, '#f0a056');
+    gr.addColorStop(0.50, '#eeae6e');
+    gr.addColorStop(0.505, '#4d3e38');
+    gr.addColorStop(1, '#27221f');
   } else {
     gr.addColorStop(0.00, '#04060d');
     gr.addColorStop(0.30, '#0a1327');
@@ -748,7 +808,7 @@ function buildSkyCanvas(night) {
   }
   g.fillStyle = gr; g.fillRect(0, 0, W, H);
   // sun / moon direction -> equirect uv (three equirectUv: u = atan2(dir.z, dir.x)/2pi + 0.5, v = asin(dir.y)/pi + 0.5)
-  var az = night ? 300 * DEG : SUN_AZ, el = night ? 38 * DEG : SUN_EL;
+  var az = night ? 300 * DEG : SUN_AZ, el = night ? 38 * DEG : (dusk ? DUSK_EL : SUN_EL);
   var dx = Math.sin(az) * Math.cos(el), dy = Math.sin(el), dz = -Math.cos(az) * Math.cos(el);
   var su = Math.atan2(dz, dx) / (2 * Math.PI) + 0.5, sv = Math.asin(dy) / Math.PI + 0.5;
   var sx = su * W, sy = (1 - sv) * H;
@@ -759,7 +819,7 @@ function buildSkyCanvas(night) {
       g.fillStyle = rg; g.beginPath(); g.arc(cx + ox, cy, r, 0, 6.283); g.fill();
     }
   }
-  if (!night) {
+  if (!night && !dusk) {
     // warm haze around the sun + bright horizon under it
     bigGlow(sx, sy, 230 * KS, 'rgba(255,248,226,0.95)', 'rgba(255,240,205,0.30)');
     bigGlow(sx, sy, 60 * KS, 'rgba(255,255,250,1)', 'rgba(255,250,235,0.85)');
@@ -783,6 +843,38 @@ function buildSkyCanvas(night) {
         g.beginPath(); g.arc(cx2 + ox2, cy2, rw, 0, 6.283); g.fill(); g.restore();
       }
     }
+  } else if (dusk) {
+    // low orange sun: big warm halo, bright band along the horizon, lit cloud undersides
+    bigGlow(sx, sy, 360 * KS, 'rgba(255,176,96,0.92)', 'rgba(255,140,70,0.30)');
+    bigGlow(sx, sy, 80 * KS, 'rgba(255,232,180,1)', 'rgba(255,208,140,0.85)');
+    g.fillStyle = '#fff4d2'; g.beginPath(); g.arc(sx, sy, 15 * KS, 0, 6.283); g.fill();
+    for (var oxh2 = -W; oxh2 <= W; oxh2 += W) {
+      var hg2 = g.createRadialGradient(sx + oxh2, H * 0.5, 0, sx + oxh2, H * 0.5, 380 * KS);
+      hg2.addColorStop(0, 'rgba(255,196,120,0.62)'); hg2.addColorStop(0.45, 'rgba(240,150,110,0.22)'); hg2.addColorStop(1, 'rgba(240,150,110,0)');
+      g.save(); g.beginPath(); g.rect(0, H * 0.28, W, H * 0.24); g.clip(); g.fillStyle = hg2; g.fillRect(0, H * 0.28, W, H * 0.24); g.restore();
+    }
+    // 40 faint early stars high up
+    for (var st = 0; st < 40; st++) {
+      g.fillStyle = 'rgba(230,235,250,' + (0.12 + rnd1(st * 3.1) * 0.25) + ')';
+      g.fillRect(rnd1(st * 2.3 + 4) * W, rnd1(st * 5.1 + 7) * H * 0.22, 1.5, 1.5);
+    }
+    // clouds: violet-grey bodies with warm orange undersides near the sun
+    for (var c3 = 0; c3 < 230; c3++) {
+      var cu3 = rnd1(c3 * 3.3 + 1.7), cv3 = 0.16 + rnd1(c3 * 7.9 + 2.9) * 0.28;
+      var cx3 = cu3 * W, cy3 = cv3 * H;
+      var rw3 = (30 + rnd1(c3 * 2.1) * 96) * KS, rh3 = rw3 * (0.18 + rnd1(c3 * 4.7) * 0.14);
+      var cl3 = 0.18 + rnd1(c3 * 5.3) * 0.34;
+      var du = Math.min(1, Math.abs(cu3 - su) / 0.28);
+      var warm = 1 - du;
+      for (var ox3 = -W; ox3 <= W; ox3 += W) {
+        var rg3 = g.createRadialGradient(cx3 + ox3, cy3, 0, cx3 + ox3, cy3, rw3);
+        rg3.addColorStop(0, 'rgba(' + Math.round(150 + 90 * warm) + ',' + Math.round(120 + 20 * warm) + ',' + Math.round(150 - 30 * warm) + ',' + cl3 + ')');
+        rg3.addColorStop(0.55, 'rgba(' + Math.round(120 + 110 * warm) + ',' + Math.round(92 + 35 * warm) + ',' + Math.round(130 - 25 * warm) + ',' + (cl3 * 0.5) + ')');
+        rg3.addColorStop(1, 'rgba(140,120,150,0)');
+        g.fillStyle = rg3; g.save(); g.translate(cx3 + ox3, cy3); g.scale(1, rh3 / rw3); g.translate(-(cx3 + ox3), -cy3);
+        g.beginPath(); g.arc(cx3 + ox3, cy3, rw3, 0, 6.283); g.fill(); g.restore();
+      }
+    }
   } else {
     // stars
     for (var s2 = 0; s2 < 300; s2++) {
@@ -801,10 +893,10 @@ function buildSkyCanvas(night) {
   }
   return k.c;
 }
-function getSkyTexture(night, renderer, pmrem) {
-  var key = night ? 'night' : 'day';
+function getSkyTexture(phase, renderer, pmrem) {
+  var key = phase === 2 ? 'night' : (phase === 1 ? 'dusk' : 'day');
   if (!SKY[key]) {
-    var tex = cvTex(buildSkyCanvas(night), true, false);
+    var tex = cvTex(buildSkyCanvas(phase), true, false);
     tex.mapping = THREE.EquirectangularReflectionMapping;
     tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.ClampToEdgeWrapping;
     SKY[key] = { bg: tex, env: null };

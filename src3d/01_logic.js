@@ -24,7 +24,7 @@ function mixHex(a, b, t) {
 var DEG = Math.PI / 180;
 /* ================= state ================= */
 var S = {
-  state: 'start', mode: 'free', view: 0, night: false, minimap: true, touch: false,
+  state: 'start', mode: 'free', view: 0, night: false, dusk: false, sound: true, minimap: true, touch: false,
   t: 0, shake: 0, notice: '', noticeT: 0, collCd: 0,
   car: { x: 0, y: 0, a: 0, v: 0, steer: 0, onRoad: true, offroad: false, road: '' },
   lastRoad: { x: 0, y: 0, a: 0 }, keys: {},
@@ -2097,6 +2097,7 @@ function initAudio() {
 function updateAudio() {
   if (!audio || !AC) { return; }
   try {
+    if (!S.sound) { audio.g.gain.setTargetAtTime(0, AC.currentTime, 0.05); return; }
     var v = Math.abs(S.car.v), thr = (S.keys.ArrowUp || S.keys.KeyW) ? 1 : 0;
     var t = AC.currentTime;
     // 4-step gear feel: within a gear the pitch climbs with speed, and it drops slightly on each upshift
@@ -2117,14 +2118,29 @@ function lsSet(key, val) { try { window.localStorage.setItem(key, String(val)); 
 // camera modes: 0 = hood (bonnet), 1 = chase, 2 = cockpit (driver's seat). Saved in onyang_view ('0' / '1' / '2').
 function setView(v) { var nv = v === 2 ? 2 : (v ? 1 : 0); if (nv !== S.view) { S.view = nv; lsSet('onyang_view', S.view); } }
 function cycleView() { setView(S.view === 0 ? 2 : (S.view === 2 ? 1 : 0)); }
-function toggleNight() { S.night = !S.night; lsSet('onyang_night', S.night ? '1' : '0'); }
+// time of day: 0 day, 1 dusk (evening), 2 night. Saved as onyang_night ('1' only for night, same key as round 6)
+// plus the new onyang3d_dusk for the evening phase, so older saved night state still loads as night.
+function setTimePhase(phase) {
+  phase = phase === 2 ? 2 : (phase === 1 ? 1 : 0);
+  S.night = phase === 2; S.dusk = phase === 1;
+  lsSet('onyang_night', S.night ? '1' : '0');
+  lsSet('onyang3d_dusk', S.dusk ? '1' : '0');
+  if (typeof syncUI === 'function') { syncUI(); }
+}
+function toggleNight() {
+  // N key: day -> dusk -> night -> day (three-stage cycle)
+  var phase = S.night ? 2 : (S.dusk ? 1 : 0);
+  setTimePhase((phase + 1) % 3);
+}
+function toggleSound() { S.sound = !S.sound; lsSet('onyang3d_sound', S.sound ? '1' : '0'); syncUI(); }
 function toggleFill() { S.fillOn = !S.fillOn; lsSet('onyang_fill', S.fillOn ? '1' : '0'); syncUI(); }
 function OD_setKey(code, down) {
   if (down) {
-    if (S.keys[code] && (code === 'KeyC' || code === 'KeyM' || code === 'KeyN' || code === 'KeyR' || code === 'KeyP' || code === 'Escape')) { return; }
+    if (S.keys[code] && (code === 'KeyC' || code === 'KeyM' || code === 'KeyN' || code === 'KeyR' || code === 'KeyP' || code === 'Escape' || code === 'KeyB')) { return; }
     if (code === 'KeyC' && S.state === 'drive') { cycleView(); }
     else if (code === 'KeyM') { S.minimap = !S.minimap; }
     else if (code === 'KeyN') { toggleNight(); }
+    else if (code === 'KeyB') { toggleSound(); }
     else if (code === 'KeyR' && S.state === 'drive') { resetCar('도로로 복귀했습니다'); }
     else if ((code === 'KeyP' || code === 'Escape') && (S.state === 'drive' || S.state === 'paused')) { togglePause(); }
   }

@@ -22,6 +22,7 @@ function initRenderer3D(cv) {
   buildGround();
   buildAreas();
   buildRoads();
+  buildRoadDetails(W3.texAsphalt);
   buildMarkings();
   buildSignAtlases();
   buildBuildings();
@@ -37,6 +38,7 @@ function initRenderer3D(cv) {
   buildPedestrians(scene);
   buildTrain(scene);
   buildLampGlow(scene);
+  buildSignGlow(scene);
 
   // cameras
   var cam = new THREE.PerspectiveCamera(60, 1280 / 720, 0.18, 1700);
@@ -60,61 +62,78 @@ function carLocal(cx, cy, a, lx, ly, lz) {
   return [cx + lx * cs - lz * sn, ly, -cy + lx * sn + lz * cs];
 }
 
-/* ---------- apply day / night look (sky, env, fog, lights, emissives) ---------- */
+/* ---------- apply time-of-day look (0 day / 1 dusk / 2 night): sky, env, fog, lights, emissives ---------- */
 function applySky() {
   if (!R3.scene || !RND.renderer) { return; }   // headless logic tests have no WebGL scene
-  var scene = R3.scene, r = RND.renderer, night = !!S.night;
-  RND.nightApplied = night;
-  var sky = night ? R3.skyNight : R3.skyDay;
+  var scene = R3.scene, r = RND.renderer, night = !!S.night, dusk = !!S.dusk && !night;
+  var phase = night ? 2 : (dusk ? 1 : 0);
+  RND.nightApplied = night; RND.duskApplied = dusk; RND.phase = phase;
+  var sky = phase === 2 ? R3.skyNight : (phase === 1 ? R3.skyDusk : R3.skyDay);
   scene.background = sky.bg;
   scene.environment = sky.env || null;
-  scene.backgroundIntensity = night ? 0.9 : 1.0;
-  scene.environmentIntensity = night ? 0.16 : 0.55;
-  if (night) {
-    scene.fog.color.setHex(0x18233a); scene.fog.near = 80; scene.fog.far = 400;
+  var fogHex;
+  if (phase === 2) {
+    scene.backgroundIntensity = 0.9; scene.environmentIntensity = 0.16;
+    fogHex = 0x18233a;
+    scene.fog.color.setHex(fogHex); scene.fog.near = 80; scene.fog.far = 400;
     A3.sun.color.setHex(0x9fb4e8); A3.sun.intensity = 0.45;
     A3.hemi.color.setHex(0x2a3a5c); A3.hemi.groundColor.setHex(0x14161c); A3.hemi.intensity = 0.55;
     A3.amb.intensity = 0.05;
     r.toneMappingExposure = 0.96;
+  } else if (phase === 1) {
+    // evening: low orange sun, long shadows, warm haze
+    scene.backgroundIntensity = 1.0; scene.environmentIntensity = 0.44;
+    fogHex = 0xd39f7c;
+    scene.fog.color.setHex(fogHex); scene.fog.near = 150; scene.fog.far = 600;
+    A3.sun.color.setHex(0xffab63); A3.sun.intensity = 2.35;
+    A3.hemi.color.setHex(0xd9a98a); A3.hemi.groundColor.setHex(0x4c4246); A3.hemi.intensity = 1.15;
+    A3.amb.intensity = 0.10;
+    r.toneMappingExposure = 1.0;
   } else {
-    scene.fog.color.setHex(0xc9d6de); scene.fog.near = 175; scene.fog.far = 640;
-    A3.sun.color.setHex(0xfff0d8); A3.sun.intensity = 2.6;
-    A3.hemi.color.setHex(0xbdd6ff); A3.hemi.groundColor.setHex(0x8a8474); A3.hemi.intensity = 1.6;
-    A3.amb.intensity = 0.16;
+    // day: slightly warm, soft
+    scene.backgroundIntensity = 1.0; scene.environmentIntensity = 0.52;
+    fogHex = 0xc9d6de;
+    scene.fog.color.setHex(fogHex); scene.fog.near = 175; scene.fog.far = 640;
+    A3.sun.color.setHex(0xffe9cc); A3.sun.intensity = 2.55;
+    A3.hemi.color.setHex(0xc4d6f0); A3.hemi.groundColor.setHex(0x968f80); A3.hemi.intensity = 1.62;
+    A3.amb.intensity = 0.17;
     r.toneMappingExposure = 1.0;
   }
   // window / sign emissives (all facade variants)
+  var wallEmi = phase === 2 ? 1.0 : (phase === 1 ? 0.50 : 0);
   for (var kk in W3.mats) {
-    if (kk.indexOf('wall_') === 0) { W3.mats[kk].emissiveIntensity = night ? 1.0 : 0; }
+    if (kk.indexOf('wall_') === 0) { W3.mats[kk].emissiveIntensity = wallEmi; }
   }
-  if (W3.mats.station) { W3.mats.station.emissiveIntensity = night ? 0.55 : 0; }
-  if (W3.mats.signs) { W3.mats.signs.emissiveIntensity = night ? 0.30 : 0; }
-  if (W3.mats.signs2) { W3.mats.signs2.emissiveIntensity = night ? 0.22 : 0; }
-  if (W3.mats.arch) { for (var a = 0; a < W3.mats.arch.length; a++) { W3.mats.arch[a].emissiveIntensity = night ? 0.72 : 0; } }
-  if (W3.mats.signShop) { W3.mats.signShop.color.setRGB(night ? 0.62 : 0.92, night ? 0.60 : 0.92, night ? 0.56 : 0.92); }
-  // car lamps
+  if (W3.mats.station) { W3.mats.station.emissiveIntensity = phase === 2 ? 0.55 : (phase === 1 ? 0.30 : 0); }
+  if (W3.mats.signs) { W3.mats.signs.emissiveIntensity = phase === 2 ? 0.30 : (phase === 1 ? 0.16 : 0); }
+  if (W3.mats.signs2) { W3.mats.signs2.emissiveIntensity = phase === 2 ? 0.22 : (phase === 1 ? 0.12 : 0); }
+  if (W3.mats.arch) { for (var a = 0; a < W3.mats.arch.length; a++) { W3.mats.arch[a].emissiveIntensity = phase === 2 ? 0.72 : (phase === 1 ? 0.40 : 0); } }
+  if (W3.mats.signShop) {
+    var sc = phase === 2 ? [0.84, 0.80, 0.72] : (phase === 1 ? [0.90, 0.88, 0.84] : [0.92, 0.92, 0.92]);
+    W3.mats.signShop.color.setRGB(sc[0], sc[1], sc[2]);
+  }
+  // car lamps (headlights come on at dusk and night)
   if (A3.carMats) {
-    A3.carMats.led.emissiveIntensity = night ? 2.6 : 0.35;
-    A3.carMats.tail.emissiveIntensity = night ? 2.0 : 0.35;
+    A3.carMats.led.emissiveIntensity = phase === 2 ? 2.6 : (phase === 1 ? 1.8 : 0.35);
+    A3.carMats.tail.emissiveIntensity = phase === 2 ? 2.0 : (phase === 1 ? 1.4 : 0.35);
   }
-  for (var h = 0; h < A3.headSpots.length; h++) { A3.headSpots[h].intensity = night ? 38 : 0; }
-  for (var g = 0; g < A3.headGlow.length; g++) { A3.headGlow[g].visible = night; }
-  for (var c = 0; c < A3.cones.length; c++) { A3.cones[c].visible = night && RND.volOn; }
+  var headOn = phase >= 1;
+  for (var h = 0; h < A3.headSpots.length; h++) { A3.headSpots[h].intensity = phase === 2 ? 38 : (phase === 1 ? 24 : 0); }
+  for (var g = 0; g < A3.headGlow.length; g++) { A3.headGlow[g].visible = headOn; if (A3.headGlow[g].material) { A3.headGlow[g].material.opacity = phase === 2 ? 0.7 : 0.5; } }
+  for (var c = 0; c < A3.cones.length; c++) { A3.cones[c].visible = headOn && RND.volOn; if (A3.cones[c].material) { A3.cones[c].material.opacity = phase === 2 ? 0.36 : 0.22; } }
   if (A3.pedMats) {
+    var pc = phase === 2 ? [0.52, 0.56, 0.70] : (phase === 1 ? [0.88, 0.80, 0.74] : [1.0, 1.0, 1.0]);
     for (var v = 0; v < A3.pedMats.length; v++) {
-      for (var f = 0; f < A3.pedMats[v].length; f++) { A3.pedMats[v][f].color.setRGB(night ? 0.52 : 1.0, night ? 0.56 : 1.0, night ? 0.70 : 1.0); }
+      for (var f = 0; f < A3.pedMats[v].length; f++) { A3.pedMats[v][f].color.setRGB(pc[0], pc[1], pc[2]); }
     }
   }
-  if (W3.meshes.hills) {
-    var c3 = W3.meshes.hills.geometry.attributes.color;
-    var base = night ? C3('#141e33') : C3('#a9bcc8');
-    for (var k = 0; k < c3.count; k++) {
-      var f2 = k % 2 === 0 ? 0.90 : 1.0;
-      c3.setXYZ(k, base[0] * f2, base[1] * f2, base[2] * f2);
-    }
-    c3.needsUpdate = true;
+  // distant ridge layers blend into this phase's haze
+  recolorHills('#' + ('000000' + fogHex.toString(16)).slice(-6));
+  if (A3.signGlow) { A3.signGlow.visible = phase >= 1; A3.signGlow.material.opacity = phase === 2 ? 0.30 : 0.16; }
+  if (A3.traf) {
+    A3.traf.tails.material.color.setHex(phase >= 1 ? 0xff2d20 : 0x9a2018);
+    if (A3.traf.heads) { A3.traf.heads.material.emissiveIntensity = phase === 2 ? 1.6 : (phase === 1 ? 1.0 : 0.25); }
   }
-  if (A3.traf) { A3.traf.tails.material.color.setHex(night ? 0xff2d20 : 0x9a2018); if (A3.traf.heads) { A3.traf.heads.material.emissiveIntensity = night ? 1.6 : 0.25; } }
   applyFillVisibility();
   RND.renderer.shadowMap.enabled = RND.shadowOn;
   A3.sun.castShadow = RND.shadowOn;
@@ -157,9 +176,13 @@ function setupCameraForView() {
 }
 
 /* ---------- sun position, shadows follow the car, volumetric sun shafts ---------- */
+function duskDir3() {
+  var az = SUN_AZ, el = DUSK_EL;
+  return new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)).normalize();
+}
 function updateSunAndShadow() {
-  var c = S.car, night = !!S.night;
-  var dir = night ? moonDir3() : sunDir3();
+  var c = S.car, night = !!S.night, dusk = !!S.dusk && !night;
+  var dir = night ? moonDir3() : (dusk ? duskDir3() : sunDir3());
   var cp = carLocal(c.x, c.y, 0, 0, 0, 0);     // car x,z in three
   var cx = c.x, cz = -c.y;
   // shadow box follows the car, shifted ahead along the heading so the far edge lands in the fog
@@ -170,9 +193,11 @@ function updateSunAndShadow() {
   A3.sun.target.updateMatrixWorld();
   A3.sun.shadow.needsUpdate = true;
 
-  // sun glare sprite & shafts (day only)
+  // sun glare sprite & shafts (day & low evening sun)
   if (!night) {
     A3.sunSprite.visible = true;
+    A3.sunSprite.material.color.setHex(dusk ? 0xffb066 : 0xfff3d8);
+    A3.sunSprite.material.opacity = dusk ? 0.55 : 0.60;
     A3.sunSprite.position.set(cx + dir.x * 900, dir.y * 900, cz + dir.z * 900);
     _v1.set(cx + dir.x * 100, dir.y * 100, cz + dir.z * 100).project(RND.cam);
     var inFront = _v1.z < 1 && _v1.z > -1;
@@ -181,13 +206,15 @@ function updateSunAndShadow() {
       var ex = Math.max(Math.abs(_v1.x), Math.abs(_v1.y));
       vis = clamp((1.85 - ex) / 1.0, 0, 1);
     }
-    var elF = clamp(1.15 - SUNZ * 1.4, 0.35, 1.0);
+    var elS = dusk ? Math.sin(DUSK_EL) : SUNZ;
+    var elF = clamp(1.15 - elS * 1.4, 0.35, 1.0);
     var on = RND.volOn && S.state !== 'start' && vis > 0.02;
     if (A3.sunRays) {
       A3.sunRays.visible = on;
       if (on) {
+        A3.raysMat.color.setHex(dusk ? 0xffb878 : 0xfff7e6);
         A3.sunRays.position.set(cx + dir.x * 900, dir.y * 900, cz + dir.z * 900);
-        A3.raysMat.opacity = (0.50 + 0.10 * Math.sin(S.t * 0.35)) * vis * elF;
+        A3.raysMat.opacity = (0.50 + 0.10 * Math.sin(S.t * 0.35)) * vis * elF * (dusk ? 0.72 : 1.0);
         A3.raysMat.rotation = S.t * 0.005;
       }
     }
@@ -200,7 +227,7 @@ function updateSunAndShadow() {
 /* ---------- one frame of 3D ---------- */
 function render3D(dt) {
   if (!RND.ready) { return; }
-  if (RND.nightApplied !== !!S.night) { applySky(); }
+  if (RND.nightApplied !== !!S.night || RND.duskApplied !== !!S.dusk) { applySky(); }
   var r = RND.renderer, scene = R3.scene;
   RND.frameNo++;
   var hideExt = (S.view === 2 && S.state === 'drive');
@@ -211,7 +238,7 @@ function render3D(dt) {
   setupCameraForView();
   var cx = S.car.x, cz = -S.car.y;
   updatePedestrianVisual(RND.cam.position.x, RND.cam.position.z);
-  updateLampGlow(cx, cz, S.night, RND.volOn);
+  updateLampGlow(cx, cz, S.night ? 2 : (S.dusk ? 1 : 0), RND.volOn);
   updateSunAndShadow();
   A3.carG.updateMatrixWorld(true);
   // mirror cameras aim at their local targets

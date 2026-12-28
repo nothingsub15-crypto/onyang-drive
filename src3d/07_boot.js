@@ -12,6 +12,8 @@ function init(opts) {
   }
   var vw = lsGet('onyang_view'); S.view = vw === '1' ? 1 : (vw === '2' ? 2 : 0);   // '0' hood, '1' chase, '2' cockpit
   S.night = lsGet('onyang_night') === '1';
+  S.dusk = !S.night && lsGet('onyang3d_dusk') === '1';
+  S.sound = lsGet('onyang3d_sound') !== '0';
   S.fillOn = lsGet('onyang_fill') !== '0';
   RND.shadowOn = lsGet('onyang3d_shadow') !== '0';
   RND.volOn = lsGet('onyang3d_vol') !== '0';
@@ -32,7 +34,7 @@ var OD = window.OD = {
   setKey: OD_setKey,
   toggleNight: toggleNight, togglePause: togglePause, blur: OD_blur,
   cycleView: cycleView, setView: setView, resetCar: resetCar, toggleFill: toggleFill,
-  toggleShadow: toggleShadow, toggleVol: toggleVol,
+  toggleShadow: toggleShadow, toggleVol: toggleVol, setTimePhase: setTimePhase, toggleSound: toggleSound,
   placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
   moveCar: function (x, y, a) { S.car.x = x; S.car.y = y; if (a !== undefined) { S.car.a = a; S.camYaw = a; } },
   specs: function () { return { carLen: CAR_HL * 2, carWid: CAR_HW * 2, carH: CAR_H, floorH: FLOOR_H, winW: WIN_W, winH: WIN_H, winSill: WIN_SILL, eyeHood: 1.44, eyeCockpit: 1.235, pedHMin: 1.60, pedHMax: 1.75, laneW: 3.2 }; },
@@ -65,7 +67,7 @@ var OD = window.OD = {
     return out;
   },
   destInfo: destInfo,
-  lighting: function () { return { shadow: RND.shadowOn, volumetric: RND.volOn, night: S.night, shadowType: 'PCFSoftShadowMap', envMap: !!(R3.scene && R3.scene.environment), background: !!(R3.scene && R3.scene.background), fog: !!(R3.scene && R3.scene.fog), shadowMapSize: A3.sun ? A3.sun.shadow.mapSize.x : 0 }; },
+  lighting: function () { return { shadow: RND.shadowOn, volumetric: RND.volOn, night: S.night, dusk: !!S.dusk, phase: S.night ? 2 : (S.dusk ? 1 : 0), shadowType: 'PCFSoftShadowMap', envMap: !!(R3.scene && R3.scene.environment), background: !!(R3.scene && R3.scene.background), fog: !!(R3.scene && R3.scene.fog), shadowMapSize: A3.sun ? A3.sun.shadow.mapSize.x : 0 }; },
   r2Info: function () {
     var wallMats = 0;
     for (var k in W3.mats) { if (k.indexOf('wall_') === 0) { wallMats++; } }
@@ -81,6 +83,29 @@ var OD = window.OD = {
       pedShadows: A3.pedShadow ? A3.pedShadow.count : 0,
       trafficWheels: (A3.traf && A3.traf.wheels) ? A3.traf.wheels.count : 0,
       trafficHeads: (A3.traf && A3.traf.heads) ? A3.traf.heads.count : 0
+    };
+  },
+  r3Info: function () {
+    return {
+      detail: W3.stats.detail || null,
+      trees: W3.stats.trees || null,
+      manholes: W3.stats.manholes || 0,
+      roadWearVerts: W3.stats.roadWearVerts || 0,
+      hillLayers: W3.hillLayers ? W3.hillLayers.length : 0,
+      signalHeadY: W3.stats.signalHeadY || null,
+      archBeamY: W3.stats.archBeamY || null,
+      parkedInstanced: !!(A3.parked && A3.parked.count && A3.parked.mesh && A3.parked.mesh.isInstancedMesh),
+      parkedCount: A3.parked ? A3.parked.count : 0,
+      parkedTrisPerCar: A3.parked ? A3.parked.trisPerCar : 0,
+      signGlow: !!(A3.signGlow && A3.signGlow.isPoints),
+      signGlowVisible: !!(A3.signGlow && A3.signGlow.visible),
+      skyDusk: !!(R3.skyDusk && R3.skyDusk.bg), skyNight: !!(R3.skyNight && R3.skyNight.bg),
+      phase: RND.phase === undefined ? null : RND.phase,
+      sound: S.sound, audioReady: !!audio,
+      obbBase: 'z0+local',
+      shopStandard: !!(W3.mats.wall_shop && W3.mats.wall_shop.isMeshStandardMaterial),
+      headSpots: A3.headSpots ? A3.headSpots[0].intensity : 0,
+      conesVisible: !!(A3.cones && A3.cones[0] && A3.cones[0].visible)
     };
   },
   stats: function () { return { calls: RND.stats.calls, tris: RND.stats.tris, frame: RND.frameNo, cameraPos: RND.cam ? [RND.cam.position.x, RND.cam.position.y, RND.cam.position.z] : null, camFov: RND.cam ? RND.cam.fov : 0 }; },
@@ -151,6 +176,8 @@ function boot() {
   bind('btn-fill2', function () { toggleFill(); applyFillVisibility(); });
   bind('btn-shadow', function () { toggleShadow(); });
   bind('btn-vol', function () { toggleVol(); });
+  bind('btn-sound', function () { toggleSound(); });
+  bind('btn-sound2', function () { toggleSound(); });
   document.addEventListener('pointerdown', function () { if (AC === null) { initAudio(); } }, true);
   syncUI();
 
