@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>온양 드라이브 3D</title>
+<style>
+/*__STYLE__*/
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div id="start" class="overlay">
+  <div class="panel start-panel">
+    <div class="title-block">
+      <div class="road-sign"><span>아산 · 온양 · 3D</span></div>
+      <h1>온양 드라이브</h1>
+      <p class="sub">온양의 실제 거리를 그대로 옮긴 3D(WebGL) 운전 게임</p>
+    </div>
+    <div class="modes">
+      <button id="btn-free" class="big primary"><span class="m-name">자유 주행</span><span class="m-desc">온양온천역 앞에서 출발해 마음대로 달려요</span></button>
+      <button id="btn-mission" class="big"><span class="m-name">배달 미션</span><span class="m-desc">실제 장소 5곳을 시간 안에 차례로 방문</span></button>
+    </div>
+    <div id="best-line" class="best"></div>
+    <div class="controls">
+      <div><b>↑ W</b> 가속</div><div><b>↓ S</b> 브레이크·후진</div><div><b>← → A D</b> 조향</div>
+      <div><b>Space</b> 핸드브레이크</div><div><b>C</b> 시점 전환</div><div><b>M</b> 미니맵</div>
+      <div><b>R</b> 도로 복귀</div><div><b>N</b> 야간 주행</div><div><b>P · Esc</b> 일시정지</div>
+      <div class="view-note">시점 3가지 (C): 후드(보닛) → 콕핏(운전석) → 추격(3인칭)</div>
+    </div>
+    <div class="opts">
+      <button id="btn-night" class="small">야간 모드: 꺼짐</button>
+      <button id="btn-fill" class="small" aria-pressed="true">지도에 없는 집 채우기: 켜짐</button>
+      <button id="btn-shadow" class="small" aria-pressed="true">그림자·소프트섀도우: 켜짐</button>
+      <button id="btn-vol" class="small" aria-pressed="true">빛 효과(햇살·전조등 빔): 켜짐</button>
+    </div>
+    <div id="fill-note" class="fill-note">빈 구역은 지도에 없는 일반 주택으로 채웠어요</div>
+    <div class="credit">지도 데이터 © OpenStreetMap contributors (ODbL) · 건물 높이·색·간판 등은 지도 자료로 근사해 만들었어요</div>
+  </div>
+</div>
+
+<div id="pause" class="overlay hidden">
+  <div class="panel small-panel">
+    <h2>일시정지</h2>
+    <div class="modes">
+      <button id="btn-resume" class="big primary"><span class="m-name">계속 주행</span></button>
+      <button id="btn-restart" class="big"><span class="m-name">다시 시작</span></button>
+      <button id="btn-quit" class="big"><span class="m-name">처음 화면으로</span></button>
+    </div>
+    <div class="view-note" style="margin-top:10px">C 키로 시점: 후드 → 콕핏(운전석) → 추격(3인칭)</div>
+    <div class="opts" style="margin-top:10px">
+      <button id="btn-fill2" class="small" aria-pressed="true">지도에 없는 집 채우기: 켜짐</button>
+    </div>
+  </div>
+</div>
+
+<div id="result" class="overlay hidden">
+  <div class="panel small-panel">
+    <h2>배달 완료!</h2>
+    <div class="score-line"><span id="res-score">0</span><small>점</small></div>
+    <div id="res-sub" class="best"></div>
+    <div class="modes">
+      <button id="btn-again" class="big primary"><span class="m-name">한 번 더</span></button>
+      <button id="btn-free2" class="big"><span class="m-name">자유 주행으로</span></button>
+    </div>
+  </div>
+</div>
+
+<!--__SCRIPTS__-->
+</body>
+</html>

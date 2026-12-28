@@ -1,35 +1,44 @@
 #!/usr/bin/env python3
-"""Inline CSS, data.js and game.js into one self-contained HTML file."""
+"""Assemble src parts -> src/game3d.js, dev src/index.html, and the self-contained ../onyang-drive-3d.html"""
 import os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'src')
-OUT = os.path.join(ROOT, 'onyang-drive.html')
+PARTS = ['01_logic.js', '02_textures.js', '03_world.js', '04_actors.js', '05_render.js', '06_hud.js', '07_boot.js']
 
 
-def esc(js):
-    return js.replace('</script', '<\\/script').replace('</SCRIPT', '<\\/SCRIPT')
+def read(p):
+    with open(p, encoding='utf-8') as f:
+        return f.read()
 
 
-def build():
-    html = open(os.path.join(SRC, 'index.html'), encoding='utf-8').read()
-    css = open(os.path.join(SRC, 'style.css'), encoding='utf-8').read()
-    data = open(os.path.join(SRC, 'data.js'), encoding='utf-8').read()
-    game = open(os.path.join(SRC, 'game.js'), encoding='utf-8').read()
-    html = html.replace('<link rel="stylesheet" href="style.css">', '<style>\n' + css + '\n</style>')
-    html = html.replace('<script src="data.js"></script>', '<script>\n' + esc(data) + '\n</script>')
-    html = html.replace('<script src="game.js"></script>', '<script>\n' + esc(game) + '\n</script>')
-    with open(OUT, 'w', encoding='utf-8') as f:
-        f.write(html)
-    return len(html.encode('utf-8'))
+def main():
+    body = '\n'.join(read(os.path.join(SRC, p)) for p in PARTS)
+    game = "(function () {\n'use strict';\n" + body + "\n})();\n"
+    with open(os.path.join(SRC, 'game3d.js'), 'w', encoding='utf-8') as f:
+        f.write(game)
+    tpl = read(os.path.join(SRC, 'index.template.html'))
+    style = read(os.path.join(SRC, 'style.css'))
+    three = read(os.path.join(ROOT, 'vendor', 'three.inline.js'))
+    data = read(os.path.join(SRC, 'data.js'))
+
+    # dev page: external files (classic scripts, works from a local server or file://)
+    dev_scripts = '<script src="../vendor/three.inline.js"></script>\n<script src="data.js"></script>\n<script src="game3d.js"></script>'
+    dev = tpl.replace('/*__STYLE__*/', style).replace('<!--__SCRIPTS__-->', dev_scripts)
+    with open(os.path.join(SRC, 'index.html'), 'w', encoding='utf-8') as f:
+        f.write(dev)
+
+    def esc(js):
+        return js.replace('</script', '<\\/script')
+
+    single_scripts = ('<script>\n' + esc(three) + '\n</script>\n<script>\n' + esc(data) + '\n</script>\n<script>\n' + esc(game) + '\n</script>')
+    single = tpl.replace('/*__STYLE__*/', style).replace('<!--__SCRIPTS__-->', single_scripts)
+    out = os.path.join(ROOT, 'onyang-drive-3d.html')
+    with open(out, 'w', encoding='utf-8') as f:
+        f.write(single)
+    print('game3d.js', len(game.encode('utf-8')), 'bytes')
+    print('onyang-drive-3d.html', os.path.getsize(out), 'bytes')
 
 
 if __name__ == '__main__':
-    n = build()
-    print('wrote', OUT, n, 'bytes (%.2f MB)' % (n / 1048576.0))
-    # sanity: no external references besides the attribution XML namespace-like text
-    s = open(OUT, encoding='utf-8').read()
-    ext = re.findall(r'(?:src|href)\s*=\s*["\']([^"\']+)["\']', s)
-    print('src/href attrs:', ext)
-    urls = re.findall(r'https?://[^\s"\'<>)]+', s)
-    print('URLs in file:', sorted(set(urls)))
+    main()

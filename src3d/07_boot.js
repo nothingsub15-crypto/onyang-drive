@@ -1,0 +1,176 @@
+/* [07_boot] init, preferences, keyboard / pointer input, resize, frame loop, OD API */
+
+var G = { W: 960, H: 540, dpr: 1, ops: [], record: false };   // kept for the inherited init() signature (no 2D draw-op layer in the 3D build)
+var W_ = 960, H_ = 540;
+
+function init(opts) {
+  opts = opts || {};
+  W_ = opts.W || 960; H_ = opts.H || 540;
+  if (!initialized) {
+    initWorld();
+    initialized = true;
+  }
+  var vw = lsGet('onyang_view'); S.view = vw === '1' ? 1 : (vw === '2' ? 2 : 0);   // '0' hood, '1' chase, '2' cockpit
+  S.night = lsGet('onyang_night') === '1';
+  S.fillOn = lsGet('onyang_fill') !== '0';
+  RND.shadowOn = lsGet('onyang3d_shadow') !== '0';
+  RND.volOn = lsGet('onyang3d_vol') !== '0';
+  var b = parseInt(lsGet('onyang_best'), 10); S.best = isNaN(b) ? 0 : b;
+  placeCarAtStart();
+  S.car.onRoad = true; S.car.road = M.start.road || '';
+  S.state = 'start'; S.t = 0;
+  syncUI();
+}
+
+function toggleShadow() { RND.shadowOn = !RND.shadowOn; lsSet('onyang3d_shadow', RND.shadowOn ? '1' : '0'); applySky(); syncUI(); }
+function toggleVol() { RND.volOn = !RND.volOn; lsSet('onyang3d_vol', RND.volOn ? '1' : '0'); applySky(); syncUI(); }
+
+var OD = window.OD = {
+  S: S, M: M, init: init,
+  startGame: function (mode) { OD_startGame(mode); },
+  step: OD_step,
+  setKey: OD_setKey,
+  toggleNight: toggleNight, togglePause: togglePause, blur: OD_blur,
+  cycleView: cycleView, setView: setView, resetCar: resetCar, toggleFill: toggleFill,
+  toggleShadow: toggleShadow, toggleVol: toggleVol,
+  placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
+  moveCar: function (x, y, a) { S.car.x = x; S.car.y = y; if (a !== undefined) { S.car.a = a; S.camYaw = a; } },
+  specs: function () { return { carLen: CAR_HL * 2, carWid: CAR_HW * 2, carH: CAR_H, floorH: FLOOR_H, winW: WIN_W, winH: WIN_H, winSill: WIN_SILL, eyeHood: 1.44, eyeCockpit: 1.235, pedHMin: 1.60, pedHMax: 1.75, laneW: 3.2 }; },
+  onRoad: function (x, y) { return !!roadAt(x, y); },
+  insideBuilding: inBuilding, inWaterAt: inWater,
+  nearestRoadName: function (x, y) { var nb = nearestSeg(x, y, 1); return nb && nb.onRoad ? nb.s.n : ''; },
+  groundAt: function (x, y) { var nb = nearestSeg(x, y, 1); if (nb && nb.onRoad) { return 'road'; } var at = inDrivableArea(x, y); return at || 'ground'; },
+  trafficList: function () { return traffic; },
+  shoveTraffic: function (x, y, r) { for (var i = 0; i < traffic.length; i++) { var tc = traffic[i]; if (Math.hypot(tc.x - x, tc.y - y) < r) { tc.s = (tc.s + 70) % (tc.r.trLen || 100); } } },
+  wallsList: function () { return walls; },
+  pedestrians: function () {
+    return pedestrians.map(function (p) {
+      return { i: p.i, x: p.x, y: p.y, zone: p.zone, path: p.path, s: p.s, dir: p.dir, v: p.v, h: p.h, night: p.night, tr: !!p.tr };
+    });
+  },
+  pedPathsInfo: function () { return pedPaths.map(function (p) { return { zone: p.zone, len: p.len, closed: p.closed, w: p.w, name: p.name }; }); },
+  pedStats: function () { var o = {}; for (var k in pedStats) { o[k] = pedStats[k]; } return o; },
+  resetPedestrians: resetPedestrians,
+  landmarkInfo: function () {
+    return { pads: landmarkPads.map(function (p) { return { x: p.x, y: p.y, hw: p.hw, hd: p.hd }; }), structs: landmarkStructs.map(function (s) { return { type: s.type, x: s.x, y: s.y, z0: s.z0 || 0, z1: s.z1 || s.h || 0, hl: s.hl || s.r || 0 }; }) };
+  },
+  signsInfo: function () { return { road: roadSigns.length, speed: speedSigns.length, landmark: landmarkSigns.length, drains: drains.length, tour: roadSigns.filter(function (s) { return !!s.tour; }).length, guide: roadSigns.filter(function (s) { return !!s.guide; }).length, arches: arches.length, stoneWalls: walls.filter(function (w) { return !!w.stone; }).length }; },
+  signList: function () { return { road: roadSigns, speed: speedSigns, landmark: landmarkSigns }; },
+  counts: function () { return { roads: roads.length, buildings: buildings.length, realBuildings: buildings.filter(function (b) { return !b.f; }).length, fillBuildings: buildings.filter(function (b) { return b.f; }).length, areas: areas.length, streams: streams.length, pois: pois.length, trees: trees.length, poles: poles.length, wires: wires.length, signals: sigF.length, bus: busF.length, parked: parked.length, lamps: lampsF.length, pedestrians: pedestrians.length, traffic: traffic.length, arches: arches.length, roadSigns: roadSigns.length, speedSigns: speedSigns.length, landmarkSigns: landmarkSigns.length, walls: walls.length }; },
+  trainInfo: function () { return { active: train.active, s: train.s, total: train.total, timer: train.timer, hasPath: !!train.run }; },
+  roadGaps: function (ri) { return roadGaps(roads[ri]); },
+  plazaInfo: function () {
+    var out = [];
+    for (var i = 0; i < areas.length; i++) { var a = areas[i]; if (a.t !== 'ped') { continue; } out.push({ n: a.n, x: a.x, y: a.y, marks: (a.marks || []).map(function (m) { return { label: m.label, cx: m.cx, cy: m.cy, L: m.L, W: m.W }; }) }); }
+    return out;
+  },
+  destInfo: destInfo,
+  lighting: function () { return { shadow: RND.shadowOn, volumetric: RND.volOn, night: S.night, shadowType: 'PCFSoftShadowMap', envMap: !!(R3.scene && R3.scene.environment), background: !!(R3.scene && R3.scene.background), fog: !!(R3.scene && R3.scene.fog), shadowMapSize: A3.sun ? A3.sun.shadow.mapSize.x : 0 }; },
+  r2Info: function () {
+    var wallMats = 0;
+    for (var k in W3.mats) { if (k.indexOf('wall_') === 0) { wallMats++; } }
+    return {
+      signFrontSide: !!(W3.mats.signs && W3.mats.signs.side === THREE.FrontSide && W3.mats.signs2 && W3.mats.signs2.side === THREE.FrontSide),
+      shopSignFrontSide: !!(W3.mats.signShop && W3.mats.signShop.side === THREE.FrontSide),
+      signFrontQuads: W3.stats.signFrontQuads || 0, signBackQuads: W3.stats.signBackQuads || 0,
+      stationSign: W3.stats.stationSign || null,
+      wallMats: wallMats,
+      treeSmooth: !!W3.stats.treeSmooth,
+      sunRays: !!(A3.sunRays && A3.sunRays.isSprite), sunRaysVisible: !!(A3.sunRays && A3.sunRays.visible), beamG: !!A3.beamG,
+      pedVariants: A3.pedMats ? A3.pedMats.length : 0, pedPoses: (A3.pedMats && A3.pedMats[0]) ? A3.pedMats[0].length : 0,
+      pedShadows: A3.pedShadow ? A3.pedShadow.count : 0,
+      trafficWheels: (A3.traf && A3.traf.wheels) ? A3.traf.wheels.count : 0,
+      trafficHeads: (A3.traf && A3.traf.heads) ? A3.traf.heads.count : 0
+    };
+  },
+  stats: function () { return { calls: RND.stats.calls, tris: RND.stats.tris, frame: RND.frameNo, cameraPos: RND.cam ? [RND.cam.position.x, RND.cam.position.y, RND.cam.position.z] : null, camFov: RND.cam ? RND.cam.fov : 0 }; },
+  RND: RND, A3: A3, W3: W3, DOM3: DOM3, R3: R3
+};
+
+function boot() {
+  var cv = document.getElementById('cv');
+  if (!cv) { return; }
+  S.touch = (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) || ('ontouchstart' in window);
+  init({ W: window.innerWidth, H: window.innerHeight });
+  buildHudDOM();
+  initRenderer3D(cv);
+
+  function applySize() {
+    var w = window.innerWidth, h = window.innerHeight;
+    var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    RND.w = w; RND.h = h;
+    RND.renderer.setPixelRatio(dpr);
+    RND.renderer.setSize(w, h, false);
+    layoutHud();
+    var wide = w >= 900 || w > h * 1.15;
+    if (wide) { document.documentElement.setAttribute('data-wide', ''); } else { document.documentElement.removeAttribute('data-wide'); }
+  }
+  applySize();
+  window.addEventListener('resize', applySize);
+
+  var MOVEK = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'];
+  window.addEventListener('keydown', function (e) {
+    var c = e.code;
+    if (AC === null) { initAudio(); }
+    if (c === 'ArrowUp' || c === 'ArrowDown' || c === 'ArrowLeft' || c === 'ArrowRight' || c === 'Space') { e.preventDefault(); }
+    if (S.state === 'start') {
+      if (c === 'Enter') {
+        var ae = document.activeElement;
+        if (ae && ae.tagName === 'BUTTON' && ae.closest && ae.closest('#start')) { return; }
+        OD_startGame('free');
+      }
+      else if (c === 'Digit2') { OD_startGame('mission'); }
+      else if (MOVEK.indexOf(c) >= 0 || c === 'KeyW' || c === 'KeyA' || c === 'KeyS' || c === 'KeyD') { kbdHold[c] = true; S.keys[c] = true; }
+      return;
+    }
+    kbdHold[c] = true;
+    OD_setKey(c, true);
+    if (MOVEK.indexOf(c) >= 0) { applyTouchKeys(); }
+  });
+  window.addEventListener('keyup', function (e) {
+    var c = e.code;
+    kbdHold[c] = false;
+    OD_setKey(c, false);
+    if (MOVEK.indexOf(c) >= 0) { applyTouchKeys(); }
+  });
+  window.addEventListener('blur', function () { OD_blur(); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && S.state === 'drive') { S.state = 'paused'; syncUI(); }
+  });
+
+  function bind(id, fn) { var el = document.getElementById(id); if (el) { el.addEventListener('click', function (ev) { ev.preventDefault(); fn(); }); } }
+  bind('btn-free', function () { OD_startGame('free'); });
+  bind('btn-mission', function () { OD_startGame('mission'); });
+  bind('btn-resume', function () { togglePause(); });
+  bind('btn-restart', function () { OD_startGame(S.mode); });
+  bind('btn-quit', function () { S.state = 'start'; S.keys = {}; touchPtrs = {}; kbdHold = {}; placeCarAtStart(); syncUI(); });
+  bind('btn-again', function () { OD_startGame(S.mode === 'mission' ? 'mission' : 'free'); });
+  bind('btn-free2', function () { OD_startGame('free'); });
+  bind('btn-night', function () { toggleNight(); applySky(); syncUI(); });
+  bind('btn-fill', function () { toggleFill(); applyFillVisibility(); });
+  bind('btn-fill2', function () { toggleFill(); applyFillVisibility(); });
+  bind('btn-shadow', function () { toggleShadow(); });
+  bind('btn-vol', function () { toggleVol(); });
+  document.addEventListener('pointerdown', function () { if (AC === null) { initAudio(); } }, true);
+  syncUI();
+
+  var last = 0;
+  function loop(ts) {
+    if (!last) { last = ts; }
+    var dt = Math.min(0.05, Math.max(0.0001, (ts - last) / 1000)); last = ts;
+    try {
+      if (S.state === 'drive') { OD_step(dt); }
+      else if (S.state === 'start') { S.t += dt; }
+      updateAudio();
+      render3D(dt);
+      updateHud(dt);
+    } catch (err) {
+      if (window.console && console.warn) { console.warn('frame', err && err.message); }
+    }
+    window.requestAnimationFrame(loop);
+  }
+  window.requestAnimationFrame(loop);
+}
+if (typeof document !== 'undefined' && document.getElementById) {
+  if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', boot); } else { boot(); }
+}
