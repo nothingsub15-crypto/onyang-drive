@@ -1,0 +1,29 @@
+name: shots
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open the game in the runner's Chrome and capture the start screen
+        run: |
+          {
+            google-chrome --version
+            google-chrome --headless=new --no-sandbox --disable-gpu --hide-scrollbars --window-size=1280,720 --virtual-time-budget=5000 --screenshot=shot_start_desktop.png "file://$GITHUB_WORKSPACE/onyang-drive.html"
+            google-chrome --headless=new --no-sandbox --disable-gpu --hide-scrollbars --window-size=390,844 --virtual-time-budget=5000 --screenshot=shot_start_phone.png "file://$GITHUB_WORKSPACE/onyang-drive.html"
+            ls -la shot_start_*.png
+          } > env.txt 2>&1
+          cat env.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: |
+            shot_start_desktop.png
+            shot_start_phone.png
+            env.txt
+          if-no-files-found: ignore
