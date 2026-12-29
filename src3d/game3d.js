@@ -5229,7 +5229,9 @@ function roadY(r) {
   else if (r.c === 'primary' || r.c === 'primary_link' || r.c === 'trunk') { y = 0.070; }
   else if (r.c === 'secondary' || r.c === 'secondary_link') { y = 0.066; }
   else if (r.c === 'tertiary' || r.c === 'tertiary_link') { y = 0.062; }
-  return y + ((r.i || 0) % 5) * 0.0007;
+  // round 12: per-road height stagger widened (5 steps x 0.7 mm -> 17 steps x 0.42 mm, up to 6.7 mm) so crossing / overlapping
+  // ribbons never z-fight against each other once the road swaps to the glossy wet standard material
+  return y + ((r.i || 0) % 17) * 0.00042;
 }
 function buildRoads() {
   var texA = texAsphalt();
@@ -5349,6 +5351,23 @@ function buildRoadDetails(texA) {
     }
     return false;
   }
+  // round 12: wear bands / patches / drains stop at another road's carriageway (same rule the lane paint follows) —
+  // at junctions the two roads' wear layers used to overlap each other and z-fight into light dashes on the glossy wet road
+  function onOtherRoadW(x, y, ri) {
+    var ci = Math.floor(x / CELL), cj = Math.floor(y / CELL);
+    for (var gx = ci - 1; gx <= ci + 1; gx++) {
+      for (var gy = cj - 1; gy <= cj + 1; gy++) {
+        var arr = getGrid(segGrid, gx, gy); if (!arr) { continue; }
+        for (var ai = 0; ai < arr.length; ai++) {
+          var s = arr[ai]; if (s.ri === ri) { continue; }
+          var dx = s.x2 - s.x1, dy = s.y2 - s.y1, l2 = dx * dx + dy * dy;
+          var t = l2 > 1e-6 ? clamp(((x - s.x1) * dx + (y - s.y1) * dy) / l2, 0, 1) : 0;
+          if (Math.hypot(x - (s.x1 + dx * t), y - (s.y1 + dy * t)) <= s.w / 2 + 0.25) { return true; }
+        }
+      }
+    }
+    return false;
+  }
   for (var i = 0; i < roads.length; i++) {
     var r = roads[i];
     if (r.b || r.pk || r.al || r.c === 'service' || r.c === 'track' || r.c === 'pedestrian' || r.w < 5.5) { continue; }
@@ -5357,21 +5376,27 @@ function buildRoadDetails(texA) {
     var base = C3(roadBaseColor(r));
     var pts = r.rk ? r.pts : trimRbPts(r);   // round 7: no wheel wear / patches bleeding across a roundabout ring
     var n = pts.length >> 1;
+    var inIdx = i;
+    var skipW = function (seg) {
+      var mx = (pts[2 * seg] + pts[2 * seg + 2]) * 0.5, my = (pts[2 * seg + 1] + pts[2 * seg + 3]) * 0.5;
+      return onOtherRoadW(mx, my, inIdx);
+    };
     // 1) wheel tracks: two slightly darker bands per lane (round 6: real lane count)
     var lanes = r.ln || Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
     var trA = tint3Arr(base, 0.86), trB = tint3Arr(base, 0.82);
     for (var ln = 0; ln < lanes; ln++) {
       var off = -r.w / 2 + (ln + 0.5) * r.w / lanes;
-      ribbon(gWear, pts, off + 0.56, off + 0.96, y0 + 0.0035, 1 / 6, 1 /6, trA);
-      ribbon(gWear, pts, off - 0.96, off - 0.56, y0 + 0.0035, 1 / 6, 1 / 6, trB);
+      ribbon(gWear, pts, off + 0.56, off + 0.96, y0 + 0.0075, 1 / 6, 1 /6, trA, skipW);
+      ribbon(gWear, pts, off - 0.96, off - 0.56, y0 + 0.0075, 1 / 6, 1 / 6, trB, skipW);
     }
     // 1b) kerb shadow: darker band running along both carriageway edges under the sidewalk kerb
+    // round 12: the wear layer sits 7-9 mm above the road (was 3-4 mm) so it never z-fights with the wet road at distance
     if (r.sw > 0.05) {
       var shA = tint3Arr(base, 0.62), shB = tint3Arr(base, 0.76);
-      ribbon(gWear, pts, r.w / 2, r.w / 2 - 0.24, y0 + 0.0032, 1 / 6, 1 / 6, shA);
-      ribbon(gWear, pts, r.w / 2 - 0.24, r.w / 2 - 0.60, y0 + 0.0032, 1 / 6, 1 / 6, shB);
-      ribbon(gWear, pts, -r.w / 2 + 0.24, -r.w / 2, y0 + 0.0032, 1 / 6, 1 / 6, shA);
-      ribbon(gWear, pts, -r.w / 2 + 0.60, -r.w / 2 + 0.24, y0 + 0.0032, 1 / 6, 1 / 6, shB);
+      ribbon(gWear, pts, r.w / 2, r.w / 2 - 0.24, y0 + 0.0072, 1 / 6, 1 / 6, shA, skipW);
+      ribbon(gWear, pts, r.w / 2 - 0.24, r.w / 2 - 0.60, y0 + 0.0072, 1 / 6, 1 / 6, shB, skipW);
+      ribbon(gWear, pts, -r.w / 2 + 0.24, -r.w / 2, y0 + 0.0072, 1 / 6, 1 / 6, shA, skipW);
+      ribbon(gWear, pts, -r.w / 2 + 0.60, -r.w / 2 + 0.24, y0 + 0.0072, 1 / 6, 1 / 6, shB, skipW);
     }
     // 2) repair patches + manholes along the polyline (deterministic per road)
     var acc = 0;
@@ -5385,7 +5410,7 @@ function buildRoadDetails(texA) {
         var h1 = rnd1(k * 1.37), h2 = rnd1(k * 2.91 + 3.3), h3 = rnd1(k * 4.73 + 7.1);
         var px = x1 + tx * s, py = y1 + ty * s;
         // patch
-        if (h1 < 0.55) {
+        if (h1 < 0.55 && !onOtherRoadW(px, py, inIdx)) {
           var pl = 2.4 + h2 * 4.2, pw = Math.min(1.2 + h3 * 1.8, r.w - 1.2);
           if (pw > 0.8) {
             var po = (rnd1(k * 6.1) - 0.5) * (r.w - pw - 1.0);
@@ -5395,7 +5420,7 @@ function buildRoadDetails(texA) {
             var pc2 = [pcx + tx * pl / 2 + ty * pw / 2, pcy + ty * pl / 2 - tx * pw / 2];
             var pd = [pcx - tx * pl / 2 + ty * pw / 2, pcy - ty * pl / 2 - tx * pw / 2];
             var pcol = tint3Arr(base, h3 < 0.5 ? 0.82 : 1.07);
-            var yP = y0 + 0.0042;
+            var yP = y0 + 0.0088;
             gWear.quad([pa[0], yP, -pa[1]], [pb[0], yP, -pb[1]], [pc2[0], yP, -pc2[1]], [pd[0], yP, -pd[1]],
               [[pa[0] / 6, pa[1] / 6], [pb[0] / 6, pb[1] / 6], [pc2[0] / 6, pc2[1] / 6], [pd[0] / 6, pd[1] / 6]], pcol, [0, 1, 0]);
           }
@@ -5403,19 +5428,19 @@ function buildRoadDetails(texA) {
         // manhole
         if (h2 < 0.55 && MAN.length < 320 && !nearCrossing(px, py, 9)) {
           var mo = (rnd1(k * 8.9) - 0.5) * (r.w - 2.4);
-          MAN.push([px - ty * mo, y0 + 0.0125, -(py + tx * mo), h3 * 6.283]);
+          MAN.push([px - ty * mo, y0 + 0.018, -(py + tx * mo), h3 * 6.283]);
         }
         // storm drain grate tucked against the kerb (alternating sides), away from crossings
-        if (r.sw > 0.05 && !nearCrossing(px, py, 7)) {
+        if (r.sw > 0.05 && !nearCrossing(px, py, 7) && !onOtherRoadW(px, py, inIdx)) {
           var dside = rnd1(k * 5.7 + 2.3) < 0.5 ? 1 : -1;
           var doff = dside * (r.w / 2 - 0.24);
           var dcx = px - ty * doff, dcy = py + tx * doff, dl2 = 0.58, dw2 = 0.36;
           var dnx = ty, dny = -tx;
           var dq = [
-            [dcx - tx * dl2 / 2 - dnx * dw2 / 2, y0 + 0.0062, -(dcy - ty * dl2 / 2 - dny * dw2 / 2)],
-            [dcx + tx * dl2 / 2 - dnx * dw2 / 2, y0 + 0.0062, -(dcy + ty * dl2 / 2 - dny * dw2 / 2)],
-            [dcx + tx * dl2 / 2 + dnx * dw2 / 2, y0 + 0.0062, -(dcy + ty * dl2 / 2 + dny * dw2 / 2)],
-            [dcx - tx * dl2 / 2 + dnx * dw2 / 2, y0 + 0.0062, -(dcy - ty * dl2 / 2 + dny * dw2 / 2)]
+            [dcx - tx * dl2 / 2 - dnx * dw2 / 2, y0 + 0.0125, -(dcy - ty * dl2 / 2 - dny * dw2 / 2)],
+            [dcx + tx * dl2 / 2 - dnx * dw2 / 2, y0 + 0.0125, -(dcy + ty * dl2 / 2 - dny * dw2 / 2)],
+            [dcx + tx * dl2 / 2 + dnx * dw2 / 2, y0 + 0.0125, -(dcy + ty * dl2 / 2 + dny * dw2 / 2)],
+            [dcx - tx * dl2 / 2 + dnx * dw2 / 2, y0 + 0.0125, -(dcy - ty * dl2 / 2 + dny * dw2 / 2)]
           ];
           gDrain.quad(dq[0], dq[1], dq[2], dq[3], [[0, 1], [0, 0], [1, 0], [1, 1]], [1, 1, 1], [0, 1, 0]);
           drainN++;
@@ -5426,8 +5451,13 @@ function buildRoadDetails(texA) {
   }
   if (gWear.nv) {
     var matWear = new THREE.MeshLambertMaterial({ map: texA, vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, side: THREE.DoubleSide });
-    addToScene(gWear.toMesh(matWear, false, true));
-    W3.mats.roadWear = matWear;
+    var wearMesh = addToScene(gWear.toMesh(matWear, false, true));
+    W3.mats.roadWear = matWear; W3.wearMesh = wearMesh;
+    // round 12: wet counterpart of the wear layer — same low-roughness overcast-sky sheen as the wet road, so the tire
+    // tracks / kerb bands / repair patches read as subtle tonal wet bands instead of dark dry stripes once the road turns glossy
+    var matWearWet = new THREE.MeshStandardMaterial({ map: texA, vertexColors: true, roughness: 0.16, metalness: 0.62, envMapIntensity: 2.1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide });
+    applyGroundFade(matWearWet, 55, 160, 0.70);
+    W3.mats.roadWearWet = matWearWet;
   }
   if (MAN.length) {
     var mg = new THREE.CircleGeometry(0.38, 16); mg.rotateX(-Math.PI / 2);
@@ -6190,6 +6220,9 @@ function buildBuildings() {
           edgeMx[k] = (pts[2 * k] + pts[2 * ke]) / 2; edgeMy[k] = (pts[2 * k + 1] + pts[2 * ke + 1]) / 2;
         }
         var edgeNextY = {};
+        // round 12: on the CGV building the R9 marquee awning (3.55-3.83 m, 3 m deep) sat right in front of the wall signs that
+        // start at 3.55 m and cut their lower half from street level -> its POI layer now starts above the awning
+        var poiBaseY = (b.n === '아산 시네파크') ? 4.95 : 3.55;
         for (var si3 = 0; si3 < sitems.length; si3++) {
           var it = sitems[si3];
           var at = SIGN_TILES ? SIGN_TILES[it.key] : null;
@@ -6231,7 +6264,7 @@ function buildBuildings() {
             } else {
               swid = Math.min(Math.max(sl * 0.58, 2.4), 8.5);
               shh = Math.min(Math.max(swid * 0.26, 0.72), 1.1);
-              yb = (edgeNextY[e] !== undefined) ? edgeNextY[e] : 3.55;
+              yb = (edgeNextY[e] !== undefined) ? edgeNextY[e] : poiBaseY;
               if (yb + shh > h + 0.15) {
                 if (!forced) { continue; }                  // no room on this edge -> try the next one
                 yb = Math.max(2.0, h + 0.12 - shh);          // forced: sit the board at the top of the low wall
@@ -10286,6 +10319,7 @@ function applyWeather() {
   if (!R3.scene) { return; }
   var rain = !!S.rain;
   if (W3.roadMesh && W3.mats.roadWet && W3.mats.road) { W3.roadMesh.material = rain ? W3.mats.roadWet : W3.mats.road; }
+  if (W3.wearMesh && W3.mats.roadWearWet && W3.mats.roadWear) { W3.wearMesh.material = rain ? W3.mats.roadWearWet : W3.mats.roadWear; }   // round 12: wet wear layer
   if (W3.mats.sidewalk) { W3.mats.sidewalk.color.setScalar(rain ? 0.78 : 1.0); }
   if (W3.mats.road) { W3.mats.road.color.setScalar(rain ? 0.80 : 1.0); }
   if (W3.mats.roadWet) { W3.mats.roadWet.color.setScalar(rain ? 1.0 : 1.0); }
@@ -10529,6 +10563,10 @@ function render3D(dt) {
 
   // cockpit mirrors: direct scissor renders of the real rear world (into the bloom target when it is active)
   var cockpitOn = (S.view === 2 && S.state === 'drive');
+  // round 12: the cockpit overlay's visibility class must already be applied BEFORE the mirror rects are measured.
+  // updateHud() runs after render3D(), so on the first cockpit frame after a view switch the overlay was still
+  // display:none -> getBoundingClientRect() returned 0 -> the mirror pass was silently skipped and the mirrors stayed blank.
+  if (cockpitOn && typeof syncCockpitVisibility === 'function') { syncCockpitVisibility(); }
   if (cockpitOn && typeof document !== 'undefined' && DOM3.mirrorFrame && DOM3.sideFrame) {
     r.shadowMap.autoUpdate = false;
     r.autoClear = false;
@@ -10859,7 +10897,6 @@ function buildHudDOM() {
     '<path d="M 200,168 C 236,168 252,188 252,212 C 252,238 234,254 200,254 C 166,254 148,238 148,212 C 148,188 164,168 200,168 Z" fill="url(#spokeG)" stroke="#3e4651" stroke-width="2.5"/>' +
     '<ellipse cx="200" cy="210" rx="30" ry="22" fill="none" stroke="#5a6370" stroke-width="2.5" opacity="0.8"/>' +
     '<ellipse cx="200" cy="210" rx="10" ry="8" fill="#3d4550" opacity="0.9"/>' +
-    '<rect x="186" y="120" width="28" height="5" rx="2.5" fill="#2b3139" stroke="#4c5560" stroke-width="1"/>' +
     '<path d="M 56,126 A 168,168 0 0 1 190,32" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="8" stroke-linecap="round"/>' +
     '</svg>';
   DOM3.el.wheel = ww;
@@ -11201,7 +11238,7 @@ function updateHud(dt) {
 
   // ---------- cockpit ----------
   var cpOn = (S.view === 2 && (S.state === 'drive'));
-  DOM3.el.cockpit.classList.toggle('hidden', !cpOn);
+  syncCockpitVisibility();
   if (!cpOn) { DOM3._navKey = ''; }
   if (cpOn) {
     DOM3.el.clSpeed.textContent = kmh + '';
@@ -11239,6 +11276,14 @@ function updateHud(dt) {
     }
   }
   updateWipers(dt);
+}
+
+/* round 12: keep the cockpit overlay's visibility class in sync with the view. Called from updateHud() AND at the
+   start of the WebGL mirror pass in render3D(), so the mirror frames have a real layout rect on the very first frame. */
+function syncCockpitVisibility() {
+  if (!DOM3.built || !DOM3.el.cockpit) { return; }
+  var on = (S.view === 2 && S.state === 'drive');
+  DOM3.el.cockpit.classList.toggle('hidden', !on);
 }
 
 /* round 11: gear label for the HUD + cluster (P at rest, R reversing, D1..D6 forward) */

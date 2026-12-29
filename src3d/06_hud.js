@@ -268,7 +268,6 @@ function buildHudDOM() {
     '<path d="M 200,168 C 236,168 252,188 252,212 C 252,238 234,254 200,254 C 166,254 148,238 148,212 C 148,188 164,168 200,168 Z" fill="url(#spokeG)" stroke="#3e4651" stroke-width="2.5"/>' +
     '<ellipse cx="200" cy="210" rx="30" ry="22" fill="none" stroke="#5a6370" stroke-width="2.5" opacity="0.8"/>' +
     '<ellipse cx="200" cy="210" rx="10" ry="8" fill="#3d4550" opacity="0.9"/>' +
-    '<rect x="186" y="120" width="28" height="5" rx="2.5" fill="#2b3139" stroke="#4c5560" stroke-width="1"/>' +
     '<path d="M 56,126 A 168,168 0 0 1 190,32" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="8" stroke-linecap="round"/>' +
     '</svg>';
   DOM3.el.wheel = ww;
@@ -610,7 +609,7 @@ function updateHud(dt) {
 
   // ---------- cockpit ----------
   var cpOn = (S.view === 2 && (S.state === 'drive'));
-  DOM3.el.cockpit.classList.toggle('hidden', !cpOn);
+  syncCockpitVisibility();
   if (!cpOn) { DOM3._navKey = ''; }
   if (cpOn) {
     DOM3.el.clSpeed.textContent = kmh + '';
@@ -648,6 +647,14 @@ function updateHud(dt) {
     }
   }
   updateWipers(dt);
+}
+
+/* round 12: keep the cockpit overlay's visibility class in sync with the view. Called from updateHud() AND at the
+   start of the WebGL mirror pass in render3D(), so the mirror frames have a real layout rect on the very first frame. */
+function syncCockpitVisibility() {
+  if (!DOM3.built || !DOM3.el.cockpit) { return; }
+  var on = (S.view === 2 && S.state === 'drive');
+  DOM3.el.cockpit.classList.toggle('hidden', !on);
 }
 
 /* round 11: gear label for the HUD + cluster (P at rest, R reversing, D1..D6 forward) */

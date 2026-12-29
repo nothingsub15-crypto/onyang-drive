@@ -287,6 +287,7 @@ function applyWeather() {
   if (!R3.scene) { return; }
   var rain = !!S.rain;
   if (W3.roadMesh && W3.mats.roadWet && W3.mats.road) { W3.roadMesh.material = rain ? W3.mats.roadWet : W3.mats.road; }
+  if (W3.wearMesh && W3.mats.roadWearWet && W3.mats.roadWear) { W3.wearMesh.material = rain ? W3.mats.roadWearWet : W3.mats.roadWear; }   // round 12: wet wear layer
   if (W3.mats.sidewalk) { W3.mats.sidewalk.color.setScalar(rain ? 0.78 : 1.0); }
   if (W3.mats.road) { W3.mats.road.color.setScalar(rain ? 0.80 : 1.0); }
   if (W3.mats.roadWet) { W3.mats.roadWet.color.setScalar(rain ? 1.0 : 1.0); }
@@ -530,6 +531,10 @@ function render3D(dt) {
 
   // cockpit mirrors: direct scissor renders of the real rear world (into the bloom target when it is active)
   var cockpitOn = (S.view === 2 && S.state === 'drive');
+  // round 12: the cockpit overlay's visibility class must already be applied BEFORE the mirror rects are measured.
+  // updateHud() runs after render3D(), so on the first cockpit frame after a view switch the overlay was still
+  // display:none -> getBoundingClientRect() returned 0 -> the mirror pass was silently skipped and the mirrors stayed blank.
+  if (cockpitOn && typeof syncCockpitVisibility === 'function') { syncCockpitVisibility(); }
   if (cockpitOn && typeof document !== 'undefined' && DOM3.mirrorFrame && DOM3.sideFrame) {
     r.shadowMap.autoUpdate = false;
     r.autoClear = false;
