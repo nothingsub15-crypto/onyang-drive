@@ -1098,11 +1098,56 @@ Atlas.prototype.done = function () { this.tex = cvTex(this.k.c, true, false); re
 
 var ATLAS = null;          // road / traffic signs
 var ATLAS2 = null;         // bus stop plates
-var ATLAS3 = null;         // round 9: shop sign faces (the expanded map has 200+ named shops)
+var ATLAS3 = null, W3_SHOP_ATLAS_PAGES = 0;   // round 9/10: shop sign atlases (SHOP_ATLASES multi-page)
+/* round 10: multi-page shop/name sign atlases — 200x56 tiles, 350 per 2048² page; one page is added whenever one fills up */
+var SHOP_ATLASES = [], SIGN_TILES = {};
+function drawSignTile(g, w, h, bg, fg, text) {
+  g.fillStyle = bg; g.fillRect(0, 0, w, h);
+  // lit-signboard shading: soft top highlight, bottom shade
+  var gr = g.createLinearGradient(0, 0, 0, h);
+  gr.addColorStop(0, 'rgba(255,255,255,0.20)'); gr.addColorStop(0.45, 'rgba(255,255,255,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.20)');
+  g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  // crisp inner border in the text colour
+  g.strokeStyle = fg; g.globalAlpha = 0.62; g.lineWidth = 3; g.strokeRect(4, 4, w - 8, h - 8); g.globalAlpha = 1;
+  g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+  var t = text;
+  if (t.length <= 11) {
+    var fs = t.length > 9 ? 20 : (t.length > 7 ? 25 : (t.length > 5 ? 29 : 33));
+    g.font = '800 ' + fs + 'px ' + FONT_KR_B;
+    g.fillText(t, w / 2, h / 2 + 2, w - 20);
+  } else {
+    // long OSM names: two centred lines, split near the middle (prefer a space / middle dot / hyphen)
+    var mid = t.length >> 1, sp = mid;
+    for (var d = 0; d <= 4; d++) {
+      if (mid - d > 0 && /[\s·\-\/(]/.test(t.charAt(mid - d))) { sp = mid - d; break; }
+      if (mid + d < t.length && /[\s·\-\/(]/.test(t.charAt(mid + d))) { sp = mid + d; break; }
+    }
+    var l1 = t.slice(0, sp).trim(), l2 = t.slice(sp).trim();
+    if (!l2) { l2 = l1; l1 = ''; }
+    var ml = Math.max(l1.length, l2.length, 1);
+    var fs2 = Math.max(13, Math.min(22, Math.floor((w - 20) / (ml * 0.92))));
+    g.font = '800 ' + fs2 + 'px ' + FONT_KR_B;
+    if (l1) { g.fillText(l1, w / 2, h * 0.30, w - 20); }
+    g.fillText(l2, w / 2, h * 0.72, w - 20);
+  }
+}
+function shopAtlasAdd(key, bg, fg, text) {
+  if (SIGN_TILES[key]) { return SIGN_TILES[key]; }
+  if (!SHOP_ATLASES.length) { SHOP_ATLASES.push(new Atlas(2048)); }
+  var pg = SHOP_ATLASES[SHOP_ATLASES.length - 1];
+  if (pg.x + 202 > pg.size) { pg.x = 2; pg.y += pg.rowH + 2; pg.rowH = 0; }
+  if (pg.y + 58 > pg.size) { pg = new Atlas(2048); SHOP_ATLASES.push(pg); }
+  var pageIdx = SHOP_ATLASES.length - 1;
+  var bgc = bg, fgc = fg, txt = text;
+  var it = pg.add('shop:' + key, 200, 56, function (g, w, h) { drawSignTile(g, w, h, bgc, fgc, txt); });
+  it.page = pageIdx;
+  SIGN_TILES[key] = it;
+  return it;
+}
 function buildSignAtlases() {
   if (ATLAS) { return; }
-  ATLAS = new Atlas(2048); ATLAS2 = new Atlas(2048); ATLAS3 = new Atlas(2048);
-  var A = ATLAS, A2 = ATLAS2, A3t = ATLAS3;
+  ATLAS = new Atlas(2048); ATLAS2 = new Atlas(2048);
+  var A = ATLAS, A2 = ATLAS2;
   // road name plates (blue with white border and name)
   var names = {}, i;
   for (i = 0; i < roadSigns.length; i++) { names[roadSigns[i].n] = 1; }
@@ -1249,34 +1294,25 @@ function buildSignAtlases() {
       });
     })(bn);
   }
-  // shop sign faces: real OSM names + generic category words
-  var shopTiles = {};
-  for (i = 0; i < buildings.length; i++) {
-    var b = buildings[i];
-    if (!b.hasShop || b.f) { continue; }
-    var txt = b.sign || GEN_SIGN[Math.floor(b.av * 1000) % GEN_SIGN.length];
-    var key = txt + '|' + b.signCol;
-    if (shopTiles[key]) { continue; }
-    shopTiles[key] = 1;
-    (function (name, col, isReal) {
-      A3t.add('shop:' + name + '|' + col, 232, 66, function (g, w, h) {
-        g.fillStyle = col; g.fillRect(0, 0, w, h);
-        var c = hexToRgb(col), lum = (c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1);
-        g.fillStyle = lum > 165 ? '#22262c' : '#ffffff';
-        g.textAlign = 'center'; g.textBaseline = 'middle';
-        var fs = name.length > 9 ? 21 : (name.length > 7 ? 24 : (name.length > 5 ? 28 : 34));
-        g.font = '700 ' + fs + 'px ' + FONT_KR_B;
-        g.fillText(name, w / 2, h / 2 + 3, w - 18);
-      });
-    })(txt, b.signCol, !!b.sign);
+  // round 10 shop / building / POI sign faces: EVERY real OSM name (building names + POIs + place names + generic shop words)
+  var plan = getSignPlan();
+  for (i = 0; i < plan.uniqueKeys.length; i++) {
+    var kk = plan.uniqueKeys[i];
+    var sep = kk.indexOf('|');
+    var kcls = kk.slice(0, sep), ktext = kk.slice(sep + 1);
+    var pal = SGN_PAL[kcls] || SGN_PAL.etc;
+    shopAtlasAdd(kk, pal[0], pal[1], ktext);
   }
+  for (i = 0; i < SHOP_ATLASES.length; i++) { SHOP_ATLASES[i].done(); }
+  ATLAS3 = SHOP_ATLASES[0] || null;
+  W3_SHOP_ATLAS_PAGES = SHOP_ATLASES.length;
   // station name board (big blue)
   A.add('station', 512, 128, function (g, w, h) {
     g.fillStyle = '#2f6fbf'; g.fillRect(0, 0, w, h);
     g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.font = '800 84px ' + FONT_KR_B; g.fillText('온양온천역', w / 2, h / 2 + 4);
   });
-  ATLAS.done(); ATLAS2.done(); ATLAS3.done();
+  ATLAS.done(); ATLAS2.done();
 }
 
 /* ---------- pedestrian sprites: 12 variants x 3 walk poses ---------- */

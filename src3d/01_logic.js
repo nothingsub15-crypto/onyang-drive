@@ -22,11 +22,35 @@ function mixHex(a, b, t) {
   return rgbHex(lerp(A[0], B[0], t), lerp(A[1], B[1], t), lerp(A[2], B[2], t));
 }
 var DEG = Math.PI / 180;
+/* ================= round 10: reAL terrain — baked DEM grid (AWS Terrain Tiles z14), decimetres relative to the start elevation ================= */
+var TERR = M.terrain || null;
+/* TER(x, y): height of the ground in metres relative to the start point (0 = 온천대로 start, ~-17 at 곡교천 water, +18 at 금곡초, +239 on the far ridge).
+   Piecewise-linear over the same diagonals as the terrain mesh triangles, so roads/buildings displaced with TER sit exactly on the ground mesh. */
+function TER(x, y) {
+  if (!TERR || !TERR.hn) { return 0; }
+  var w = TERR.w, hn = TERR.hn;
+  var fx = (x - TERR.x0) / TERR.cw, fy = (y - TERR.y0) / TERR.ch;
+  if (fx < 0) { fx = 0; } else if (fx > w - 1.001) { fx = w - 1.001; }
+  if (fy < 0) { fy = 0; } else if (fy > hn - 1.001) { fy = hn - 1.001; }
+  var i = fx | 0, j = fy | 0, ax = fx - i, ay = fy - j;
+  var H = TERR.h, k = j * w + i;
+  var h00 = H[k], h10 = H[k + 1], h01 = H[k + w], h11 = H[k + w + 1];
+  var v;
+  if (ax >= ay) { v = h00 + ax * (h10 - h00) + ay * (h11 - h10); }
+  else { v = h00 + ay * (h01 - h00) + ax * (h11 - h01); }
+  return v * 0.1;          // decimetres -> metres
+}
+/* forward grade (rise / run) along heading a over ±d metres: + uphill, − downhill */
+function TER_slope(x, y, a, d) {
+  d = d || 2.4;
+  var sx = Math.sin(a), sy = Math.cos(a);
+  return (TER(x + sx * d, y + sy * d) - TER(x - sx * d, y - sy * d)) / (2 * d);
+}
 /* ================= state ================= */
 var S = {
   state: 'start', mode: 'free', view: 0, night: false, dusk: false, sound: true, minimap: true, touch: false,
   t: 0, shake: 0, notice: '', noticeT: 0, collCd: 0,
-  car: { x: 0, y: 0, a: 0, v: 0, steer: 0, steerMax: 0.55, slip: 0, prevYaw: 0, accel: 0, yawRate: 0, onRoad: true, offroad: false, road: '', carY: 0, onBridge: false },
+  car: { x: 0, y: 0, a: 0, v: 0, steer: 0, steerMax: 0.55, slip: 0, prevYaw: 0, accel: 0, yawRate: 0, onRoad: true, offroad: false, road: '', carY: 0, onBridge: false, slopePitch: 0, slopeSin: 0 },
   lastRoad: { x: 0, y: 0, a: 0 }, keys: {},
   best: 0, mission: null, score: 0, touchBtns: [], resultTime: 0, fillOn: true, camYaw: 0, camLag: 0,
   noticeQ: [], newBest: false
@@ -556,6 +580,180 @@ function initWorld() {
   initLandmarks();
   initTraffic();
   initPedestrians();
+}
+/* ================= round 10: EVERY real OSM name -> sign plan =================
+   One wall/rooftop/standing signboard for every named OSM building, restaurant, shop, clinic, school, apartment,
+   hotel, office, bank, pharmacy, cafe, convenience store ... (zero invented names: the text is the OSM name verbatim).
+   Building name signs go on the building itself; POI names attach to the building that contains them (or the nearest
+   real building within 45 m) on the wall facing the POI; POIs out in the outskirts and named parks get a standing
+   post signboard. A POI whose name is already the name of a building right there is merged into that building sign. */
+var SIGN_PLAN = null;
+var SGN_PAL = {
+  rest: ['#b23a2c', '#ffffff'], fast: ['#d9791b', '#ffffff'], cafe: ['#4b3526', '#ffeed4'], bake: ['#d8a63e', '#2b2317'],
+  conv: ['#1e7a4c', '#ffffff'], mart: ['#2e6b3f', '#ffffff'], bank: ['#1f4f8f', '#ffffff'], pharm: ['#1b8a55', '#ffffff'],
+  med: ['#f6f4ef', '#1f58a6'], school: ['#1f5fa6', '#ffffff'], apt: ['#f2eee2', '#333c47'], hotel: ['#2f343a', '#f4e3bd'],
+  pub: ['#274a7c', '#ffffff'], fuel: ['#c03a24', '#ffffff'], park: ['#2f6b3a', '#ffffff'], public: ['#2c5d8f', '#ffffff'],
+  shop: ['#343b44', '#ffffff'], bld: ['#f4f1ea', '#26303a'], fountain: ['#2b6f8f', '#ffffff'], sport: ['#2e6b3f', '#ffffff'],
+  attraction: ['#6b4a2b', '#ffffff'], etc: ['#3d4a57', '#ffffff']
+};
+function poiSignClass(p) {
+  var k = p.k;
+  if (p.c === 'a') {
+    if (k === 'restaurant') { return 'rest'; }
+    if (k === 'fast_food' || k === 'food_court') { return 'fast'; }
+    if (k === 'cafe') { return 'cafe'; }
+    if (k === 'pub' || k === 'bar' || k === 'biergarten') { return 'pub'; }
+    if (k === 'pharmacy' || k === 'chemist') { return 'pharm'; }
+    if (k === 'hospital' || k === 'clinic' || k === 'doctors' || k === 'dentist') { return 'med'; }
+    if (k === 'bank') { return 'bank'; }
+    if (k === 'fuel') { return 'fuel'; }
+    if (k === 'school' || k === 'kindergarten' || k === 'college' || k === 'university' || k === 'prep_school' || k === 'library' || k === 'childcare') { return 'school'; }
+    return 'public';
+  }
+  if (p.c === 's') {
+    if (k === 'bakery') { return 'bake'; }
+    if (k === 'convenience') { return 'conv'; }
+    if (k === 'supermarket' || k === 'greengrocer' || k === 'butcher' || k === 'seafood') { return 'mart'; }
+    return 'shop';
+  }
+  if (p.c === 't') {
+    if (k === 'hotel' || k === 'motel' || k === 'guest_house') { return 'hotel'; }
+    if (k === 'attraction' || k === 'museum' || k === 'viewpoint') { return 'attraction'; }
+    return 'public';
+  }
+  return 'etc';
+}
+function bldSignClass(b) {
+  var k = b.k;
+  if (k === 'apartments' || k === 'dormitory') { return 'apt'; }
+  if (k === 'school' || k === 'kindergarten' || k === 'college' || k === 'university') { return 'school'; }
+  if (k === 'hospital') { return 'med'; }
+  if (k === 'hotel') { return 'hotel'; }
+  if (k === 'commercial' || k === 'retail' || k === 'yes') {
+    // lively shop-sign palette for commercial buildings (deterministic per building)
+    var arr = ['bld', 'rest', 'cafe', 'mart', 'pub', 'shop'];
+    return arr[Math.floor(hsh(b.x, b.y, 17) * arr.length) % arr.length];
+  }
+  if (k === 'train_station' || k === 'public' || k === 'civic' || k === 'government' || k === 'public_bath') { return 'public'; }
+  if (k === 'bank' || k === 'police' || k === 'post_office') { return 'public'; }
+  return 'bld';
+}
+function polyEdgeDist(x, y, pts) {
+  var n = pts.length >> 1, best = 1e9;
+  for (var i = 0; i < n; i++) {
+    var j = (i + 1) % n;
+    var x1 = pts[2 * i], y1 = pts[2 * i + 1], x2 = pts[2 * j], y2 = pts[2 * j + 1];
+    var dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy;
+    var t = l2 > 1e-9 ? clamp(((x - x1) * dx + (y - y1) * dy) / l2, 0, 1) : 0;
+    var d = Math.hypot(x - (x1 + dx * t), y - (y1 + dy * t));
+    if (d < best) { best = d; }
+  }
+  return best;
+}
+function getSignPlan() {
+  if (SIGN_PLAN) { return SIGN_PLAN; }
+  var items = [], posts = [], bldItems = {}, byName = {}, i, j;
+  var stats = { osmNamedBuildings: 0, osmNamedPois: 0, osmNamedPlaces: 0, dupSameName: 0, attachedToBuilding: 0, posts: 0 };
+  for (i = 0; i < buildings.length; i++) {
+    var b0 = buildings[i];
+    if (b0.f || !b0.n) { continue; }
+    stats.osmNamedBuildings++;
+    if (!byName[b0.n]) { byName[b0.n] = []; }
+    byName[b0.n].push(i);
+  }
+  function addItem(it, bi) {
+    it.id = items.length;
+    it.placed = false;
+    items.push(it);
+    if (bi >= 0) { if (!bldItems[bi]) { bldItems[bi] = []; } bldItems[bi].push(it); }
+    return it;
+  }
+  // 1) named buildings: one sign each (the OSM name verbatim)
+  for (i = 0; i < buildings.length; i++) {
+    var bb = buildings[i];
+    if (bb.f || !bb.n) { continue; }
+    var cls = bldSignClass(bb), pal = SGN_PAL[cls] || SGN_PAL.bld;
+    addItem({ t: bb.n, cls: cls, bg: pal[0], fg: pal[1], kind: 'bld', bi: i, ax: bb.cx, ay: bb.cy }, i);
+  }
+  // 2) named POIs
+  for (i = 0; i < pois.length; i++) {
+    var p = pois[i];
+    if (!p.n) { continue; }
+    stats.osmNamedPois++;
+    var same = byName[p.n], dup = false;
+    if (same && same.length) {
+      for (j = 0; j < same.length; j++) { var sb = buildings[same[j]]; if (Math.hypot(sb.cx - p.x, sb.cy - p.y) < 14) { dup = true; break; } }
+    }
+    if (dup) { stats.dupSameName++; continue; }
+    // attach to the building that contains the POI (smallest), otherwise the nearest real building within 45 m
+    var target = -1, bestContain = 1e9, bestD = 45.0;
+    for (j = 0; j < buildings.length; j++) {
+      var tb = buildings[j];
+      if (tb.f || tb.k === 'train_station') { continue; }     // the elevated station is built by buildStation(), not buildBuildings()
+      if (Math.abs(tb.cx - p.x) > tb.rad + 45 || Math.abs(tb.cy - p.y) > tb.rad + 45) { continue; }
+      var inside = (p.x >= tb.minx && p.x <= tb.maxx && p.y >= tb.miny && p.y <= tb.maxy) && pointInPoly(p.x, p.y, tb.pts);
+      if (inside) { if (tb.area < bestContain) { bestContain = tb.area; target = j; } }
+      else if (target < 0) {
+        var dd = polyEdgeDist(p.x, p.y, tb.pts);
+        if (dd < bestD) { bestD = dd; target = j; }
+      }
+    }
+    var pcls = poiSignClass(p), ppal = SGN_PAL[pcls] || SGN_PAL.etc;
+    if (target >= 0) {
+      stats.attachedToBuilding++;
+      addItem({ t: p.n, cls: pcls, bg: ppal[0], fg: ppal[1], kind: 'poi', bi: target, ax: p.x, ay: p.y, pk: p.k }, target);
+    } else {
+      stats.posts++;
+      addItem({ t: p.n, cls: pcls, bg: ppal[0], fg: ppal[1], kind: 'post', bi: -1, ax: p.x, ay: p.y, pk: p.k }, -1);
+      posts.push(items[items.length - 1]);
+    }
+  }
+  // 3) extra named places (parks, sports grounds, fountains, ... that are not POIs / buildings)
+  var ex = M.placeSigns || [];
+  for (i = 0; i < ex.length; i++) {
+    var e = ex[i];
+    if (!e || !e.n) { continue; }
+    if (byName[e.n] && byName[e.n].length) { continue; }          // already shown as a building sign
+    var ehit = false;
+    for (j = 0; j < pois.length; j++) { if (pois[j].n === e.n) { ehit = true; break; } }
+    if (ehit) { continue; }
+    stats.osmNamedPlaces++;
+    var ecls = e.cls || 'park', epal = SGN_PAL[ecls] || SGN_PAL.park;
+    stats.posts++;
+    addItem({ t: e.n, cls: ecls, bg: epal[0], fg: epal[1], kind: 'place', bi: -1, ax: e.x, ay: e.y }, -1);
+    posts.push(items[items.length - 1]);
+  }
+  // 4) generic shop words for unnamed shop-type buildings (not OSM names; kept from round 4-9)
+  var genItems = [];
+  var genCls = ['rest', 'mart', 'cafe', 'shop'];
+  for (i = 0; i < buildings.length; i++) {
+    var gb = buildings[i];
+    if (gb.f || !gb.hasShop || bldItems[i]) { continue; }
+    var word = GEN_SIGN[Math.floor(gb.av * 1000) % GEN_SIGN.length];
+    var gcls = genCls[Math.floor(hsh(gb.x, gb.y, 19) * genCls.length) % genCls.length];
+    var gpal = SGN_PAL[gcls];
+    var gi = { id: items.length + genItems.length, t: word, cls: gcls, bg: gpal[0], fg: gpal[1], kind: 'gen', bi: i, ax: gb.cx, ay: gb.cy, generic: true };
+    genItems.push(gi);
+    if (!bldItems[i]) { bldItems[i] = []; }
+    bldItems[i].push(gi);
+  }
+  // unique tile keys
+  var keys = {}, keyList = [];
+  for (i = 0; i < items.length; i++) {
+    var kk = items[i].cls + '|' + items[i].t;
+    items[i].key = kk;
+    if (!keys[kk]) { keys[kk] = 1; keyList.push(kk); }
+  }
+  for (i = 0; i < genItems.length; i++) {
+    var gk = genItems[i].cls + '|' + genItems[i].t;
+    genItems[i].key = gk;
+    if (!keys[gk]) { keys[gk] = 1; keyList.push(gk); }
+  }
+  stats.planned = items.length;
+  stats.generic = genItems.length;
+  stats.uniqueTiles = keyList.length;
+  SIGN_PLAN = { items: items, posts: posts, bldItems: bldItems, genItems: genItems, uniqueKeys: keyList, stats: stats };
+  return SIGN_PLAN;
 }
 /* ---- occasional commuter train (전동차) on the Janghang line (round 6, optional) ---- */
 var train = { run: null, cum: null, total: 0, s: 0, active: false, timer: 18, dir: 1, speed: 13.5, dur: 0 };
@@ -2193,7 +2391,7 @@ function notice(msg, dur) {
 function placeCarAtStart() {
   var st = M.start;
   S.car.x = st.x; S.car.y = st.y; S.car.a = st.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
-  S.car.carY = 0; S.car.onBridge = false;
+  S.car.carY = TER(st.x, st.y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(st.x, st.y, st.a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.camYaw = st.a;
   S.lastRoad = { x: st.x, y: st.y, a: st.a };
   S.shake = 0;
@@ -2259,7 +2457,7 @@ function updateMission(dt) {
 function resetCar(msg) {
   var lr = S.lastRoad;
   S.car.x = lr.x; S.car.y = lr.y; S.car.a = lr.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
-  S.car.carY = 0; S.car.onBridge = false;
+  S.car.carY = TER(lr.x, lr.y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(lr.x, lr.y, lr.a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.camYaw = lr.a;
   S.shake = 0;
   notice(msg || '도로로 복귀했습니다', 2.0);
@@ -2325,18 +2523,42 @@ function OD_step(dt) {
   }
   if (Math.abs(v) > maxV) { if (offroad) { v = Math.sign(v) * maxV; } else { v -= Math.sign(v) * (Math.abs(v) - maxV) * 2.2 * dt; } }
   if (v < -9) { v = -9; }
+  // round 10: real uphill / downhill — forward grade along the heading (terrain + any overpass ramp), pitch for the body, and a
+  // gravity pull scaled to 0.55 so uphill slows and downhill lets the car coast (still arcade-friendly)
+  var fsx = Math.sin(c.a), fsy = Math.cos(c.a);
+  var hAhead = TER(c.x + fsx * 2.2, c.y + fsy * 2.2), hBehind = TER(c.x - fsx * 2.2, c.y - fsy * 2.2);
+  var ovAhead = ovElevAtPoint(c.x + fsx * 2.2, c.y + fsy * 2.2, c.a, !!c.onBridge).y, ovBehind = ovElevAtPoint(c.x - fsx * 2.2, c.y - fsy * 2.2, c.a, !!c.onBridge).y;
+  var slopeRaw = ((hAhead + ovAhead) - (hBehind + ovBehind)) / 4.4;
+  var slopePitch = Math.atan(slopeRaw);
+  var slopeSin = Math.sin(slopePitch);
+  c.slopeSin = slopeSin; c.slopePitch = slopePitch;
+  var gradeAcc = -9.81 * slopeSin * 0.55;
+  if (thr || brk || hand || Math.abs(v) > 0.05) {
+    v += gradeAcc * dt;
+    // a car at rest on a slope holds unless the engine or brake is pressed (no creep)
+    if (v0 === 0 && !thr && !brk && !hand && Math.abs(v) < 0.30) { v = 0; }
+  }
   // round 8 steering: bicycle model — yaw rate = v * tan(steer) / wheelbase (2.78 m = 1.42 + 1.36 m axles)
   // speed-sensitive lock: 32 deg parked, ~13.7 deg at 19 km/h, ~8.7 deg at 30 km/h, ~3.3 deg at 60 km/h, ~1.4 deg at 100 km/h
   var av = Math.abs(v);
   var steerMax = 0.56 / (1 + av * 0.125 + av * av * 0.024);
   c.steerMax = steerMax;
   var targetSteer = st * steerMax;
-  // smooth ramp-up on press (tau ~0.17 s), faster smooth return to centre on release / counter-steer (tau ~0.12 s)
-  var toward = (st !== 0) && (c.steer * st >= -1e-6);
-  var sGain = toward ? 6.0 : 8.5;
-  c.steer += (targetSteer - c.steer) * (1 - Math.exp(-dt * sGain));
+  // round 10 (NEONBAY-inspired steering feel): a rate-limited rack instead of an exponential snap (turn 2.6 rad/s, return 3.6 rad/s),
+  // plus gentle caster self-centering: with hands off above 4 m/s the front wheels align with the front axle's travel direction
+  var towards = (st !== 0) && (c.steer * st >= -1e-6);
+  var STUNE = S.steerTune || null;
+  var steerRate = towards ? (STUNE ? STUNE.turn : 2.4) : (STUNE ? STUNE.ret : 3.4);
+  if (st === 0 && av > 4.0 && !hand) {
+    // gentle caster self-centering: with hands off the wheels trail toward 0.8x the front axle's travel direction
+    var casterTarget = 0.8 * clamp((c.slip || 0) + (c.yawRate || 0) * 1.42 / Math.max(av, 2.5), -0.30, 0.30);
+    if (STUNE && STUNE.casterK !== undefined) { casterTarget = STUNE.casterK * clamp((c.slip || 0) + (c.yawRate || 0) * 1.42 / Math.max(av, 2.5), -0.30, 0.30); }
+    targetSteer = casterTarget;
+    steerRate = STUNE ? STUNE.caster : 1.0;
+  }
+  c.steer += clamp(targetSteer - c.steer, -steerRate * dt, steerRate * dt);
   if (st === 0 && Math.abs(c.steer) < 2e-4) { c.steer = 0; }
-  var scrub = 1 - 0.25 * Math.min(1, av / 34);        // mild high-speed understeer
+  var scrub = 1 - 0.28 * Math.min(1, av / 34);        // subtle high-speed understeer curve
   var yawRate = (v / 2.78) * Math.tan(c.steer) * scrub;
   if (hand) { yawRate *= 1.55; }
   c.yawRate = yawRate;
@@ -2449,9 +2671,10 @@ function OD_step(dt) {
   }
 
   c.x = nx; c.y = ny; c.v = v;
-  // round 9: elevated road overpasses — the car rides up the ramp onto the deck, or stays at y=0 on the road crossing below
+  // round 9/10: elevated road overpasses + real terrain — the car rides the ground height TER(x,y) and the overpass ramps on top of it
   var elv = ovElevAtPoint(nx, ny, c.a, !!c.onBridge);
-  c.carY = elv.y; c.onBridge = elv.y > 0.08; c.bridgeH = elv.h;
+  c.terrainY = TER(nx, ny);
+  c.carY = c.terrainY + elv.y; c.onBridge = elv.y > 0.08; c.bridgeH = elv.h;
   if (offroad) { S.shake = Math.max(S.shake, Math.min(0.35, Math.abs(v) / 30)); }
   if (!offroad && nb) {
     var lr = S.lastRoad;
@@ -2463,25 +2686,54 @@ function OD_step(dt) {
   if (S.mode === 'mission') { updateMission(dt); }
 }
 
-/* ---- engine sound: quiet hum whose pitch follows speed (only after a user tap/key) ---- */
+/* ---- engine sound (round 10, NEONBAY / barcelona-inspired synthesis): dual detuned sawtooth + ignition AM pulse +
+   soft wave shaper + low-pass that opens with rpm/throttle + an exhaust rumble noise band; still pure Web Audio (0 files) ---- */
 var AC = null, audio = null;
 function initAudio() {
-  if (audio || AC === null) { return; }
+  if (audio) { return; }
   try {
     var Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) { AC = null; return; }
+    if (!Ctx) { return; }
     AC = new Ctx();
-    var o = AC.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 52;
-    var f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 320;
+    if (AC.resume) { try { AC.resume(); } catch (e0) { } }
+    var osc1 = AC.createOscillator(); osc1.type = 'sawtooth'; osc1.frequency.value = 52;
+    var osc2 = AC.createOscillator(); osc2.type = 'sawtooth'; osc2.frequency.value = 52 * 1.011;   // slightly detuned twin
+    var g1 = AC.createGain(); g1.gain.value = 0.55;
+    var am = AC.createGain(); am.gain.value = 0.75;                 // AM depth 0.25 around 0.75
+    var lfo = AC.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 26;   // ignition pulse
+    var lfoG = AC.createGain(); lfoG.gain.value = 0.25;
+    lfo.connect(lfoG); lfoG.connect(am.gain);
+    var shaper = AC.createWaveShaper();
+    var curve = new Float32Array(256);
+    for (var ci = 0; ci < 256; ci++) { var cx = ci / 128 - 1; curve[ci] = Math.tanh(cx * 1.8) / Math.tanh(1.8); }
+    shaper.curve = curve;
+    var f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 320; f.Q.value = 0.7;
     var gn = AC.createGain(); gn.gain.value = 0;
-    o.connect(f); f.connect(gn); gn.connect(AC.destination); o.start();
-    audio = { o: o, f: f, g: gn };
+    osc1.connect(g1); osc2.connect(g1); g1.connect(am); am.connect(shaper); shaper.connect(f); f.connect(gn); gn.connect(AC.destination);
+    osc1.start(); osc2.start(); lfo.start();
+    // exhaust rumble: filtered noise band whose gain and pitch follow rpm + throttle
+    var nb = null;
+    if (AC.createBuffer) {
+      var buf = AC.createBuffer(1, AC.sampleRate, AC.sampleRate);
+      var dd = buf.getChannelData(0);
+      for (var dj = 0; dj < dd.length; dj++) { dd[dj] = Math.random() * 2 - 1; }
+      var ns = AC.createBufferSource(); ns.buffer = buf; ns.loop = true;
+      var nf = AC.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 70; nf.Q.value = 0.8;
+      var ng = AC.createGain(); ng.gain.value = 0;
+      ns.connect(nf); nf.connect(ng); ng.connect(AC.destination); ns.start();
+      nb = { src: ns, f: nf, g: ng };
+    }
+    audio = { o: osc1, o2: osc2, am: am, lfo: lfo, f: f, g: gn, noise: nb };
   } catch (e) { audio = null; }
 }
 function updateAudio() {
   if (!audio || !AC) { return; }
   try {
-    if (!S.sound) { audio.g.gain.setTargetAtTime(0, AC.currentTime, 0.05); return; }
+    if (!S.sound) {
+      audio.g.gain.setTargetAtTime(0, AC.currentTime, 0.05);
+      if (audio.noise) { audio.noise.g.gain.setTargetAtTime(0, AC.currentTime, 0.05); }
+      return;
+    }
     var v = Math.abs(S.car.v), thr = (S.keys.ArrowUp || S.keys.KeyW) ? 1 : 0;
     var t = AC.currentTime;
     // 4-step gear feel: within a gear the pitch climbs with speed, and it drops slightly on each upshift
@@ -2489,10 +2741,18 @@ function updateAudio() {
     var gi = 0; while (gi < 3 && v > gHi[gi]) { gi++; }
     var inGear = clamp((v - gLo[gi]) / (gHi[gi] - gLo[gi]), 0, 1);
     var rev = 0.32 + inGear * 0.68;
-    audio.o.frequency.setTargetAtTime(42 + gi * 4 + rev * 38 + thr * 6, t, 0.06);
-    audio.f.frequency.setTargetAtTime(240 + rev * 250 + thr * 90, t, 0.08);
-    var vol = S.state === 'drive' ? (0.012 + thr * 0.018 + Math.min(0.022, v * 0.0014)) : 0;
+    var rpmN = clamp(gi * 0.16 + rev * 0.30, 0, 1);
+    var baseFreq = 38 + rpmN * 78 + thr * 5;
+    audio.o.frequency.setTargetAtTime(baseFreq, t, 0.06);
+    audio.o2.frequency.setTargetAtTime(baseFreq * 1.011, t, 0.06);
+    audio.lfo.frequency.setTargetAtTime(Math.max(20, baseFreq * 0.5), t, 0.07);
+    audio.f.frequency.setTargetAtTime(300 + rpmN * 620 + thr * 260, t, 0.08);
+    var vol = S.state === 'drive' ? (0.016 + thr * 0.022 + Math.min(0.026, v * 0.0016)) : 0;
     audio.g.gain.setTargetAtTime(vol, t, 0.09);
+    if (audio.noise) {
+      audio.noise.f.frequency.setTargetAtTime(60 + rpmN * 90 + thr * 30, t, 0.08);
+      audio.noise.g.gain.setTargetAtTime(S.state === 'drive' ? (0.004 + thr * 0.012 + Math.min(0.014, v * 0.0006)) : 0, t, 0.10);
+    }
   } catch (e) { }
 }
 
@@ -2520,8 +2780,9 @@ function toggleSound() { S.sound = !S.sound; lsSet('onyang3d_sound', S.sound ? '
 function toggleFill() { S.fillOn = !S.fillOn; lsSet('onyang_fill', S.fillOn ? '1' : '0'); syncUI(); }
 function OD_setKey(code, down) {
   if (down) {
-    if (S.keys[code] && (code === 'KeyC' || code === 'KeyM' || code === 'KeyN' || code === 'KeyR' || code === 'KeyP' || code === 'Escape' || code === 'KeyB')) { return; }
-    if (code === 'KeyC' && S.state === 'drive') { cycleView(); }
+    if (S.keys[code] && (code === 'KeyC' || code === 'KeyM' || code === 'KeyN' || code === 'KeyR' || code === 'KeyP' || code === 'Escape' || code === 'KeyB' || code === 'KeyV')) { return; }
+    if (code === 'KeyV') { toggleCarType(); }
+    else if (code === 'KeyC' && S.state === 'drive') { cycleView(); }
     else if (code === 'KeyM') { S.minimap = !S.minimap; }
     else if (code === 'KeyN') { toggleNight(); }
     else if (code === 'KeyB') { toggleSound(); }

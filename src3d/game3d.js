@@ -24,11 +24,35 @@ function mixHex(a, b, t) {
   return rgbHex(lerp(A[0], B[0], t), lerp(A[1], B[1], t), lerp(A[2], B[2], t));
 }
 var DEG = Math.PI / 180;
+/* ================= round 10: reAL terrain — baked DEM grid (AWS Terrain Tiles z14), decimetres relative to the start elevation ================= */
+var TERR = M.terrain || null;
+/* TER(x, y): height of the ground in metres relative to the start point (0 = 온천대로 start, ~-17 at 곡교천 water, +18 at 금곡초, +239 on the far ridge).
+   Piecewise-linear over the same diagonals as the terrain mesh triangles, so roads/buildings displaced with TER sit exactly on the ground mesh. */
+function TER(x, y) {
+  if (!TERR || !TERR.hn) { return 0; }
+  var w = TERR.w, hn = TERR.hn;
+  var fx = (x - TERR.x0) / TERR.cw, fy = (y - TERR.y0) / TERR.ch;
+  if (fx < 0) { fx = 0; } else if (fx > w - 1.001) { fx = w - 1.001; }
+  if (fy < 0) { fy = 0; } else if (fy > hn - 1.001) { fy = hn - 1.001; }
+  var i = fx | 0, j = fy | 0, ax = fx - i, ay = fy - j;
+  var H = TERR.h, k = j * w + i;
+  var h00 = H[k], h10 = H[k + 1], h01 = H[k + w], h11 = H[k + w + 1];
+  var v;
+  if (ax >= ay) { v = h00 + ax * (h10 - h00) + ay * (h11 - h10); }
+  else { v = h00 + ay * (h01 - h00) + ax * (h11 - h01); }
+  return v * 0.1;          // decimetres -> metres
+}
+/* forward grade (rise / run) along heading a over ±d metres: + uphill, − downhill */
+function TER_slope(x, y, a, d) {
+  d = d || 2.4;
+  var sx = Math.sin(a), sy = Math.cos(a);
+  return (TER(x + sx * d, y + sy * d) - TER(x - sx * d, y - sy * d)) / (2 * d);
+}
 /* ================= state ================= */
 var S = {
   state: 'start', mode: 'free', view: 0, night: false, dusk: false, sound: true, minimap: true, touch: false,
   t: 0, shake: 0, notice: '', noticeT: 0, collCd: 0,
-  car: { x: 0, y: 0, a: 0, v: 0, steer: 0, steerMax: 0.55, slip: 0, prevYaw: 0, accel: 0, yawRate: 0, onRoad: true, offroad: false, road: '', carY: 0, onBridge: false },
+  car: { x: 0, y: 0, a: 0, v: 0, steer: 0, steerMax: 0.55, slip: 0, prevYaw: 0, accel: 0, yawRate: 0, onRoad: true, offroad: false, road: '', carY: 0, onBridge: false, slopePitch: 0, slopeSin: 0 },
   lastRoad: { x: 0, y: 0, a: 0 }, keys: {},
   best: 0, mission: null, score: 0, touchBtns: [], resultTime: 0, fillOn: true, camYaw: 0, camLag: 0,
   noticeQ: [], newBest: false
@@ -558,6 +582,180 @@ function initWorld() {
   initLandmarks();
   initTraffic();
   initPedestrians();
+}
+/* ================= round 10: EVERY real OSM name -> sign plan =================
+   One wall/rooftop/standing signboard for every named OSM building, restaurant, shop, clinic, school, apartment,
+   hotel, office, bank, pharmacy, cafe, convenience store ... (zero invented names: the text is the OSM name verbatim).
+   Building name signs go on the building itself; POI names attach to the building that contains them (or the nearest
+   real building within 45 m) on the wall facing the POI; POIs out in the outskirts and named parks get a standing
+   post signboard. A POI whose name is already the name of a building right there is merged into that building sign. */
+var SIGN_PLAN = null;
+var SGN_PAL = {
+  rest: ['#b23a2c', '#ffffff'], fast: ['#d9791b', '#ffffff'], cafe: ['#4b3526', '#ffeed4'], bake: ['#d8a63e', '#2b2317'],
+  conv: ['#1e7a4c', '#ffffff'], mart: ['#2e6b3f', '#ffffff'], bank: ['#1f4f8f', '#ffffff'], pharm: ['#1b8a55', '#ffffff'],
+  med: ['#f6f4ef', '#1f58a6'], school: ['#1f5fa6', '#ffffff'], apt: ['#f2eee2', '#333c47'], hotel: ['#2f343a', '#f4e3bd'],
+  pub: ['#274a7c', '#ffffff'], fuel: ['#c03a24', '#ffffff'], park: ['#2f6b3a', '#ffffff'], public: ['#2c5d8f', '#ffffff'],
+  shop: ['#343b44', '#ffffff'], bld: ['#f4f1ea', '#26303a'], fountain: ['#2b6f8f', '#ffffff'], sport: ['#2e6b3f', '#ffffff'],
+  attraction: ['#6b4a2b', '#ffffff'], etc: ['#3d4a57', '#ffffff']
+};
+function poiSignClass(p) {
+  var k = p.k;
+  if (p.c === 'a') {
+    if (k === 'restaurant') { return 'rest'; }
+    if (k === 'fast_food' || k === 'food_court') { return 'fast'; }
+    if (k === 'cafe') { return 'cafe'; }
+    if (k === 'pub' || k === 'bar' || k === 'biergarten') { return 'pub'; }
+    if (k === 'pharmacy' || k === 'chemist') { return 'pharm'; }
+    if (k === 'hospital' || k === 'clinic' || k === 'doctors' || k === 'dentist') { return 'med'; }
+    if (k === 'bank') { return 'bank'; }
+    if (k === 'fuel') { return 'fuel'; }
+    if (k === 'school' || k === 'kindergarten' || k === 'college' || k === 'university' || k === 'prep_school' || k === 'library' || k === 'childcare') { return 'school'; }
+    return 'public';
+  }
+  if (p.c === 's') {
+    if (k === 'bakery') { return 'bake'; }
+    if (k === 'convenience') { return 'conv'; }
+    if (k === 'supermarket' || k === 'greengrocer' || k === 'butcher' || k === 'seafood') { return 'mart'; }
+    return 'shop';
+  }
+  if (p.c === 't') {
+    if (k === 'hotel' || k === 'motel' || k === 'guest_house') { return 'hotel'; }
+    if (k === 'attraction' || k === 'museum' || k === 'viewpoint') { return 'attraction'; }
+    return 'public';
+  }
+  return 'etc';
+}
+function bldSignClass(b) {
+  var k = b.k;
+  if (k === 'apartments' || k === 'dormitory') { return 'apt'; }
+  if (k === 'school' || k === 'kindergarten' || k === 'college' || k === 'university') { return 'school'; }
+  if (k === 'hospital') { return 'med'; }
+  if (k === 'hotel') { return 'hotel'; }
+  if (k === 'commercial' || k === 'retail' || k === 'yes') {
+    // lively shop-sign palette for commercial buildings (deterministic per building)
+    var arr = ['bld', 'rest', 'cafe', 'mart', 'pub', 'shop'];
+    return arr[Math.floor(hsh(b.x, b.y, 17) * arr.length) % arr.length];
+  }
+  if (k === 'train_station' || k === 'public' || k === 'civic' || k === 'government' || k === 'public_bath') { return 'public'; }
+  if (k === 'bank' || k === 'police' || k === 'post_office') { return 'public'; }
+  return 'bld';
+}
+function polyEdgeDist(x, y, pts) {
+  var n = pts.length >> 1, best = 1e9;
+  for (var i = 0; i < n; i++) {
+    var j = (i + 1) % n;
+    var x1 = pts[2 * i], y1 = pts[2 * i + 1], x2 = pts[2 * j], y2 = pts[2 * j + 1];
+    var dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy;
+    var t = l2 > 1e-9 ? clamp(((x - x1) * dx + (y - y1) * dy) / l2, 0, 1) : 0;
+    var d = Math.hypot(x - (x1 + dx * t), y - (y1 + dy * t));
+    if (d < best) { best = d; }
+  }
+  return best;
+}
+function getSignPlan() {
+  if (SIGN_PLAN) { return SIGN_PLAN; }
+  var items = [], posts = [], bldItems = {}, byName = {}, i, j;
+  var stats = { osmNamedBuildings: 0, osmNamedPois: 0, osmNamedPlaces: 0, dupSameName: 0, attachedToBuilding: 0, posts: 0 };
+  for (i = 0; i < buildings.length; i++) {
+    var b0 = buildings[i];
+    if (b0.f || !b0.n) { continue; }
+    stats.osmNamedBuildings++;
+    if (!byName[b0.n]) { byName[b0.n] = []; }
+    byName[b0.n].push(i);
+  }
+  function addItem(it, bi) {
+    it.id = items.length;
+    it.placed = false;
+    items.push(it);
+    if (bi >= 0) { if (!bldItems[bi]) { bldItems[bi] = []; } bldItems[bi].push(it); }
+    return it;
+  }
+  // 1) named buildings: one sign each (the OSM name verbatim)
+  for (i = 0; i < buildings.length; i++) {
+    var bb = buildings[i];
+    if (bb.f || !bb.n) { continue; }
+    var cls = bldSignClass(bb), pal = SGN_PAL[cls] || SGN_PAL.bld;
+    addItem({ t: bb.n, cls: cls, bg: pal[0], fg: pal[1], kind: 'bld', bi: i, ax: bb.cx, ay: bb.cy }, i);
+  }
+  // 2) named POIs
+  for (i = 0; i < pois.length; i++) {
+    var p = pois[i];
+    if (!p.n) { continue; }
+    stats.osmNamedPois++;
+    var same = byName[p.n], dup = false;
+    if (same && same.length) {
+      for (j = 0; j < same.length; j++) { var sb = buildings[same[j]]; if (Math.hypot(sb.cx - p.x, sb.cy - p.y) < 14) { dup = true; break; } }
+    }
+    if (dup) { stats.dupSameName++; continue; }
+    // attach to the building that contains the POI (smallest), otherwise the nearest real building within 45 m
+    var target = -1, bestContain = 1e9, bestD = 45.0;
+    for (j = 0; j < buildings.length; j++) {
+      var tb = buildings[j];
+      if (tb.f || tb.k === 'train_station') { continue; }     // the elevated station is built by buildStation(), not buildBuildings()
+      if (Math.abs(tb.cx - p.x) > tb.rad + 45 || Math.abs(tb.cy - p.y) > tb.rad + 45) { continue; }
+      var inside = (p.x >= tb.minx && p.x <= tb.maxx && p.y >= tb.miny && p.y <= tb.maxy) && pointInPoly(p.x, p.y, tb.pts);
+      if (inside) { if (tb.area < bestContain) { bestContain = tb.area; target = j; } }
+      else if (target < 0) {
+        var dd = polyEdgeDist(p.x, p.y, tb.pts);
+        if (dd < bestD) { bestD = dd; target = j; }
+      }
+    }
+    var pcls = poiSignClass(p), ppal = SGN_PAL[pcls] || SGN_PAL.etc;
+    if (target >= 0) {
+      stats.attachedToBuilding++;
+      addItem({ t: p.n, cls: pcls, bg: ppal[0], fg: ppal[1], kind: 'poi', bi: target, ax: p.x, ay: p.y, pk: p.k }, target);
+    } else {
+      stats.posts++;
+      addItem({ t: p.n, cls: pcls, bg: ppal[0], fg: ppal[1], kind: 'post', bi: -1, ax: p.x, ay: p.y, pk: p.k }, -1);
+      posts.push(items[items.length - 1]);
+    }
+  }
+  // 3) extra named places (parks, sports grounds, fountains, ... that are not POIs / buildings)
+  var ex = M.placeSigns || [];
+  for (i = 0; i < ex.length; i++) {
+    var e = ex[i];
+    if (!e || !e.n) { continue; }
+    if (byName[e.n] && byName[e.n].length) { continue; }          // already shown as a building sign
+    var ehit = false;
+    for (j = 0; j < pois.length; j++) { if (pois[j].n === e.n) { ehit = true; break; } }
+    if (ehit) { continue; }
+    stats.osmNamedPlaces++;
+    var ecls = e.cls || 'park', epal = SGN_PAL[ecls] || SGN_PAL.park;
+    stats.posts++;
+    addItem({ t: e.n, cls: ecls, bg: epal[0], fg: epal[1], kind: 'place', bi: -1, ax: e.x, ay: e.y }, -1);
+    posts.push(items[items.length - 1]);
+  }
+  // 4) generic shop words for unnamed shop-type buildings (not OSM names; kept from round 4-9)
+  var genItems = [];
+  var genCls = ['rest', 'mart', 'cafe', 'shop'];
+  for (i = 0; i < buildings.length; i++) {
+    var gb = buildings[i];
+    if (gb.f || !gb.hasShop || bldItems[i]) { continue; }
+    var word = GEN_SIGN[Math.floor(gb.av * 1000) % GEN_SIGN.length];
+    var gcls = genCls[Math.floor(hsh(gb.x, gb.y, 19) * genCls.length) % genCls.length];
+    var gpal = SGN_PAL[gcls];
+    var gi = { id: items.length + genItems.length, t: word, cls: gcls, bg: gpal[0], fg: gpal[1], kind: 'gen', bi: i, ax: gb.cx, ay: gb.cy, generic: true };
+    genItems.push(gi);
+    if (!bldItems[i]) { bldItems[i] = []; }
+    bldItems[i].push(gi);
+  }
+  // unique tile keys
+  var keys = {}, keyList = [];
+  for (i = 0; i < items.length; i++) {
+    var kk = items[i].cls + '|' + items[i].t;
+    items[i].key = kk;
+    if (!keys[kk]) { keys[kk] = 1; keyList.push(kk); }
+  }
+  for (i = 0; i < genItems.length; i++) {
+    var gk = genItems[i].cls + '|' + genItems[i].t;
+    genItems[i].key = gk;
+    if (!keys[gk]) { keys[gk] = 1; keyList.push(gk); }
+  }
+  stats.planned = items.length;
+  stats.generic = genItems.length;
+  stats.uniqueTiles = keyList.length;
+  SIGN_PLAN = { items: items, posts: posts, bldItems: bldItems, genItems: genItems, uniqueKeys: keyList, stats: stats };
+  return SIGN_PLAN;
 }
 /* ---- occasional commuter train (전동차) on the Janghang line (round 6, optional) ---- */
 var train = { run: null, cum: null, total: 0, s: 0, active: false, timer: 18, dir: 1, speed: 13.5, dur: 0 };
@@ -2195,7 +2393,7 @@ function notice(msg, dur) {
 function placeCarAtStart() {
   var st = M.start;
   S.car.x = st.x; S.car.y = st.y; S.car.a = st.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
-  S.car.carY = 0; S.car.onBridge = false;
+  S.car.carY = TER(st.x, st.y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(st.x, st.y, st.a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.camYaw = st.a;
   S.lastRoad = { x: st.x, y: st.y, a: st.a };
   S.shake = 0;
@@ -2261,7 +2459,7 @@ function updateMission(dt) {
 function resetCar(msg) {
   var lr = S.lastRoad;
   S.car.x = lr.x; S.car.y = lr.y; S.car.a = lr.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
-  S.car.carY = 0; S.car.onBridge = false;
+  S.car.carY = TER(lr.x, lr.y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(lr.x, lr.y, lr.a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.camYaw = lr.a;
   S.shake = 0;
   notice(msg || '도로로 복귀했습니다', 2.0);
@@ -2327,18 +2525,42 @@ function OD_step(dt) {
   }
   if (Math.abs(v) > maxV) { if (offroad) { v = Math.sign(v) * maxV; } else { v -= Math.sign(v) * (Math.abs(v) - maxV) * 2.2 * dt; } }
   if (v < -9) { v = -9; }
+  // round 10: real uphill / downhill — forward grade along the heading (terrain + any overpass ramp), pitch for the body, and a
+  // gravity pull scaled to 0.55 so uphill slows and downhill lets the car coast (still arcade-friendly)
+  var fsx = Math.sin(c.a), fsy = Math.cos(c.a);
+  var hAhead = TER(c.x + fsx * 2.2, c.y + fsy * 2.2), hBehind = TER(c.x - fsx * 2.2, c.y - fsy * 2.2);
+  var ovAhead = ovElevAtPoint(c.x + fsx * 2.2, c.y + fsy * 2.2, c.a, !!c.onBridge).y, ovBehind = ovElevAtPoint(c.x - fsx * 2.2, c.y - fsy * 2.2, c.a, !!c.onBridge).y;
+  var slopeRaw = ((hAhead + ovAhead) - (hBehind + ovBehind)) / 4.4;
+  var slopePitch = Math.atan(slopeRaw);
+  var slopeSin = Math.sin(slopePitch);
+  c.slopeSin = slopeSin; c.slopePitch = slopePitch;
+  var gradeAcc = -9.81 * slopeSin * 0.55;
+  if (thr || brk || hand || Math.abs(v) > 0.05) {
+    v += gradeAcc * dt;
+    // a car at rest on a slope holds unless the engine or brake is pressed (no creep)
+    if (v0 === 0 && !thr && !brk && !hand && Math.abs(v) < 0.30) { v = 0; }
+  }
   // round 8 steering: bicycle model — yaw rate = v * tan(steer) / wheelbase (2.78 m = 1.42 + 1.36 m axles)
   // speed-sensitive lock: 32 deg parked, ~13.7 deg at 19 km/h, ~8.7 deg at 30 km/h, ~3.3 deg at 60 km/h, ~1.4 deg at 100 km/h
   var av = Math.abs(v);
   var steerMax = 0.56 / (1 + av * 0.125 + av * av * 0.024);
   c.steerMax = steerMax;
   var targetSteer = st * steerMax;
-  // smooth ramp-up on press (tau ~0.17 s), faster smooth return to centre on release / counter-steer (tau ~0.12 s)
-  var toward = (st !== 0) && (c.steer * st >= -1e-6);
-  var sGain = toward ? 6.0 : 8.5;
-  c.steer += (targetSteer - c.steer) * (1 - Math.exp(-dt * sGain));
+  // round 10 (NEONBAY-inspired steering feel): a rate-limited rack instead of an exponential snap (turn 2.6 rad/s, return 3.6 rad/s),
+  // plus gentle caster self-centering: with hands off above 4 m/s the front wheels align with the front axle's travel direction
+  var towards = (st !== 0) && (c.steer * st >= -1e-6);
+  var STUNE = S.steerTune || null;
+  var steerRate = towards ? (STUNE ? STUNE.turn : 2.4) : (STUNE ? STUNE.ret : 3.4);
+  if (st === 0 && av > 4.0 && !hand) {
+    // gentle caster self-centering: with hands off the wheels trail toward 0.8x the front axle's travel direction
+    var casterTarget = 0.8 * clamp((c.slip || 0) + (c.yawRate || 0) * 1.42 / Math.max(av, 2.5), -0.30, 0.30);
+    if (STUNE && STUNE.casterK !== undefined) { casterTarget = STUNE.casterK * clamp((c.slip || 0) + (c.yawRate || 0) * 1.42 / Math.max(av, 2.5), -0.30, 0.30); }
+    targetSteer = casterTarget;
+    steerRate = STUNE ? STUNE.caster : 1.0;
+  }
+  c.steer += clamp(targetSteer - c.steer, -steerRate * dt, steerRate * dt);
   if (st === 0 && Math.abs(c.steer) < 2e-4) { c.steer = 0; }
-  var scrub = 1 - 0.25 * Math.min(1, av / 34);        // mild high-speed understeer
+  var scrub = 1 - 0.28 * Math.min(1, av / 34);        // subtle high-speed understeer curve
   var yawRate = (v / 2.78) * Math.tan(c.steer) * scrub;
   if (hand) { yawRate *= 1.55; }
   c.yawRate = yawRate;
@@ -2451,9 +2673,10 @@ function OD_step(dt) {
   }
 
   c.x = nx; c.y = ny; c.v = v;
-  // round 9: elevated road overpasses — the car rides up the ramp onto the deck, or stays at y=0 on the road crossing below
+  // round 9/10: elevated road overpasses + real terrain — the car rides the ground height TER(x,y) and the overpass ramps on top of it
   var elv = ovElevAtPoint(nx, ny, c.a, !!c.onBridge);
-  c.carY = elv.y; c.onBridge = elv.y > 0.08; c.bridgeH = elv.h;
+  c.terrainY = TER(nx, ny);
+  c.carY = c.terrainY + elv.y; c.onBridge = elv.y > 0.08; c.bridgeH = elv.h;
   if (offroad) { S.shake = Math.max(S.shake, Math.min(0.35, Math.abs(v) / 30)); }
   if (!offroad && nb) {
     var lr = S.lastRoad;
@@ -2465,25 +2688,54 @@ function OD_step(dt) {
   if (S.mode === 'mission') { updateMission(dt); }
 }
 
-/* ---- engine sound: quiet hum whose pitch follows speed (only after a user tap/key) ---- */
+/* ---- engine sound (round 10, NEONBAY / barcelona-inspired synthesis): dual detuned sawtooth + ignition AM pulse +
+   soft wave shaper + low-pass that opens with rpm/throttle + an exhaust rumble noise band; still pure Web Audio (0 files) ---- */
 var AC = null, audio = null;
 function initAudio() {
-  if (audio || AC === null) { return; }
+  if (audio) { return; }
   try {
     var Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) { AC = null; return; }
+    if (!Ctx) { return; }
     AC = new Ctx();
-    var o = AC.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 52;
-    var f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 320;
+    if (AC.resume) { try { AC.resume(); } catch (e0) { } }
+    var osc1 = AC.createOscillator(); osc1.type = 'sawtooth'; osc1.frequency.value = 52;
+    var osc2 = AC.createOscillator(); osc2.type = 'sawtooth'; osc2.frequency.value = 52 * 1.011;   // slightly detuned twin
+    var g1 = AC.createGain(); g1.gain.value = 0.55;
+    var am = AC.createGain(); am.gain.value = 0.75;                 // AM depth 0.25 around 0.75
+    var lfo = AC.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 26;   // ignition pulse
+    var lfoG = AC.createGain(); lfoG.gain.value = 0.25;
+    lfo.connect(lfoG); lfoG.connect(am.gain);
+    var shaper = AC.createWaveShaper();
+    var curve = new Float32Array(256);
+    for (var ci = 0; ci < 256; ci++) { var cx = ci / 128 - 1; curve[ci] = Math.tanh(cx * 1.8) / Math.tanh(1.8); }
+    shaper.curve = curve;
+    var f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 320; f.Q.value = 0.7;
     var gn = AC.createGain(); gn.gain.value = 0;
-    o.connect(f); f.connect(gn); gn.connect(AC.destination); o.start();
-    audio = { o: o, f: f, g: gn };
+    osc1.connect(g1); osc2.connect(g1); g1.connect(am); am.connect(shaper); shaper.connect(f); f.connect(gn); gn.connect(AC.destination);
+    osc1.start(); osc2.start(); lfo.start();
+    // exhaust rumble: filtered noise band whose gain and pitch follow rpm + throttle
+    var nb = null;
+    if (AC.createBuffer) {
+      var buf = AC.createBuffer(1, AC.sampleRate, AC.sampleRate);
+      var dd = buf.getChannelData(0);
+      for (var dj = 0; dj < dd.length; dj++) { dd[dj] = Math.random() * 2 - 1; }
+      var ns = AC.createBufferSource(); ns.buffer = buf; ns.loop = true;
+      var nf = AC.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 70; nf.Q.value = 0.8;
+      var ng = AC.createGain(); ng.gain.value = 0;
+      ns.connect(nf); nf.connect(ng); ng.connect(AC.destination); ns.start();
+      nb = { src: ns, f: nf, g: ng };
+    }
+    audio = { o: osc1, o2: osc2, am: am, lfo: lfo, f: f, g: gn, noise: nb };
   } catch (e) { audio = null; }
 }
 function updateAudio() {
   if (!audio || !AC) { return; }
   try {
-    if (!S.sound) { audio.g.gain.setTargetAtTime(0, AC.currentTime, 0.05); return; }
+    if (!S.sound) {
+      audio.g.gain.setTargetAtTime(0, AC.currentTime, 0.05);
+      if (audio.noise) { audio.noise.g.gain.setTargetAtTime(0, AC.currentTime, 0.05); }
+      return;
+    }
     var v = Math.abs(S.car.v), thr = (S.keys.ArrowUp || S.keys.KeyW) ? 1 : 0;
     var t = AC.currentTime;
     // 4-step gear feel: within a gear the pitch climbs with speed, and it drops slightly on each upshift
@@ -2491,10 +2743,18 @@ function updateAudio() {
     var gi = 0; while (gi < 3 && v > gHi[gi]) { gi++; }
     var inGear = clamp((v - gLo[gi]) / (gHi[gi] - gLo[gi]), 0, 1);
     var rev = 0.32 + inGear * 0.68;
-    audio.o.frequency.setTargetAtTime(42 + gi * 4 + rev * 38 + thr * 6, t, 0.06);
-    audio.f.frequency.setTargetAtTime(240 + rev * 250 + thr * 90, t, 0.08);
-    var vol = S.state === 'drive' ? (0.012 + thr * 0.018 + Math.min(0.022, v * 0.0014)) : 0;
+    var rpmN = clamp(gi * 0.16 + rev * 0.30, 0, 1);
+    var baseFreq = 38 + rpmN * 78 + thr * 5;
+    audio.o.frequency.setTargetAtTime(baseFreq, t, 0.06);
+    audio.o2.frequency.setTargetAtTime(baseFreq * 1.011, t, 0.06);
+    audio.lfo.frequency.setTargetAtTime(Math.max(20, baseFreq * 0.5), t, 0.07);
+    audio.f.frequency.setTargetAtTime(300 + rpmN * 620 + thr * 260, t, 0.08);
+    var vol = S.state === 'drive' ? (0.016 + thr * 0.022 + Math.min(0.026, v * 0.0016)) : 0;
     audio.g.gain.setTargetAtTime(vol, t, 0.09);
+    if (audio.noise) {
+      audio.noise.f.frequency.setTargetAtTime(60 + rpmN * 90 + thr * 30, t, 0.08);
+      audio.noise.g.gain.setTargetAtTime(S.state === 'drive' ? (0.004 + thr * 0.012 + Math.min(0.014, v * 0.0006)) : 0, t, 0.10);
+    }
   } catch (e) { }
 }
 
@@ -2522,8 +2782,9 @@ function toggleSound() { S.sound = !S.sound; lsSet('onyang3d_sound', S.sound ? '
 function toggleFill() { S.fillOn = !S.fillOn; lsSet('onyang_fill', S.fillOn ? '1' : '0'); syncUI(); }
 function OD_setKey(code, down) {
   if (down) {
-    if (S.keys[code] && (code === 'KeyC' || code === 'KeyM' || code === 'KeyN' || code === 'KeyR' || code === 'KeyP' || code === 'Escape' || code === 'KeyB')) { return; }
-    if (code === 'KeyC' && S.state === 'drive') { cycleView(); }
+    if (S.keys[code] && (code === 'KeyC' || code === 'KeyM' || code === 'KeyN' || code === 'KeyR' || code === 'KeyP' || code === 'Escape' || code === 'KeyB' || code === 'KeyV')) { return; }
+    if (code === 'KeyV') { toggleCarType(); }
+    else if (code === 'KeyC' && S.state === 'drive') { cycleView(); }
     else if (code === 'KeyM') { S.minimap = !S.minimap; }
     else if (code === 'KeyN') { toggleNight(); }
     else if (code === 'KeyB') { toggleSound(); }
@@ -3760,11 +4021,56 @@ Atlas.prototype.done = function () { this.tex = cvTex(this.k.c, true, false); re
 
 var ATLAS = null;          // road / traffic signs
 var ATLAS2 = null;         // bus stop plates
-var ATLAS3 = null;         // round 9: shop sign faces (the expanded map has 200+ named shops)
+var ATLAS3 = null, W3_SHOP_ATLAS_PAGES = 0;   // round 9/10: shop sign atlases (SHOP_ATLASES multi-page)
+/* round 10: multi-page shop/name sign atlases — 200x56 tiles, 350 per 2048² page; one page is added whenever one fills up */
+var SHOP_ATLASES = [], SIGN_TILES = {};
+function drawSignTile(g, w, h, bg, fg, text) {
+  g.fillStyle = bg; g.fillRect(0, 0, w, h);
+  // lit-signboard shading: soft top highlight, bottom shade
+  var gr = g.createLinearGradient(0, 0, 0, h);
+  gr.addColorStop(0, 'rgba(255,255,255,0.20)'); gr.addColorStop(0.45, 'rgba(255,255,255,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.20)');
+  g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  // crisp inner border in the text colour
+  g.strokeStyle = fg; g.globalAlpha = 0.62; g.lineWidth = 3; g.strokeRect(4, 4, w - 8, h - 8); g.globalAlpha = 1;
+  g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+  var t = text;
+  if (t.length <= 11) {
+    var fs = t.length > 9 ? 20 : (t.length > 7 ? 25 : (t.length > 5 ? 29 : 33));
+    g.font = '800 ' + fs + 'px ' + FONT_KR_B;
+    g.fillText(t, w / 2, h / 2 + 2, w - 20);
+  } else {
+    // long OSM names: two centred lines, split near the middle (prefer a space / middle dot / hyphen)
+    var mid = t.length >> 1, sp = mid;
+    for (var d = 0; d <= 4; d++) {
+      if (mid - d > 0 && /[\s·\-\/(]/.test(t.charAt(mid - d))) { sp = mid - d; break; }
+      if (mid + d < t.length && /[\s·\-\/(]/.test(t.charAt(mid + d))) { sp = mid + d; break; }
+    }
+    var l1 = t.slice(0, sp).trim(), l2 = t.slice(sp).trim();
+    if (!l2) { l2 = l1; l1 = ''; }
+    var ml = Math.max(l1.length, l2.length, 1);
+    var fs2 = Math.max(13, Math.min(22, Math.floor((w - 20) / (ml * 0.92))));
+    g.font = '800 ' + fs2 + 'px ' + FONT_KR_B;
+    if (l1) { g.fillText(l1, w / 2, h * 0.30, w - 20); }
+    g.fillText(l2, w / 2, h * 0.72, w - 20);
+  }
+}
+function shopAtlasAdd(key, bg, fg, text) {
+  if (SIGN_TILES[key]) { return SIGN_TILES[key]; }
+  if (!SHOP_ATLASES.length) { SHOP_ATLASES.push(new Atlas(2048)); }
+  var pg = SHOP_ATLASES[SHOP_ATLASES.length - 1];
+  if (pg.x + 202 > pg.size) { pg.x = 2; pg.y += pg.rowH + 2; pg.rowH = 0; }
+  if (pg.y + 58 > pg.size) { pg = new Atlas(2048); SHOP_ATLASES.push(pg); }
+  var pageIdx = SHOP_ATLASES.length - 1;
+  var bgc = bg, fgc = fg, txt = text;
+  var it = pg.add('shop:' + key, 200, 56, function (g, w, h) { drawSignTile(g, w, h, bgc, fgc, txt); });
+  it.page = pageIdx;
+  SIGN_TILES[key] = it;
+  return it;
+}
 function buildSignAtlases() {
   if (ATLAS) { return; }
-  ATLAS = new Atlas(2048); ATLAS2 = new Atlas(2048); ATLAS3 = new Atlas(2048);
-  var A = ATLAS, A2 = ATLAS2, A3t = ATLAS3;
+  ATLAS = new Atlas(2048); ATLAS2 = new Atlas(2048);
+  var A = ATLAS, A2 = ATLAS2;
   // road name plates (blue with white border and name)
   var names = {}, i;
   for (i = 0; i < roadSigns.length; i++) { names[roadSigns[i].n] = 1; }
@@ -3911,34 +4217,25 @@ function buildSignAtlases() {
       });
     })(bn);
   }
-  // shop sign faces: real OSM names + generic category words
-  var shopTiles = {};
-  for (i = 0; i < buildings.length; i++) {
-    var b = buildings[i];
-    if (!b.hasShop || b.f) { continue; }
-    var txt = b.sign || GEN_SIGN[Math.floor(b.av * 1000) % GEN_SIGN.length];
-    var key = txt + '|' + b.signCol;
-    if (shopTiles[key]) { continue; }
-    shopTiles[key] = 1;
-    (function (name, col, isReal) {
-      A3t.add('shop:' + name + '|' + col, 232, 66, function (g, w, h) {
-        g.fillStyle = col; g.fillRect(0, 0, w, h);
-        var c = hexToRgb(col), lum = (c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1);
-        g.fillStyle = lum > 165 ? '#22262c' : '#ffffff';
-        g.textAlign = 'center'; g.textBaseline = 'middle';
-        var fs = name.length > 9 ? 21 : (name.length > 7 ? 24 : (name.length > 5 ? 28 : 34));
-        g.font = '700 ' + fs + 'px ' + FONT_KR_B;
-        g.fillText(name, w / 2, h / 2 + 3, w - 18);
-      });
-    })(txt, b.signCol, !!b.sign);
+  // round 10 shop / building / POI sign faces: EVERY real OSM name (building names + POIs + place names + generic shop words)
+  var plan = getSignPlan();
+  for (i = 0; i < plan.uniqueKeys.length; i++) {
+    var kk = plan.uniqueKeys[i];
+    var sep = kk.indexOf('|');
+    var kcls = kk.slice(0, sep), ktext = kk.slice(sep + 1);
+    var pal = SGN_PAL[kcls] || SGN_PAL.etc;
+    shopAtlasAdd(kk, pal[0], pal[1], ktext);
   }
+  for (i = 0; i < SHOP_ATLASES.length; i++) { SHOP_ATLASES[i].done(); }
+  ATLAS3 = SHOP_ATLASES[0] || null;
+  W3_SHOP_ATLAS_PAGES = SHOP_ATLASES.length;
   // station name board (big blue)
   A.add('station', 512, 128, function (g, w, h) {
     g.fillStyle = '#2f6fbf'; g.fillRect(0, 0, w, h);
     g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.font = '800 84px ' + FONT_KR_B; g.fillText('온양온천역', w / 2, h / 2 + 4);
   });
-  ATLAS.done(); ATLAS2.done(); ATLAS3.done();
+  ATLAS.done(); ATLAS2.done();
 }
 
 /* ---------- pedestrian sprites: 12 variants x 3 walk poses ---------- */
@@ -4329,7 +4626,13 @@ Geo.prototype.box = function (cx, cy, cz, hx, hy, hz, col, rot) {
   this.quad(h, g, c, d, null, top);            // +y
 };
 function tint3Arr(c, f) { return [c[0] * f, c[1] * f, c[2] * f]; }
-Geo.prototype.toMesh = function (mat, cast, recv) {
+Geo.prototype.toMesh = function (mat, cast, recv, raw) {
+  // round 10: every world mesh built while W3.conform is on is dropped onto the real terrain — each vertex column
+  // rises by TER(x, y) (map y = -three z). Vertical columns share x,z so walls stay vertical; bases touch the ground exactly.
+  if (W3.conform && !raw) {
+    var pp = this.pos;
+    for (var ti = 0; ti < pp.length; ti += 3) { pp[ti + 1] += TER(pp[ti], -pp[ti + 2]); }
+  }
   var g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nrm, 3));
@@ -4500,23 +4803,100 @@ function addToScene(mesh, opts) {
    GROUND
    ========================================================================================= */
 function buildGround() {
-  var g = new Geo();
-  for (var i = 0; i < groundCells.length; i++) {
-    var c = groundCells[i], x0 = c.x, x1 = c.x + c.w, y0 = c.y, y1 = c.y + c.h;
-    var col = C3(c.col);
-    g.quad([x0, 0, -y0], [x0, 0, -y1], [x1, 0, -y1], [x1, 0, -y0], null, col, [0, 1, 0]);
+  W3.conform = true;          // round 10: from here until buildLandmarksR9() the world meshes are conformed to TER(x, y)
+  if (TERR) {
+    // real terrain surface: an 80x80 grid mesh on the baked DEM (same diagonal triangulation as TER(), so roads,
+    // sidewalks, buildings and signs displaced by TER sit exactly on the ground). Vertex colours reuse the 64 m
+    // lawn/farm patchwork the flat ground had.
+    var tw = TERR.w, th = TERR.hn, tp = [], tc = [], tn = [], ti = [];
+    var coreCols = ['#8a9474', '#848f6e', '#909a79', '#878e73', '#8d9878'];
+    var farmCols = ['#9b9072', '#938969', '#a39877', '#8e8566'];
+    for (var tj = 0; tj < th; tj++) {
+      for (var tix = 0; tix < tw; tix++) {
+        var gx = TERR.x0 + tix * TERR.cw, gy = TERR.y0 + tj * TERR.ch;
+        var ghh = TERR.h[tj * tw + tix] * 0.1;
+        tp.push(gx, ghh, -gy);
+        var cgx = Math.floor(gx / 64) * 64, cgy = Math.floor(gy / 64) * 64;
+        var gh = hsh(cgx * 0.013, cgy * 0.017, 223);
+        var dc = Math.hypot(cgx + 32 - 560, cgy + 32 + 100);
+        var rural = clamp((dc - 780) / 220, 0, 1);
+        var ccol = rural > 0.5 ? farmCols[Math.floor(gh * farmCols.length) % farmCols.length] : coreCols[Math.floor(gh * coreCols.length) % coreCols.length];
+        if (rural > 0.25 && rural < 0.75) { ccol = mixHex(coreCols[Math.floor(gh * 5) % 5], farmCols[Math.floor(gh * 4) % 4], rural); }
+        var cc = C3(ccol);
+        // slight darkening in the hollows / river corridor, lighter on the hill tops
+        var hk = 0.94 + clamp(ghh * 0.0012, -0.05, 0.10);
+        tc.push(cc[0] * hk, cc[1] * hk, cc[2] * hk);
+        var iL = tix > 0 ? tix - 1 : tix, iR = tix < tw - 1 ? tix + 1 : tix;
+        var jD = tj > 0 ? tj - 1 : tj, jU = tj < th - 1 ? tj + 1 : tj;
+        var hx = (TERR.h[tj * tw + iR] - TERR.h[tj * tw + iL]) * 0.1 / ((iR - iL) * TERR.cw);
+        var hy = (TERR.h[jU * tw + tix] - TERR.h[jD * tw + tix]) * 0.1 / ((jU - jD) * TERR.ch);
+        var nl = Math.hypot(hx, 1, hy);
+        tn.push(-hx / nl, 1 / nl, hy / nl);
+      }
+    }
+    for (var tj2 = 0; tj2 < th - 1; tj2++) {
+      for (var ti2 = 0; ti2 < tw - 1; ti2++) {
+        var va = tj2 * tw + ti2, vb = va + 1, vc = va + tw + 1, vd = va + tw;
+        ti.push(va, vb, vc, va, vc, vd);
+      }
+    }
+    // thin skirt around the patchwork so its edge drops to the outer base plane instead of floating
+    var skirtY = (TERR.min - TERR.base) - 3.0;
+    function skirtV(x, y, h) { tp.push(x, h, -y); var scc = C3('#7a816a'); tc.push(scc[0] * 0.9, scc[1] * 0.9, scc[2] * 0.9); tn.push(0, 0.2, 0); return tp.length / 3 - 1; }
+    for (var si = 0; si < tw - 1; si++) {
+      // south (j=0) and north (j=th-1) edges
+      var x0s = TERR.x0 + si * TERR.cw, x1s = x0s + TERR.cw;
+      var yS = TERR.y0, yN = TERR.y0 + (th - 1) * TERR.ch;
+      var hS0 = TERR.h[0 * tw + si] * 0.1, hS1 = TERR.h[0 * tw + si + 1] * 0.1;
+      var hN0 = TERR.h[(th - 1) * tw + si] * 0.1, hN1 = TERR.h[(th - 1) * tw + si + 1] * 0.1;
+      var a1 = skirtV(x0s, yS, hS0), b1 = skirtV(x1s, yS, hS1), c1 = skirtV(x1s, yS, skirtY), d1 = skirtV(x0s, yS, skirtY);
+      ti.push(a1, d1, c1, a1, c1, b1);
+      var a2 = skirtV(x0s, yN, hN0), b2 = skirtV(x1s, yN, hN1), c2 = skirtV(x1s, yN, skirtY), d2 = skirtV(x0s, yN, skirtY);
+      ti.push(a2, c2, d2, a2, b2, c2);
+    }
+    for (var sj = 0; sj < th - 1; sj++) {
+      var y0s = TERR.y0 + sj * TERR.ch, y1s = y0s + TERR.ch;
+      var xW = TERR.x0, xE = TERR.x0 + (tw - 1) * TERR.cw;
+      var hW0 = TERR.h[sj * tw + 0] * 0.1, hW1 = TERR.h[(sj + 1) * tw + 0] * 0.1;
+      var hE0 = TERR.h[sj * tw + tw - 1] * 0.1, hE1 = TERR.h[(sj + 1) * tw + tw - 1] * 0.1;
+      var a3 = skirtV(xW, y0s, hW0), b3 = skirtV(xW, y1s, hW1), c3 = skirtV(xW, y1s, skirtY), d3 = skirtV(xW, y0s, skirtY);
+      ti.push(a3, c3, d3, a3, b3, c3);
+      var a4 = skirtV(xE, y0s, hE0), b4 = skirtV(xE, y1s, hE1), c4 = skirtV(xE, y1s, skirtY), d4 = skirtV(xE, y0s, skirtY);
+      ti.push(a4, d4, c4, a4, c4, b4);
+    }
+    var tg = new THREE.BufferGeometry();
+    tg.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3));
+    tg.setAttribute('normal', new THREE.Float32BufferAttribute(tn, 3));
+    tg.setAttribute('color', new THREE.Float32BufferAttribute(tc, 3));
+    tg.setIndex(new THREE.Uint32BufferAttribute(ti, 1));
+    tg.computeBoundingSphere();
+    var tmat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    var tmesh = new THREE.Mesh(tg, tmat);
+    tmesh.receiveShadow = true;
+    addToScene(tmesh);
+    W3.stats.terrain = { w: tw, h: th, tris: (tw - 1) * (th - 1) * 2 };
+  } else {
+    var g = new Geo();
+    for (var i = 0; i < groundCells.length; i++) {
+      var c = groundCells[i], x0 = c.x, x1 = c.x + c.w, y0 = c.y, y1 = c.y + c.h;
+      var col = C3(c.col);
+      g.quad([x0, 0, -y0], [x0, 0, -y1], [x1, 0, -y1], [x1, 0, -y0], null, col, [0, 1, 0]);
+    }
+    var mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    var m = g.toMesh(mat, false, true, true);
+    addToScene(m);
   }
-  var mat = new THREE.MeshLambertMaterial({ vertexColors: true });
-  var m = g.toMesh(mat, false, true);
-  addToScene(m);
 
-  // base plane far outside the patchwork
+  // base plane far outside the patchwork (round 10: sunk below the lowest baked terrain)
   var bg = mkCv(64, 64), bgx = bg.g;
   bgx.fillStyle = '#7e866c'; bgx.fillRect(0, 0, 64, 64);
   for (var q = 0; q < 300; q++) { bgx.fillStyle = 'rgba(0,0,0,' + (rnd1(q) * 0.10) + ')'; bgx.fillRect(rnd1(q * 3.3) * 64, rnd1(q * 5.1) * 64, 4, 4); }
   var bt = cvTex(bg.c, true, true); bt.repeat.set(90, 90);
   var base = new THREE.Mesh(new THREE.PlaneGeometry(7000, 7000), new THREE.MeshLambertMaterial({ map: bt }));
-  base.rotation.x = -Math.PI / 2; base.position.y = -0.08;
+  base.rotation.x = -Math.PI / 2;
+  base.position.y = TERR ? ((TERR.min - TERR.base) - 3.05) : -0.08;
+  base.position.x = TERR ? (TERR.x0 + (TERR.w - 1) * TERR.cw / 2) : 0;
+  base.position.z = TERR ? -(TERR.y0 + (TERR.h - 1) * TERR.ch / 2) : 0;
   addToScene(base, { mirror: false });
 }
 
@@ -5340,7 +5720,11 @@ function buildBuildings() {
   function getG(variant, vi, fill) { var key = variant + vi + (fill ? '_f' : ''); if (!geos[key]) { geos[key] = new Geo(); } return geos[key]; }
   var roofTiles = new Geo();     // houses (tile texture)
   var roofSlabs = new Geo();     // flat roofs (gravel texture)
-  var signQuads = [];            // collect [cx, cz, nx, nz, w, h, y, uvRect]
+  var signQuads = [];            // (round 9, unused from round 10) collect [cx, cz, nx, nz, w, h, y, uvRect]
+  var signQuadsPages = [];       // round 10: per shop-atlas page quads of every real OSM name signboard
+  W3.nameSignStats = { placedWall: 0, placedPost: 0, atlasPages: 0 };
+  W3.signIndex = [];
+  var SPLAN = getSignPlan();
   var eaveReal = new Geo(), eaveFill = new Geo();      // house eave fascia boards
   var balcReal = new Geo(), balcFill = new Geo();      // apartment balcony slabs + rails
   var shopTrim = new Geo();                             // shop pilasters / lintel / awnings
@@ -5500,55 +5884,115 @@ function buildBuildings() {
         roofSlabs.quad([ax - ox * 0.4, h, -(ay - oy * 0.4)], [ax - ox * 0.4, h + 0.55, -(ay - oy * 0.4)], [bx - ox * 0.4, h + 0.55, -(by - oy * 0.4)], [bx - ox * 0.4, h, -(by - oy * 0.4)], null, pcol);
       }
     }
-    // shop sign board on the wall edge nearest a road
+    // ---- round 10: shopfront trim (pilasters / fascia lintel / awning) on the road-facing edge of shop-type buildings ----
     if (b.hasShop && !fill) {
-      var nb = nearestSeg(b.cx, b.cy, 1);
-      if (nb) {
-        var text = b.sign || GEN_SIGN[Math.floor(b.av * 1000) % GEN_SIGN.length];
-        var at = signAtlasTile2(text, b.signCol);
-        if (at) {
-          // choose edge whose midpoint is closest to the road-snap point and length >= 4
-          var bi = -1, bd = 1e9;
-          for (k = 0; k < n; k++) {
-            var k3 = (k + 1) % n;
-            var mx = (pts[2 * k] + pts[2 * k3]) / 2, my = (pts[2 * k + 1] + pts[2 * k3 + 1]) / 2;
-            var d = Math.hypot(mx - nb.qx, my - nb.qy);
-            if (d < bd) { bd = d; bi = k; }
-          }
-          if (bi >= 0) {
-            var k4 = (bi + 1) % n;
-            var sx1 = pts[2 * bi], sy1 = pts[2 * bi + 1], sx2 = pts[2 * k4], sy2 = pts[2 * k4 + 1];
-            var sl = Math.hypot(sx2 - sx1, sy2 - sy1);
-            if (sl > 3) {
-              var ux2 = (sx2 - sx1) / sl, uy2 = (sy2 - sy1) / sl, onx = uy2, ony = -ux2; // outward
-              var swid = Math.min(sl * 0.82, 16), shh = Math.min(1.25, swid * 0.30);
-              var ecx = (sx1 + sx2) / 2, ecy = (sy1 + sy2) / 2;
-              var smx = ecx + onx * 0.16, smy = ecy + ony * 0.16;
-              var yb = Math.min(h - 0.3, 3.45), yt = yb + shh;
-              if (yt > h + 0.15) { yt = h + 0.15; yb = yt - shh; }
-              if (yb < 2.2) { yb = 2.2; yt = yb + shh; }
-              var a0 = [smx - ux2 * swid / 2, yb, -(smy - uy2 * swid / 2)], a1 = [smx + ux2 * swid / 2, yb, -(smy + uy2 * swid / 2)];
-              var a2 = [smx + ux2 * swid / 2, yt, -(smy + uy2 * swid / 2)], a3 = [smx - ux2 * swid / 2, yt, -(smy - uy2 * swid / 2)];
-              signQuads.push({ a: a0, b: a1, c: a2, d: a3, uv: [[at.u0, at.v0], [at.u1, at.v0], [at.u1, at.v1], [at.u0, at.v1]], nrm: [onx, 0, -ony] });
-              // thick sign box behind the face (sides, top, bottom, back)
-              var edgeA = Math.atan2(ux2, uy2);
-              obbBox(signFrame, ecx + onx * 0.075, ecy + ony * 0.075, yb, edgeA, swid / 2 + 0.05, 0.075, 0, shh, C3('#292c31'));
-              W3.signGlowList.push([ecx + onx * 0.5, yb + shh * 0.5, -(ecy + ony * 0.5), swid]);
-              // 3D ground floor: pilasters between bays, fascia lintel, striped awning (some shops)
-              var bH = Math.min(3.4, h);
-              var nP = Math.max(2, Math.round(sl / 3.8) + 1);
-              for (var pp2 = 0; pp2 < nP; pp2++) {
-                var pt2 = (pp2 / (nP - 1) - 0.5) * sl * 0.94;
-                obbBox(shopTrim, ecx + ux2 * pt2 + onx * 0.05, ecy + uy2 * pt2 + ony * 0.05, 0, edgeA, 0.15, 0.09, 0, Math.max(2.4, Math.min(bH, h - 0.15)), tint3Arr(wallC, 0.93));
-              }
-              obbBox(shopTrim, ecx + onx * 0.07, ecy + ony * 0.07, Math.min(bH, h - 0.32), edgeA, sl * 0.47, 0.11, 0, 0.28, tint3Arr(wallC, 0.86));
-              if (hsh(b.x, b.y, 53) < 0.62 && h > 5.2) {
-                var awW = Math.min(sl * 0.36, 4.4);
-                var awCol = ['#a23a30', '#2e6449', '#2b5a88', '#ab812d', '#57496a'][Math.floor(hsh(b.x, b.y, 59) * 5) % 5];
-                obbBox(shopTrim, ecx + onx * 0.50, ecy + ony * 0.50, 2.62, edgeA, awW, 0.52, 0, 0.07, C3(awCol), tint3Arr(C3(awCol), 1.12));
-                obbBox(shopTrim, ecx + onx * 0.98, ecy + ony * 0.98, 2.62, edgeA, awW, 0.025, 0, 0.15, tint3Arr(C3(awCol), 0.80));
-              }
+      var nbt = nearestSeg(b.cx, b.cy, 1);
+      if (nbt) {
+        var bit = -1, bdt = 1e9;
+        for (k = 0; k < n; k++) {
+          var kt1 = (k + 1) % n;
+          var mxt = (pts[2 * k] + pts[2 * kt1]) / 2, myt = (pts[2 * k + 1] + pts[2 * kt1 + 1]) / 2;
+          var dt1 = Math.hypot(mxt - nbt.qx, myt - nbt.qy);
+          if (dt1 < bdt) { bdt = dt1; bit = k; }
+        }
+        if (bit >= 0) {
+          var kt2 = (bit + 1) % n;
+          var tx1 = pts[2 * bit], ty1 = pts[2 * bit + 1], tx2 = pts[2 * kt2], ty2 = pts[2 * kt2 + 1];
+          var slt = Math.hypot(tx2 - tx1, ty2 - ty1);
+          if (slt > 3) {
+            var uxt = (tx2 - tx1) / slt, uyt = (ty2 - ty1) / slt, onxt = uyt, onyt = -uxt;
+            var ecxt = (tx1 + tx2) / 2, ecyt = (ty1 + ty2) / 2;
+            var edgeAt = Math.atan2(uxt, uyt);
+            var bHt = Math.min(3.4, h);
+            var nPt = Math.max(2, Math.round(slt / 3.8) + 1);
+            for (var pp2 = 0; pp2 < nPt; pp2++) {
+              var pt2 = (pp2 / (nPt - 1) - 0.5) * slt * 0.94;
+              obbBox(shopTrim, ecxt + uxt * pt2 + onxt * 0.05, ecyt + uyt * pt2 + onyt * 0.05, 0, edgeAt, 0.15, 0.09, 0, Math.max(2.4, Math.min(bHt, h - 0.15)), tint3Arr(wallC, 0.93));
             }
+            obbBox(shopTrim, ecxt + onxt * 0.07, ecyt + onyt * 0.07, Math.min(bHt, h - 0.32), edgeAt, slt * 0.47, 0.11, 0, 0.28, tint3Arr(wallC, 0.86));
+            if (hsh(b.x, b.y, 53) < 0.62 && h > 5.2) {
+              var awW = Math.min(slt * 0.36, 4.4);
+              var awCol = ['#a23a30', '#2e6449', '#2b5a88', '#ab812d', '#57496a'][Math.floor(hsh(b.x, b.y, 59) * 5) % 5];
+              obbBox(shopTrim, ecxt + onxt * 0.50, ecyt + onyt * 0.50, 2.62, edgeAt, awW, 0.52, 0, 0.07, C3(awCol), tint3Arr(C3(awCol), 1.12));
+              obbBox(shopTrim, ecxt + onxt * 0.98, ecyt + onyt * 0.98, 2.62, edgeAt, awW, 0.025, 0, 0.15, tint3Arr(C3(awCol), 0.80));
+            }
+          }
+        }
+      }
+    }
+    // ---- round 10: EVERY real OSM name signboard on this building (its own name + POI names attached to it) ----
+    if (!fill) {
+      var sitems = SPLAN.bldItems[b.i];
+      if (sitems && sitems.length) {
+        var nbs2 = nearestSeg(b.cx, b.cy, 1);
+        var edgeLen = [], edgeMx = [], edgeMy = [];
+        for (k = 0; k < n; k++) {
+          var ke = (k + 1) % n;
+          edgeLen[k] = Math.hypot(pts[2 * ke] - pts[2 * k], pts[2 * ke + 1] - pts[2 * k + 1]);
+          edgeMx[k] = (pts[2 * k] + pts[2 * ke]) / 2; edgeMy[k] = (pts[2 * k + 1] + pts[2 * ke + 1]) / 2;
+        }
+        var edgeNextY = {};
+        for (var si3 = 0; si3 < sitems.length; si3++) {
+          var it = sitems[si3];
+          var at = SIGN_TILES ? SIGN_TILES[it.key] : null;
+          if (!at) { continue; }
+          // anchor: for a POI, the nearest point on the road to that POI (so the shop sign faces the street it is reached from);
+          // for a building name, the road point nearest the building centre
+          var ancx, ancy;
+          if (it.kind !== 'bld' && it.kind !== 'gen' && it.ax !== undefined) {
+            var pnb2 = nearestSeg(it.ax, it.ay, 1);
+            ancx = pnb2 ? pnb2.qx : it.ax; ancy = pnb2 ? pnb2.qy : it.ay;
+          } else {
+            ancx = nbs2 ? nbs2.qx : b.cx; ancy = nbs2 ? nbs2.qy : b.cy;
+          }
+          var order = [];
+          for (k = 0; k < n; k++) {
+            if (edgeLen[k] >= 2.6) { order.push([Math.hypot(edgeMx[k] - ancx, edgeMy[k] - ancy), k]); }
+          }
+          if (!order.length) { for (k = 0; k < n; k++) { order.push([Math.hypot(edgeMx[k] - ancx, edgeMy[k] - ancy), k]); } }
+          order.sort(function (p1, p2) { return p1[0] - p2[0]; });
+          var doneS = false;
+          for (var oi2 = 0; oi2 <= order.length && !doneS; oi2++) {
+            var forced = (oi2 === order.length);      // last pass: squeeze the sign onto the best edge even if the wall is short
+            var e = order[forced ? 0 : oi2][1], ke2 = (e + 1) % n;
+            var sl = edgeLen[e];
+            if (sl < 2.0 && !forced) { continue; }
+            if (sl < 0.8) { sl = 0.8; }
+            var sx1 = pts[2 * e], sy1 = pts[2 * e + 1], sx2 = pts[2 * ke2], sy2 = pts[2 * ke2 + 1];
+            var ux2 = (sx2 - sx1) / sl, uy2 = (sy2 - sy1) / sl, onx = uy2, ony = -ux2;   // outward (pts normalised CCW)
+            var ecx = (sx1 + sx2) / 2, ecy = (sy1 + sy2) / 2;
+            var swid, shh, yb;
+            if (it.kind === 'bld') {
+              var big = (it.cls === 'apt' || it.cls === 'school' || it.cls === 'med' || it.cls === 'public' || it.cls === 'hotel');
+              swid = Math.min(Math.max(sl * 0.74, 3.0), big ? 15 : 11);
+              shh = Math.min(Math.max(swid * 0.26, 0.85), big ? 1.7 : 1.35);
+              yb = (h >= 10) ? Math.max(3.4, h - shh - 0.8) : 2.55;
+              if (yb + shh > h + 0.2) { yb = Math.max(2.0, h + 0.2 - shh); }
+              if (yb < 2.0) { yb = 2.0; }
+              if (swid > sl * 0.95) { swid = sl * 0.95; }
+            } else {
+              swid = Math.min(Math.max(sl * 0.58, 2.4), 8.5);
+              shh = Math.min(Math.max(swid * 0.26, 0.72), 1.1);
+              yb = (edgeNextY[e] !== undefined) ? edgeNextY[e] : 3.55;
+              if (yb + shh > h + 0.15) {
+                if (!forced) { continue; }                  // no room on this edge -> try the next one
+                yb = Math.max(2.0, h + 0.12 - shh);          // forced: sit the board at the top of the low wall
+              }
+              edgeNextY[e] = yb + shh + 0.22;
+              if (swid > sl * 0.95) { swid = sl * 0.95; }
+            }
+            var smx = ecx + onx * 0.16, smy = ecy + ony * 0.16;
+            var yt = yb + shh;
+            var a0 = [smx - ux2 * swid / 2, yb, -(smy - uy2 * swid / 2)], a1 = [smx + ux2 * swid / 2, yb, -(smy + uy2 * swid / 2)];
+            var a2 = [smx + ux2 * swid / 2, yt, -(smy + uy2 * swid / 2)], a3 = [smx - ux2 * swid / 2, yt, -(smy - uy2 * swid / 2)];
+            var pgq = signQuadsPages[at.page]; if (!pgq) { pgq = signQuadsPages[at.page] = []; }
+            pgq.push({ a: a0, b: a1, c: a2, d: a3, uv: [[at.u0, at.v0], [at.u1, at.v0], [at.u1, at.v1], [at.u0, at.v1]], nrm: [onx, 0, -ony] });
+            var edgeA2 = Math.atan2(ux2, uy2);
+            obbBox(signFrame, ecx + onx * 0.075, ecy + ony * 0.075, yb, edgeA2, swid / 2 + 0.05, 0.075, 0, shh, C3('#292c31'));
+            W3.signGlowList.push([ecx + onx * 0.5, yb + shh * 0.5, -(ecy + ony * 0.5), swid]);
+            it.placed = true; W3.nameSignStats.placedWall++;
+            W3.signIndex.push({ t: it.t, k: it.kind, c: it.cls, x: Math.round(smx * 10) / 10, y: Math.round(smy * 10) / 10, f: at.page });
+            doneS = true;
           }
         }
       }
@@ -5629,20 +6073,25 @@ function buildBuildings() {
   if (entrG.nv) { addToScene(entrG.toMesh(matDetail, false, true)); }
   W3.stats.detail = { eaveVerts: eaveReal.nv + eaveFill.nv, balconyVerts: balcReal.nv + balcFill.nv, shopTrimVerts: shopTrim.nv, signFrameVerts: signFrame.nv, entranceVerts: entrG.nv, signGlow: W3.signGlowList.length };
   W3.stats.entrances = entrG.n || 0;
-  // building signs (one merged quad mesh using the shop atlas)
-  if (signQuads.length) {
-    var sg = new Geo();
-    for (var q = 0; q < signQuads.length; q++) {
-      var s = signQuads[q];
-      sg.quad(s.a, s.b, s.c, s.d, s.uv, [1, 1, 1], s.nrm);
+  // round 10: building/POI name signboards — one merged quad mesh per shop-sign atlas page
+  for (var pg2 = 0; pg2 < signQuadsPages.length; pg2++) {
+    var qs2 = signQuadsPages[pg2];
+    if (!qs2 || !qs2.length) { continue; }
+    var sg2 = new Geo();
+    for (var q2 = 0; q2 < qs2.length; q2++) {
+      var s2q = qs2[q2];
+      sg2.quad(s2q.a, s2q.b, s2q.c, s2q.d, s2q.uv, [1, 1, 1], s2q.nrm);
     }
-    var matSign = new THREE.MeshBasicMaterial({ map: ATLAS3.tex, side: THREE.FrontSide });
+    var matSign = new THREE.MeshBasicMaterial({ map: SHOP_ATLASES[pg2].tex, side: THREE.FrontSide });
     matSign.toneMapped = false;
     matSign.color = new THREE.Color(0.92, 0.92, 0.92);
-    var sm = sg.toMesh(matSign, false, false);
+    var sm = sg2.toMesh(matSign, false, false);
     addToScene(sm);
-    W3.mats.signShop = matSign;
+    W3.mats['signShop' + pg2] = matSign;
+    if (pg2 === 0) { W3.mats.signShop = matSign; }
   }
+  W3.nameSignStats.atlasPages = SHOP_ATLASES.length;
+  W3.stats.signShopPages = SHOP_ATLASES.length;
   // rooftop props (water tanks, penthouses, AC units) via instancing
   var tanks = [], boxes = [], acs = [];
   for (i = 0; i < buildings.length; i++) {
@@ -5653,16 +6102,17 @@ function buildBuildings() {
     var tall = bb.h >= 11 && bb.area >= 70;
     var tk = tall ? 0.75 : 0.40;
     var lim = Math.min(10, Math.sqrt(bb.area) * 0.30);
+    var tbase = TER(bb.cx, bb.cy);      // round 10: rooftop props ride the building's own terrain height
     if (seed < tk) {
-      tanks.push([bb.cx + (hsh(bb.x, bb.y, 413) - 0.5) * lim, bb.h + 1.25, -bb.cy + (hsh(bb.x, bb.y, 415) - 0.5) * lim, 0.85 + hsh(bb.x, bb.y, 431) * 0.4]);
+      tanks.push([bb.cx + (hsh(bb.x, bb.y, 413) - 0.5) * lim, tbase + bb.h + 1.25, -bb.cy + (hsh(bb.x, bb.y, 415) - 0.5) * lim, 0.85 + hsh(bb.x, bb.y, 431) * 0.4]);
     }
-    if (seed < (tall ? 0.45 : 0.30)) { boxes.push([bb.cx + (hsh(bb.x, bb.y, 417) - 0.5) * 4, bb.h + 0.9, -bb.cy + (hsh(bb.x, bb.y, 419) - 0.5) * 4, 1.6 + seed * 3, 1.7, 1.4 + seed * 2]); }
+    if (seed < (tall ? 0.45 : 0.30)) { boxes.push([bb.cx + (hsh(bb.x, bb.y, 417) - 0.5) * 4, tbase + bb.h + 0.9, -bb.cy + (hsh(bb.x, bb.y, 419) - 0.5) * 4, 1.6 + seed * 3, 1.7, 1.4 + seed * 2]); }
     // outdoor AC condenser units along the roof / parapet edge on mid and low flat roofs
     if (bb.hsh_ === undefined) { /* noop */ }
     var na = hsh(bb.x, bb.y, 421) < 0.5 ? 1 : (hsh(bb.x, bb.y, 423) < 0.35 ? 2 : 0);
     for (var ai = 0; ai < na; ai++) {
       var fx = (hsh(bb.x, bb.y, 425 + ai * 7) - 0.5) * lim * 1.5, fz = (hsh(bb.x, bb.y, 427 + ai * 7) - 0.5) * lim * 1.5;
-      acs.push([bb.cx + fx, bb.h + 0.40, -bb.cy + fz, 0.9 + hsh(bb.x, bb.y, 433 + ai) * 0.4]);
+      acs.push([bb.cx + fx, tbase + bb.h + 0.40, -bb.cy + fz, 0.9 + hsh(bb.x, bb.y, 433 + ai) * 0.4]);
     }
   }
   if (acs.length) {
@@ -6159,7 +6609,7 @@ function updateSignals(t) {
    SIGNS, BUS STOPS, ARCHES, WALLS, FENCES, BOLLARDS, PLAZA PROPS, RAIL, PLATFORMS
    ========================================================================================= */
 function signAtlasTile(key) { return ATLAS.items[key] || null; }
-function signAtlasTile2(text, col) { return ATLAS3.items['shop:' + text + '|' + col] || null; }
+function signAtlasTile2(key) { return SIGN_TILES[key] || null; }
 
 var SIGN_BACK_COL = [0.50, 0.52, 0.55];
 function addSignQuad(g, x, y, z, tx, ty, w, h, uv, y0, gb) {
@@ -6345,6 +6795,43 @@ function buildSigns() {
       }
       addToScene(gSp.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true }), true, false));
     }
+  }
+  // round 10: standing post signboards for every named POI / park that has no real OSM building to hang on
+  // (double-faced panel with the same atlas tile readable from both sides + steel pole), merged per atlas page
+  var SPLAN3 = getSignPlan();
+  var postPagG = {};
+  for (i = 0; i < SPLAN3.posts.length; i++) {
+    var pit = SPLAN3.posts[i];
+    var pat = SIGN_TILES[pit.key];
+    if (!pat) { continue; }
+    var pnb = nearestSeg(pit.ax, pit.ay, 1);
+    var ptx, pty;
+    if (pnb) { var pdx = pnb.qx - pit.ax, pdy = pnb.qy - pit.ay, pdl = Math.hypot(pdx, pdy) || 1; ptx = pdx / pdl; pty = pdy / pdl; }
+    else { ptx = 0; pty = 1; }
+    var pw = Math.max(2.4, Math.min(7.0, String(pit.t).length * 0.44 + 1.6));
+    var phh = pw * 0.28;
+    var ppostH = 3.15;
+    var pyb = ppostH + 0.12;
+    var pgg = postPagG[pat.page]; if (!pgg) { pgg = postPagG[pat.page] = new Geo(); }
+    addSignQuad(pgg, pit.ax, pit.ay, 0, ptx, pty, pw, phh, pat, pyb, null);                  // face toward the road
+    addSignQuad(pgg, pit.ax - ptx * 0.06, pit.ay - pty * 0.06, 0, -ptx, -pty, pw, phh, pat, pyb, null);   // readable from behind
+    // dark board edge between the faces + pole + base
+    obbBox(poles, pit.ax, pit.ay, pyb + 0.02, Math.atan2(ptx, pty), 0.05, pw / 2 + 0.04, 0, phh - 0.04, C3('#2a2d31'));
+    obbBox(poles, pit.ax, pit.ay, 0, Math.atan2(ptx, pty), 0.07, 0.07, 0, pyb + phh + 0.05, C3('#5f666e'));
+    obbBox(poles, pit.ax, pit.ay, 0, Math.atan2(ptx, pty), 0.22, 0.22, 0, 0.22, C3('#8a8f96'));
+    W3.signGlowList.push([pit.ax, pyb + phh * 0.5, -pit.ay, pw]);
+    pit.placed = true; W3.nameSignStats.placedPost++;
+    W3.signIndex.push({ t: pit.t, k: pit.kind, c: pit.cls, x: Math.round(pit.ax * 10) / 10, y: Math.round(pit.ay * 10) / 10, f: pat.page });
+  }
+  for (var ppg in postPagG) {
+    var pgi = parseInt(ppg, 10);
+    var pmat = W3.mats['signShop' + pgi];
+    if (!pmat) {
+      pmat = new THREE.MeshBasicMaterial({ map: SHOP_ATLASES[pgi].tex, side: THREE.FrontSide });
+      pmat.toneMapped = false; pmat.color = new THREE.Color(0.92, 0.92, 0.92);
+      W3.mats['signShop' + pgi] = pmat; if (pgi === 0) { W3.mats.signShop = pmat; }
+    }
+    addToScene(postPagG[ppg].toMesh(pmat, false, false));
   }
   // mesh g1: road/tour/guide/lm plates + speed circles (opaque atlas). FrontSide: text only on the face, grey panel behind
   var m1 = new THREE.MeshLambertMaterial({ map: ATLAS.tex, side: THREE.FrontSide, emissive: 0xffffff, emissiveMap: ATLAS.tex, emissiveIntensity: 0 });
@@ -7384,9 +7871,11 @@ function buildLandmarksR9() {
     W3.stats.schoolZoneDecals = W3.r9SchoolPaint.length;
   }
   W3.stats.r9Landmarks = { cgv: !!cgvB, chungmu: !!(ch1 || ch2), geumgok: !!gkLm, gokgyo: !!M.landmarks.gokgyo };
+  W3.conform = false;        // round 10: terrain conform ends here (cars, actors, distant hills use their own heights)
 }
 
 function buildDistantHills() {
+  W3.conform = false;
   // Camera-centred backdrop ridges (a sky-dome of mountains): a near forested ridge with a serrated tree line plus
   // three hazier mountain layers. Following the camera keeps them at a constant far distance from anywhere in the city
   // (the fixed ring centred on the map origin used to cut through the city and read as a flat wall behind buildings).
@@ -7721,8 +8210,9 @@ function roofYAt(z, x) {                               // roof / glass shell top
   return yt + cr - cr * Math.pow(f, 1.8);
 }
 
-function buildPlayerCar(scene) {
+function buildCarSUV(scene) {
   var carG = new THREE.Group();
+  carG.rotation.order = 'YXZ';
   var bodyG = new THREE.Group();          // suspension lean (roll / pitch) is applied to this group only; wheels stay grounded
   carG.add(bodyG);
 
@@ -8295,11 +8785,544 @@ function buildPlayerCar(scene) {
   A3.carDyn = { r: 0, p: 0 };
   return carG;
 }
+/* ---------- ROUND 10: the graphite-silver sedan (4.76 x 1.84 x 1.44 m, no logos) ----------
+   Lower three-box saloon: long sculpted hood, raked windshield (roof peak 1.44 m), sloped C-pillar into a
+   short trunk deck, full-width LED tail bar, slim LED headlamps, 5-spoke machined alloys, clearcoat PBR paint.
+   Shares the exact S.car.steer / front-wheel / cockpit steering-wheel sync with the SUV (both read S.car). */
+var SED_WB = 2.80;
+var SD_HW = [[-2.400, 0.690], [-2.392, 0.760], [-2.372, 0.820], [-2.335, 0.860], [-2.270, 0.882], [-2.160, 0.895], [-2.020, 0.902], [-1.780, 0.905], [-1.440, 0.903], [-1.080, 0.897], [-0.880, 0.895], [0.000, 0.898], [0.450, 0.900], [0.860, 0.904], [1.100, 0.907], [1.360, 0.908], [1.600, 0.904], [1.840, 0.896], [2.040, 0.884], [2.190, 0.866], [2.290, 0.834], [2.360, 0.760]];
+var SD_WT = [[-2.400, 0.610], [-2.392, 0.685], [-2.372, 0.750], [-2.335, 0.790], [-2.270, 0.815], [-2.160, 0.832], [-2.020, 0.844], [-1.780, 0.855], [-1.440, 0.862], [-1.080, 0.868], [-0.880, 0.871], [0.000, 0.876], [0.450, 0.877], [0.860, 0.878], [1.100, 0.878], [1.360, 0.876], [1.600, 0.870], [1.840, 0.856], [2.040, 0.834], [2.190, 0.806], [2.290, 0.766], [2.360, 0.700]];
+var SD_YB = [[-2.400, 0.33], [-2.360, 0.29], [-2.280, 0.25], [-2.120, 0.225], [-1.900, 0.215], [-0.900, 0.215], [0.900, 0.220], [1.800, 0.230], [2.100, 0.245], [2.260, 0.265], [2.340, 0.31], [2.360, 0.36]];
+var SD_YW = [[-2.400, 0.55], [-2.360, 0.57], [-2.280, 0.60], [-2.160, 0.625], [-2.020, 0.645], [-1.780, 0.67], [-1.440, 0.69], [-1.080, 0.71], [-0.880, 0.72], [-0.300, 0.745], [0.450, 0.765], [0.860, 0.78], [1.100, 0.79], [1.360, 0.80], [1.600, 0.805], [1.840, 0.80], [2.040, 0.78], [2.190, 0.74], [2.290, 0.67], [2.360, 0.56]];
+var SD_YE = [[-2.400, 0.700], [-2.392, 0.730], [-2.372, 0.755], [-2.335, 0.775], [-2.270, 0.795], [-2.160, 0.812], [-2.020, 0.832], [-1.780, 0.865], [-1.440, 0.898], [-1.080, 0.920], [-0.880, 0.930], [-0.400, 0.940], [0.150, 0.948], [0.700, 0.955], [1.100, 0.965], [1.360, 0.970], [1.520, 0.955], [1.640, 0.942], [1.840, 0.936], [2.040, 0.926], [2.190, 0.900], [2.290, 0.850], [2.360, 0.760]];
+var SD_YC = [[-2.400, 0.720], [-2.392, 0.755], [-2.372, 0.782], [-2.335, 0.802], [-2.270, 0.822], [-2.160, 0.840], [-2.020, 0.862], [-1.780, 0.900], [-1.440, 0.940], [-1.080, 0.962], [-0.880, 0.972], [-0.400, 0.982], [0.150, 0.987], [0.700, 0.992], [1.100, 1.000], [1.360, 1.005], [1.520, 0.990], [1.640, 0.978], [1.840, 0.972], [2.040, 0.962], [2.190, 0.935], [2.290, 0.885], [2.360, 0.790]];
+var SD_GH_YT = [[-0.920, 0.928], [-0.880, 0.965], [-0.800, 1.030], [-0.680, 1.140], [-0.560, 1.250], [-0.440, 1.340], [-0.330, 1.398], [-0.230, 1.424], [-0.100, 1.437], [0.100, 1.443], [0.300, 1.442], [0.450, 1.432], [0.580, 1.408], [0.720, 1.360], [0.880, 1.290], [1.040, 1.200], [1.200, 1.120], [1.340, 1.062], [1.460, 1.022], [1.560, 0.998], [1.660, 0.984]];
+var SD_GH_WT = [[-0.920, 0.800], [-0.880, 0.780], [-0.800, 0.735], [-0.680, 0.695], [-0.560, 0.665], [-0.440, 0.640], [-0.330, 0.624], [-0.230, 0.615], [-0.100, 0.610], [0.100, 0.609], [0.300, 0.609], [0.450, 0.614], [0.580, 0.624], [0.720, 0.642], [0.880, 0.668], [1.040, 0.700], [1.200, 0.735], [1.340, 0.762], [1.460, 0.782], [1.560, 0.796], [1.660, 0.812]];
+var SD_GH_WB = [[-0.920, 0.866], [-0.880, 0.864], [-0.800, 0.860], [-0.680, 0.856], [-0.560, 0.853], [-0.440, 0.852], [-0.330, 0.853], [-0.230, 0.855], [-0.100, 0.858], [0.100, 0.862], [0.300, 0.867], [0.450, 0.870], [0.580, 0.872], [0.720, 0.874], [0.880, 0.877], [1.040, 0.879], [1.200, 0.880], [1.340, 0.877], [1.460, 0.872], [1.560, 0.864], [1.660, 0.850]];
+var SD_GH_CR = [[-0.920, 0.004], [-0.440, 0.016], [-0.230, 0.024], [0.100, 0.028], [0.450, 0.026], [0.880, 0.020], [1.200, 0.014], [1.660, 0.008]];
+function sdArchY(z) {
+  var best = -1;
+  for (var k = 0; k < 2; k++) {
+    var zw = k === 0 ? -1.44 : 1.36, dz = z - zw;
+    if (Math.abs(dz) < 0.44) {
+      var y = 0.30 + 0.42 * Math.sqrt(Math.max(0, 1 - (dz * dz) / (0.44 * 0.44)));
+      if (y > best) { best = y; }
+    }
+  }
+  return best;
+}
+function sdBodySideX(z, y) {
+  var hw = keyAt(z, SD_HW), wt = keyAt(z, SD_WT), yw = keyAt(z, SD_YW), yE = keyAt(z, SD_YE), yb = keyAt(z, SD_YB);
+  if (y <= yw) { var t = clamp((y - yb) / Math.max(0.05, yw - yb), 0, 1); return hw * keyAt(t, SIDE_LOW_T); }
+  var t2 = clamp((y - yw) / Math.max(0.05, yE - yw), 0, 1);
+  var f = keyAt(t2, SIDE_UP_T);
+  return (t2 > 0.94) ? (hw * 0.992 + (wt - hw * 0.992) * ((t2 - 0.94) / 0.06) * 0.9) : hw * f;
+}
+function sdGhSideX(z, y, extra) {
+  var yT = keyAt(z, SD_GH_YT), wT = keyAt(z, SD_GH_WT), wB = keyAt(z, SD_GH_WB), yB = keyAt(z, SD_YE) - 0.035;
+  var t = clamp((y - yB) / Math.max(0.05, yT - yB), 0, 1);
+  return wB + (wT - wB) * t + Math.sin(t * Math.PI) * 0.012 + (extra || 0);
+}
+function sdRoofYAt(z, x) {
+  var yt = keyAt(z, SD_GH_YT), wt = keyAt(z, SD_GH_WT), cr = keyAt(z, SD_GH_CR);
+  var f = Math.min(1, Math.abs(x) / wt);
+  return yt + cr - cr * Math.pow(f, 1.8);
+}
+
+function buildCarSedan(scene) {
+  var carG = new THREE.Group();
+  carG.rotation.order = 'YXZ';
+  var bodyG = new THREE.Group();
+  carG.add(bodyG);
+
+  // ---- ROUND 10 sedan materials: graphite-silver metallic clearcoat ----
+  var matBody = new THREE.MeshPhysicalMaterial({ color: 0x8794a2, metalness: 0.62, roughness: 0.24, clearcoat: 1.0, clearcoatRoughness: 0.06, envMapIntensity: 1.3 });
+  var matGlass = new THREE.MeshPhysicalMaterial({ color: 0x101a24, roughness: 0.05, metalness: 0.10, clearcoat: 1.0, clearcoatRoughness: 0.04, envMapIntensity: 1.5, transparent: true, opacity: 0.88, depthWrite: false });
+  var matTrim = new THREE.MeshStandardMaterial({ color: 0x1b1e22, metalness: 0.08, roughness: 0.72 });
+  var matGloss = new THREE.MeshStandardMaterial({ color: 0x0b0c0f, metalness: 0.38, roughness: 0.18, envMapIntensity: 1.2, side: THREE.DoubleSide });
+  var matSilver = new THREE.MeshStandardMaterial({ color: 0xd6dbe1, metalness: 0.86, roughness: 0.24, envMapIntensity: 1.3 });
+  var matChrome = new THREE.MeshStandardMaterial({ color: 0xc3c9d0, metalness: 0.92, roughness: 0.18, envMapIntensity: 1.2 });
+  var matTire = new THREE.MeshStandardMaterial({ map: texSuvTire(), color: 0xffffff, roughness: 0.92, metalness: 0.0 });
+  var matLED = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e2, emissiveIntensity: 0.55, roughness: 0.3 });
+  var matTail = new THREE.MeshStandardMaterial({ color: 0x3e0709, emissive: 0xe00d0c, emissiveIntensity: 0.42, roughness: 0.26, metalness: 0.1 });
+  var matBrake = new THREE.MeshStandardMaterial({ color: 0x3e0709, emissive: 0xff1a12, emissiveIntensity: 0.08, roughness: 0.26, metalness: 0.1 });
+  var matReverse = new THREE.MeshStandardMaterial({ color: 0xe8eaee, emissive: 0xffffff, emissiveIntensity: 0.0, roughness: 0.3 });
+  var matPlateLamp = new THREE.MeshStandardMaterial({ color: 0xfff2d8, emissive: 0xffe2b0, emissiveIntensity: 0.0, roughness: 0.4 });
+  var matGrille = new THREE.MeshStandardMaterial({ map: texSuvGrille(), color: 0x8f949c, roughness: 0.30, metalness: 0.65, envMapIntensity: 1.1 });
+  var matPlate = new THREE.MeshStandardMaterial({ map: texSuvPlate(), color: 0xffffff, roughness: 0.55, metalness: 0.05 });
+  var matSeam = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.65, metalness: 0.15 });
+  var matMirror = new THREE.MeshStandardMaterial({ color: 0x2a3646, roughness: 0.04, metalness: 0.95, envMapIntensity: 1.6 });
+  var matInterior = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.95, metalness: 0.0 });
+  var mats = { body: matBody, glass: matGlass, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, silver: matSilver, trim: matTrim };
+  A3.sedMats = mats;
+
+  var parts = { paint: [], glass: [], gloss: [], trim: [], silver: [], chrome: [], led: [], tail: [], brake: [], reverse: [], plateLamp: [], seam: [], mirror: [], interior: [] };
+  function addPart(bag, geo, m) { parts[bag].push({ geo: geo, m: m || null }); }
+  function capRing(gb, ring, zc, dirZ) {
+    var mx = 0, my = 0, n = ring.length;
+    for (var c = 0; c < n; c++) { mx += ring[c][0]; my += ring[c][1]; }
+    mx /= n; my /= n;
+    var ci = gb.v(mx, my, zc), base = gb.p.length / 3;
+    for (var c2 = 0; c2 < n; c2++) { gb.v(ring[c2][0], ring[c2][1], ring[c2][2]); }
+    for (var c3 = 0; c3 < n; c3++) {
+      var n3 = (c3 + 1) % n;
+      if (dirZ > 0) { gb.i.push(ci, base + c3, base + n3); } else { gb.i.push(ci, base + n3, base + c3); }
+    }
+  }
+
+  /* ================= 1. BODY SHELL (three-box saloon loft) ================= */
+  function bodyRing(z) {
+    var hw = keyAt(z, SD_HW), wt = keyAt(z, SD_WT), yw = keyAt(z, SD_YW), yE = keyAt(z, SD_YE), yC = keyAt(z, SD_YC);
+    var yb = keyAt(z, SD_YB), ya = sdArchY(z);
+    if (ya > yb) { yb = ya; }
+    var sideH = Math.max(0.05, yw - yb);
+    var half = [];
+    half.push([0, yb]);
+    half.push([hw * 0.55, yb]);
+    half.push([hw * 0.84, yb]);
+    half.push([hw * 0.93, yb + sideH * 0.22]);
+    half.push([hw * 0.972, yb + sideH * 0.55]);
+    half.push([hw * 0.995, yb + sideH * 0.82]);
+    half.push([hw, yw]);
+    half.push([hw * 0.992, yw + (yE - yw) * 0.50]);
+    half.push([wt + 0.012, yE - 0.020]);
+    half.push([wt, yE]);
+    half.push([wt, yE]);
+    half.push([wt * 0.95, yE + 0.012]);
+    half.push([wt * 0.72, yC - (yC - yE) * Math.pow(0.72, 2.2)]);
+    half.push([wt * 0.36, yC - (yC - yE) * Math.pow(0.36, 2.2)]);
+    half.push([0, yC]);
+    var ring = [];
+    for (var a = 0; a < half.length; a++) { ring.push([half[a][0], half[a][1], z]); }
+    for (var b = half.length - 2; b >= 1; b--) { ring.push([-half[b][0], half[b][1], z]); }
+    return ring;
+  }
+  var bodyZs = [-2.400, -2.392, -2.372, -2.335, -2.280, -2.200, -2.050];
+  for (var az = 0; az <= 12; az++) { bodyZs.push(-1.44 + 0.44 * Math.cos(az * Math.PI / 12)); }
+  bodyZs.push(-0.940, -0.820, -0.600, -0.300, 0.000, 0.300, 0.600, 0.860);
+  for (var az2 = 0; az2 <= 12; az2++) { bodyZs.push(1.36 + 0.44 * Math.cos(az2 * Math.PI / 12)); }
+  bodyZs.push(1.900, 2.020, 2.100, 2.160, 2.220, 2.280, 2.320, 2.345, 2.360);
+  bodyZs.sort(function (q1, q2) { return q1 - q2; });
+  var bzU = [];
+  for (var bzi = 0; bzi < bodyZs.length; bzi++) { if (!bzU.length || bodyZs[bzi] - bzU[bzU.length - 1] > 0.006) { bzU.push(bodyZs[bzi]); } }
+  var stRings = [], gBody = new GBuf();
+  for (var bi2 = 0; bi2 < bzU.length; bi2++) { stRings.push(bodyRing(bzU[bi2])); }
+  var RING_M = stRings[0].length;
+  for (var bj = 0; bj < stRings.length; bj++) { for (var bk = 0; bk < RING_M; bk++) { var bp = stRings[bj][bk]; gBody.v(bp[0], bp[1], bp[2]); } }
+  for (var bj2 = 0; bj2 < stRings.length - 1; bj2++) {
+    for (var bk2 = 0; bk2 < RING_M; bk2++) {
+      var b3 = (bk2 + 1) % RING_M;
+      gBody.q(bj2 * RING_M + bk2, bj2 * RING_M + b3, (bj2 + 1) * RING_M + b3, (bj2 + 1) * RING_M + bk2);
+    }
+  }
+  capRing(gBody, stRings[0], bzU[0], -1);
+  capRing(gBody, stRings[stRings.length - 1], bzU[bzU.length - 1], 1);
+  addPart('paint', gBody.geo());
+
+  /* ================= 2. GREENHOUSE (windshield / roof / rear window / C pillar) ================= */
+  var ghZs = [-0.920, -0.880, -0.800, -0.680, -0.560, -0.440, -0.330, -0.230, -0.100, 0.100, 0.300, 0.450, 0.580, 0.720, 0.880, 1.040, 1.200, 1.340, 1.460, 1.560, 1.660];
+  function ghRing(z) {
+    var yt = keyAt(z, SD_GH_YT), wt = keyAt(z, SD_GH_WT), wb = keyAt(z, SD_GH_WB), cr = keyAt(z, SD_GH_CR);
+    var yb = keyAt(z, SD_YE) - 0.035, yc = yt + cr;
+    var half = [];
+    half.push([0, yb]);
+    half.push([wb * 0.55, yb]);
+    half.push([wb, yb]);
+    half.push([(wb + wt) * 0.5 + 0.012, (yb + yt) * 0.5]);
+    half.push([wt, yt]);
+    half.push([wt * 0.93, yt + cr * 0.07]);
+    half.push([wt * 0.66, yc - cr * Math.pow(0.66, 1.8)]);
+    half.push([wt * 0.33, yc - cr * Math.pow(0.33, 1.8)]);
+    half.push([0, yc]);
+    var ring = [];
+    for (var a = 0; a < half.length; a++) { ring.push([half[a][0], half[a][1], z]); }
+    for (var b = half.length - 2; b >= 1; b--) { ring.push([-half[b][0], half[b][1], z]); }
+    return ring;
+  }
+  var ghRings = [];
+  for (var gi = 0; gi < ghZs.length; gi++) { ghRings.push(ghRing(ghZs[gi])); }
+  var GM = ghRings[0].length;   // 16
+  var gGlass = new GBuf(), gGhPaint = new GBuf();
+  function emitGh(gb) { for (var j = 0; j < ghRings.length; j++) { for (var i = 0; i < GM; i++) { var p = ghRings[j][i]; gb.v(p[0], p[1], p[2]); } } }
+  emitGh(gGlass); emitGh(gGhPaint);
+  for (var gj = 0; gj < ghRings.length - 1; gj++) {
+    var zmid = (ghZs[gj] + ghZs[gj + 1]) * 0.5;
+    for (var gk = 0; gk < GM; gk++) {
+      var g4 = (gk + 1) % GM;
+      var isSide = (gk === 2 || gk === 3 || gk === 12 || gk === 13);
+      var isTop = (gk >= 4 && gk <= 11);
+      if (!isSide && !isTop) { continue; }
+      var gbag;
+      if (isSide) { gbag = (zmid < 1.12) ? gGlass : gGhPaint; }                  // side windows | painted C pillar
+      else { gbag = (zmid < -0.28 || zmid > 0.48) ? gGlass : gGhPaint; }          // windshield & rear window | painted roof
+      gbag.q(gj * GM + gk, gj * GM + g4, (gj + 1) * GM + g4, (gj + 1) * GM + gk);
+    }
+  }
+  addPart('glass', gGlass.geo());
+  addPart('paint', gGhPaint.geo());
+
+  /* greenhouse side overlays: A/B pillars, beltline chrome seal */
+  function sideBand(bag, sgn, pts, hw, extra) {
+    for (var s = 0; s < pts.length - 1; s++) {
+      var z0 = pts[s][0], y0 = pts[s][1], z1 = pts[s + 1][0], y1 = pts[s + 1][1];
+      var dz = z1 - z0, dy = y1 - y0, ln = Math.hypot(dz, dy) || 1;
+      var pz = -dy / ln * hw, py = dz / ln * hw;
+      var ax = sgn * sdGhSideX(z0, y0, extra), bx = sgn * sdGhSideX(z1, y1, extra);
+      quadFacing(bag, [ax, y0 - py, z0 - pz], [ax, y0 + py, z0 + pz], [bx, y1 + py, z1 + pz], [bx, y1 - py, z1 - pz], sgn, 0, 0);
+    }
+  }
+  var gSidePaint = new GBuf(), gSideGloss = new GBuf(), gSideChrome = new GBuf();
+  for (var sgn = -1; sgn <= 1; sgn += 2) {
+    // A pillar (body colour) along the raked windshield edge
+    sideBand(gSidePaint, sgn, [[-0.875, 0.945], [-0.590, 1.195], [-0.290, 1.418]], 0.040, 0.015);
+    // B pillar (gloss black)
+    sideBand(gSideGloss, sgn, [[0.252, 0.935], [0.258, 1.170], [0.264, 1.437]], 0.034, 0.016);
+    // rear door divider (gloss black)
+    sideBand(gSideGloss, sgn, [[1.060, 0.945], [1.064, 1.170], [1.068, 1.330]], 0.020, 0.015);
+    // chrome beltline window surround
+    sideBand(gSideChrome, sgn, [[-0.885, 0.935], [0.000, 0.953], [0.700, 0.962], [1.120, 0.972], [1.330, 0.962]], 0.012, 0.016);
+  }
+  addPart('paint', gSidePaint.geo());
+  addPart('gloss', gSideGloss.geo());
+  addPart('chrome', gSideChrome.geo());
+
+  /* ================= 3. ROOF: shark-fin antenna, high-mount stop lamp, trunk lip ================= */
+  var finG = extrudeProfile([[0.720, 1.448], [0.880, 1.420], [0.836, 1.492], [0.790, 1.492]], 0.034, 0.010);
+  addPart('gloss', finG, partMatrix(0, 0, 0));
+  addPart('brake', new THREE.BoxGeometry(0.30, 0.012, 0.020), partMatrix(0, 1.402, 0.588, -0.52, 0, 0));
+  // trunk-lid lip spoiler
+  addPart('paint', new THREE.BoxGeometry(1.30, 0.026, 0.13), partMatrix(0, 0.992, 1.690, 0.10, 0, 0));
+  addPart('gloss', new THREE.BoxGeometry(1.24, 0.010, 0.10), partMatrix(0, 0.974, 1.700, 0.10, 0, 0));
+
+  /* ================= 4. WHEEL ARCHES, WELL LINERS, ROCKER, SHUT LINES, HANDLES, MIRRORS ================= */
+  function xSideAt(y) { return keyAt(y, [[0.24, 0.855], [0.42, 0.888], [0.58, 0.905], [0.70, 0.910], [0.78, 0.903], [0.82, 0.895]]); }
+  var archGeos = [];
+  for (var ws = -1; ws <= 1; ws += 2) {
+    for (var wa = 0; wa < 2; wa++) {
+      var zw = wa === 0 ? -1.44 : 1.36;
+      var gArch = new GBuf();
+      var NF = 16;
+      function archPt(phi, rr, xoff) {
+        var z = zw + 0.44 * rr * Math.cos(phi), y = 0.30 + 0.42 * rr * Math.sin(phi);
+        return [ws * (xSideAt(Math.min(0.82, y)) + xoff), y, z];
+      }
+      var sec = [[0.985, 0.002], [1.00, 0.022], [1.10, 0.026], [1.165, 0.010]];
+      for (var fi = 0; fi <= NF; fi++) {
+        var phi = Math.PI * fi / NF;
+        for (var sk = 0; sk < sec.length; sk++) { var pt = archPt(phi, sec[sk][0], sec[sk][1]); gArch.v(pt[0], pt[1], pt[2]); }
+      }
+      var SN = sec.length;
+      for (var fi2 = 0; fi2 < NF; fi2++) {
+        for (var sk2 = 0; sk2 < SN - 1; sk2++) {
+          var qa = fi2 * SN + sk2, qb = fi2 * SN + sk2 + 1, qc = (fi2 + 1) * SN + sk2 + 1, qd = (fi2 + 1) * SN + sk2;
+          var mid = Math.PI * (fi2 + 0.5) / NF;
+          var nX = ws * 1.0, nY = Math.sin(mid) * 0.9, nZ = Math.cos(mid) * 0.9;
+          var A = [gArch.p[qa * 3], gArch.p[qa * 3 + 1], gArch.p[qa * 3 + 2]];
+          var B = [gArch.p[qb * 3], gArch.p[qb * 3 + 1], gArch.p[qb * 3 + 2]];
+          var C = [gArch.p[qc * 3], gArch.p[qc * 3 + 1], gArch.p[qc * 3 + 2]];
+          var D = [gArch.p[qd * 3], gArch.p[qd * 3 + 1], gArch.p[qd * 3 + 2]];
+          var ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = D[0] - A[0], vy = D[1] - A[1], vz = D[2] - A[2];
+          var nx0 = uy * vz - uz * vy, ny0 = uz * vx - ux * vz, nz0 = ux * vy - uy * vx;
+          if (nx0 * nX + ny0 * nY + nz0 * nZ >= 0) { gArch.q(qa, qb, qc, qd); } else { gArch.q(qa, qd, qc, qb); }
+        }
+      }
+      archGeos.push(gArch.geo());
+      // dark wheel-well liner
+      var gWell = new GBuf();
+      for (var wi = 0; wi <= 12; wi++) {
+        var wp = Math.PI * wi / 12;
+        var wz = zw + 0.420 * Math.cos(wp), wy = 0.305 + 0.415 * Math.sin(wp);
+        gWell.v(ws * 0.62, wy, wz); gWell.v(ws * 0.905, wy, wz);
+      }
+      for (var wi2 = 0; wi2 < 12; wi2++) {
+        var q1 = wi2 * 2, q2 = q1 + 1, q3 = q1 + 3, q4 = q1 + 2;
+        var wm = Math.PI * (wi2 + 0.5) / 12;
+        var wA = [gWell.p[q1 * 3], gWell.p[q1 * 3 + 1], gWell.p[q1 * 3 + 2]], wB = [gWell.p[q2 * 3], gWell.p[q2 * 3 + 1], gWell.p[q2 * 3 + 2]];
+        var wC = [gWell.p[q3 * 3], gWell.p[q3 * 3 + 1], gWell.p[q3 * 3 + 2]], wD = [gWell.p[q4 * 3], gWell.p[q4 * 3 + 1], gWell.p[q4 * 3 + 2]];
+        var wnx = -ws * 0.4, wny = -Math.sin(wm), wnz = -Math.cos(wm);
+        var e1x = wB[0] - wA[0], e1y = wB[1] - wA[1], e1z = wB[2] - wA[2], e2x = wD[0] - wA[0], e2y = wD[1] - wA[1], e2z = wD[2] - wA[2];
+        var fnx = e1y * e2z - e1z * e2y, fny = e1z * e2x - e1x * e2z, fnz = e1x * e2y - e1y * e2x;
+        if (fnx * wnx + fny * wny + fnz * wnz >= 0) { gWell.q(q1, q2, q3, q4); } else { gWell.q(q1, q4, q3, q2); }
+      }
+      addPart('trim', gWell.geo());
+    }
+    // rocker sill (dark trim) between the arches
+    var gRock = new GBuf();
+    var rkZ = [-0.94, -0.45, 0.0, 0.45, 0.86];
+    for (var rk = 0; rk < rkZ.length; rk++) {
+      var rz = rkZ[rk], rxb = sdBodySideX(rz, 0.30);
+      gRock.v(ws * (rxb + 0.010), 0.265, rz); gRock.v(ws * (rxb + 0.022), 0.320, rz); gRock.v(ws * (rxb + 0.016), 0.385, rz); gRock.v(ws * (rxb - 0.006), 0.395, rz);
+    }
+    for (var rk2 = 0; rk2 < rkZ.length - 1; rk2++) {
+      for (var rk3 = 0; rk3 < 3; rk3++) {
+        var i0 = rk2 * 4 + rk3, i1 = i0 + 1, i2 = i0 + 5, i3 = i0 + 4;
+        var rA = [gRock.p[i0 * 3], gRock.p[i0 * 3 + 1], gRock.p[i0 * 3 + 2]], rB = [gRock.p[i1 * 3], gRock.p[i1 * 3 + 1], gRock.p[i1 * 3 + 2]];
+        var rC = [gRock.p[i2 * 3], gRock.p[i2 * 3 + 1], gRock.p[i2 * 3 + 2]], rD = [gRock.p[i3 * 3], gRock.p[i3 * 3 + 1], gRock.p[i3 * 3 + 2]];
+        var rnx = ws, rny = rk3 === 0 ? -0.6 : 0.2, rnz = 0;
+        var f1x = rB[0] - rA[0], f1y = rB[1] - rA[1], f1z = rB[2] - rA[2], f2x = rD[0] - rA[0], f2y = rD[1] - rA[1], f2z = rD[2] - rA[2];
+        var gx = f1y * f2z - f1z * f2y, gy = f1z * f2x - f1x * f2z, gz = f1x * f2y - f1y * f2x;
+        if (gx * rnx + gy * rny + gz * rnz >= 0) { gRock.q(i0, i1, i2, i3); } else { gRock.q(i0, i3, i2, i1); }
+      }
+    }
+    addPart('trim', gRock.geo());
+  }
+  for (var ag = 0; ag < archGeos.length; ag++) { addPart('paint', archGeos[ag]); }
+
+  // door shut lines
+  var gSeam = new GBuf();
+  function sideSeam(z, y0, y1, w) {
+    var N = 5;
+    for (var s = 0; s < N; s++) {
+      var ya = y0 + (y1 - y0) * s / N, yb = y0 + (y1 - y0) * (s + 1) / N;
+      for (var sg = -1; sg <= 1; sg += 2) {
+        var xa = sg * (sdBodySideX(z, ya) + 0.0015), xb = sg * (sdBodySideX(z, yb) + 0.0015);
+        quadFacing(gSeam, [xa, ya, z - w], [xa, ya, z + w], [xb, yb, z + w], [xb, yb, z - w], sg, 0, 0);
+      }
+    }
+  }
+  sideSeam(-0.860, 0.40, 0.930, 0.005);
+  sideSeam(0.262, 0.40, 0.935, 0.005);
+  sideSeam(1.080, 0.65, 0.945, 0.005);
+  addPart('seam', gSeam.geo());
+  // shoulder character crease
+  for (var cs = -1; cs <= 1; cs += 2) {
+    var gCre = new GBuf();
+    var creasePts = [[-1.05, 0.72], [-0.40, 0.79], [0.30, 0.82], [0.90, 0.83], [1.20, 0.815]];
+    for (var ci = 0; ci < creasePts.length; ci++) {
+      var cz = creasePts[ci][0], cy = creasePts[ci][1], cx = sdBodySideX(cz, cy);
+      gCre.v(cs * (cx + 0.0005), cy - 0.028, cz); gCre.v(cs * (cx + 0.0115), cy, cz); gCre.v(cs * (cx + 0.0005), cy + 0.028, cz);
+    }
+    for (var ci2 = 0; ci2 < creasePts.length - 1; ci2++) {
+      for (var ci3 = 0; ci3 < 2; ci3++) {
+        var k0 = ci2 * 3 + ci3, k1 = k0 + 1, k2 = k0 + 4, k3 = k0 + 3;
+        var cA = [gCre.p[k0 * 3], gCre.p[k0 * 3 + 1], gCre.p[k0 * 3 + 2]], cB = [gCre.p[k1 * 3], gCre.p[k1 * 3 + 1], gCre.p[k1 * 3 + 2]];
+        var cC = [gCre.p[k2 * 3], gCre.p[k2 * 3 + 1], gCre.p[k2 * 3 + 2]], cD = [gCre.p[k3 * 3], gCre.p[k3 * 3 + 1], gCre.p[k3 * 3 + 2]];
+        var cnx = cs, cny = ci3 === 0 ? -0.5 : 0.5, cnz = 0;
+        var d1x = cB[0] - cA[0], d1y = cB[1] - cA[1], d1z = cB[2] - cA[2], d2x = cD[0] - cA[0], d2y = cD[1] - cA[1], d2z = cD[2] - cA[2];
+        var hx = d1y * d2z - d1z * d2y, hy = d1z * d2x - d1x * d2z, hz = d1x * d2y - d1y * d2x;
+        if (hx * cnx + hy * cny + hz * cnz >= 0) { gCre.q(k0, k1, k2, k3); } else { gCre.q(k0, k3, k2, k1); }
+      }
+    }
+    addPart('paint', gCre.geo());
+  }
+  for (var hs = -1; hs <= 1; hs += 2) {
+    // flush door handles with dark recess
+    for (var hd = 0; hd < 2; hd++) {
+      var hz = hd === 0 ? -0.02 : 0.62, hy = 0.862;
+      var hx2 = sdBodySideX(hz, hy);
+      addPart('paint', new THREE.BoxGeometry(0.018, 0.028, 0.175), partMatrix(hs * (hx2 + 0.006), hy, hz));
+      parts.seam.push({ geo: new THREE.BoxGeometry(0.012, 0.044, 0.205), m: partMatrix(hs * (hx2 + 0.001), hy, hz) });
+    }
+    // door mirrors: body-colour housing + dark arm + glass + indicator
+    var mirShape = [[-0.845, 0.952], [-0.840, 1.000], [-0.810, 1.026], [-0.730, 1.024], [-0.695, 0.996], [-0.702, 0.966], [-0.760, 0.946], [-0.825, 0.944]];
+    var mirG = extrudeProfile(mirShape, 0.158, 0.014);
+    addPart('paint', mirG, partMatrix(hs * 0.992, 0, 0));
+    addPart('gloss', new THREE.BoxGeometry(0.070, 0.034, 0.080), partMatrix(hs * 0.915, 0.965, -0.800));
+    parts.mirror.push({ geo: new THREE.BoxGeometry(0.135, 0.072, 0.012), m: partMatrix(hs * 0.992, 0.994, -0.702) });
+    addPart('led', new THREE.BoxGeometry(0.085, 0.009, 0.008), partMatrix(hs * 0.992, 0.958, -0.842));
+  }
+  // wipers on the cowl
+  addPart('gloss', new THREE.BoxGeometry(0.46, 0.014, 0.020), partMatrix(-0.26, 0.950, -0.845, 0, 0.10, 0.02));
+  addPart('gloss', new THREE.BoxGeometry(0.42, 0.014, 0.020), partMatrix(0.24, 0.952, -0.840, 0, 0.08, 0.02));
+
+  /* ================= 5. FRONT FASCIA (slim LED headlamps, parametric grille, lower intake) ================= */
+  // continuous dark mask band across the nose
+  addPart('gloss', new THREE.BoxGeometry(1.50, 0.095, 0.030), partMatrix(0, 0.738, -2.392));
+  // parametric jewel grille (textured plane) on the centre
+  var grilleMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.115), matGrille);
+  grilleMesh.position.set(0, 0.664, -2.410); grilleMesh.rotation.y = Math.PI; bodyG.add(grilleMesh);
+  for (var fs = -1; fs <= 1; fs += 2) {
+    // slim LED signature strip (headlamp) rising toward the fender
+    addPart('led', new THREE.BoxGeometry(0.30, 0.030, 0.016), partMatrix(fs * 0.555, 0.756, -2.404, 0, 0, fs * 0.05));
+    addPart('led', new THREE.BoxGeometry(0.15, 0.020, 0.016), partMatrix(fs * 0.500, 0.708, -2.404));
+    // bumper corner vent
+    addPart('gloss', new THREE.BoxGeometry(0.11, 0.12, 0.020), partMatrix(fs * 0.66, 0.475, -2.386, 0, 0, fs * 0.10));
+  }
+  // lower intake + silver chin
+  addPart('gloss', new THREE.BoxGeometry(0.90, 0.10, 0.024), partMatrix(0, 0.405, -2.392));
+  addPart('trim', new THREE.BoxGeometry(0.84, 0.014, 0.028), partMatrix(0, 0.430, -2.395));
+  addPart('silver', new THREE.BoxGeometry(0.98, 0.040, 0.030), partMatrix(0, 0.300, -2.388));
+  // front plate
+  addPart('trim', new THREE.BoxGeometry(0.560, 0.150, 0.020), partMatrix(0, 0.548, -2.402));
+  var plateF = new THREE.Mesh(new THREE.PlaneGeometry(0.520, 0.115), matPlate);
+  plateF.position.set(0, 0.548, -2.416); plateF.rotation.y = Math.PI; bodyG.add(plateF);
+
+  /* ================= 6. REAR FASCIA (full-width LED tail bar, trunk garnishes, plate) ================= */
+  // full-width LED tail lamp bar + outer clusters
+  addPart('tail', new THREE.BoxGeometry(1.34, 0.042, 0.020), partMatrix(0, 0.888, 2.362));
+  for (var ts = -1; ts <= 1; ts += 2) {
+    addPart('tail', new THREE.BoxGeometry(0.155, 0.100, 0.020), partMatrix(ts * 0.625, 0.888, 2.362));
+    addPart('brake', new THREE.BoxGeometry(0.090, 0.060, 0.014), partMatrix(ts * 0.635, 0.888, 2.368));
+    addPart('reverse', new THREE.BoxGeometry(0.110, 0.026, 0.012), partMatrix(ts * 0.555, 0.826, 2.366));
+    addPart('tail', new THREE.BoxGeometry(0.150, 0.020, 0.012), partMatrix(ts * 0.590, 0.420, 2.330, 0, ts * 0.22, 0));
+  }
+  // trunk garnish strips + chrome line
+  addPart('gloss', new THREE.BoxGeometry(0.88, 0.022, 0.016), partMatrix(0, 0.842, 2.362));
+  addPart('chrome', new THREE.BoxGeometry(0.92, 0.014, 0.014), partMatrix(0, 0.800, 2.362));
+  // rear plate + lamps
+  addPart('trim', new THREE.BoxGeometry(0.560, 0.150, 0.018), partMatrix(0, 0.628, 2.360));
+  var plateR = new THREE.Mesh(new THREE.PlaneGeometry(0.520, 0.115), matPlate);
+  plateR.position.set(0, 0.628, 2.372); bodyG.add(plateR);
+  addPart('plateLamp', new THREE.BoxGeometry(0.050, 0.012, 0.012), partMatrix(-0.17, 0.708, 2.364));
+  addPart('plateLamp', new THREE.BoxGeometry(0.050, 0.012, 0.012), partMatrix(0.17, 0.708, 2.364));
+  // lower bumper diffuser + twin exhaust tips
+  addPart('trim', new THREE.BoxGeometry(1.20, 0.070, 0.040), partMatrix(0, 0.300, 2.335));
+  addPart('silver', new THREE.BoxGeometry(0.72, 0.050, 0.035), partMatrix(0, 0.352, 2.350));
+  var tipG = new THREE.CylinderGeometry(0.034, 0.038, 0.09, 10); tipG.rotateX(Math.PI / 2);
+  addPart('chrome', tipG, partMatrix(-0.480, 0.310, 2.352, 0, 0, 0, 1.3, 0.72, 1));
+  addPart('chrome', tipG, partMatrix(0.480, 0.310, 2.352, 0, 0, 0, 1.3, 0.72, 1));
+
+  /* ================= 7. INTERIOR SILHOUETTE ================= */
+  addPart('interior', new THREE.BoxGeometry(1.44, 0.07, 0.42), partMatrix(0, 0.945, -0.70, 0.10, 0, 0));
+  addPart('interior', new THREE.BoxGeometry(1.26, 0.05, 0.26), partMatrix(0, 1.010, 1.30));
+  var ringSW = new THREE.TorusGeometry(0.150, 0.018, 6, 16); ringSW.rotateX(1.05);
+  addPart('interior', ringSW, partMatrix(-0.345, 1.020, -0.560));
+  for (var si = 0; si < 2; si++) {
+    var sx = si === 0 ? -0.36 : 0.36;
+    addPart('interior', new THREE.BoxGeometry(0.42, 0.38, 0.10), partMatrix(sx, 1.070, -0.05, 0.20, 0, 0));
+    addPart('interior', new THREE.BoxGeometry(0.20, 0.12, 0.09), partMatrix(sx, 1.265, 0.02, 0.12, 0, 0));
+    addPart('interior', new THREE.BoxGeometry(0.20, 0.11, 0.08), partMatrix(si === 0 ? -0.42 : 0.42, 1.235, 0.78, -0.10, 0, 0));
+  }
+  addPart('interior', new THREE.BoxGeometry(1.16, 0.36, 0.10), partMatrix(0, 1.045, 0.80, -0.10, 0, 0));
+
+  /* ================= 8. WHEELS: 17-inch two-tone 5-spoke alloys (0.92 scale of the SUV wheel set) ================= */
+  var tirePts = [];
+  var tireProf = [[0.242, -0.112], [0.285, -0.121], [0.332, -0.117], [0.352, -0.098], [0.358, -0.060], [0.360, 0.0], [0.358, 0.060], [0.352, 0.098], [0.332, 0.117], [0.285, 0.121], [0.242, 0.112]];
+  for (var tp = 0; tp < tireProf.length; tp++) { tirePts.push(new THREE.Vector2(tireProf[tp][0], tireProf[tp][1])); }
+  var tireG = new THREE.LatheGeometry(tirePts, 26);
+  tireG.rotateZ(-Math.PI / 2);
+  var matWheelDark = new THREE.MeshStandardMaterial({ color: 0x1b1d21, metalness: 0.45, roughness: 0.48, side: THREE.DoubleSide });
+  var matWheelSilver = new THREE.MeshStandardMaterial({ color: 0xd7dce2, metalness: 0.88, roughness: 0.20, envMapIntensity: 1.3 });
+  var barrelG = new THREE.CylinderGeometry(0.234, 0.234, 0.19, 24, 1, true); barrelG.rotateZ(-Math.PI / 2);
+  var backDiscG = new THREE.CircleGeometry(0.236, 20); backDiscG.rotateY(Math.PI / 2);
+  var hubCapG = new THREE.CylinderGeometry(0.034, 0.034, 0.03, 12); hubCapG.rotateZ(-Math.PI / 2);
+  var lugG = new THREE.CylinderGeometry(0.011, 0.011, 0.022, 6); lugG.rotateZ(-Math.PI / 2);
+  var calG = new THREE.BoxGeometry(0.055, 0.10, 0.15);
+  var darkParts = [];
+  darkParts.push({ geo: barrelG, m: partMatrix(0.006, 0, 0) });
+  darkParts.push({ geo: backDiscG, m: partMatrix(0.006, 0, 0) });
+  darkParts.push({ geo: hubCapG, m: partMatrix(0.112, 0, 0) });
+  for (var lg = 0; lg < 5; lg++) {
+    var la = lg * Math.PI * 2 / 5 + 0.3;
+    darkParts.push({ geo: lugG, m: partMatrix(0.108, Math.cos(la) * 0.085, Math.sin(la) * 0.085) });
+  }
+  darkParts.push({ geo: calG, m: partMatrix(0.010, 0.115, -0.115, 0.74, 0, 0) });
+  var lipG = new THREE.TorusGeometry(0.227, 0.016, 6, 26); lipG.rotateY(Math.PI / 2);
+  var spokeShape = new THREE.Shape();
+  spokeShape.moveTo(0.050, -0.030); spokeShape.lineTo(0.050, 0.028); spokeShape.lineTo(0.232, 0.090); spokeShape.lineTo(0.232, 0.026);
+  spokeShape.lineTo(0.150, -0.004); spokeShape.lineTo(0.150, -0.022); spokeShape.closePath();
+  var spokeG = new THREE.ExtrudeGeometry(spokeShape, { depth: 0.022, bevelEnabled: true, bevelThickness: 0.005, bevelSize: 0.005, bevelSegments: 1, steps: 1, curveSegments: 1 });
+  spokeG.translate(0, 0, -0.011);
+  spokeG.rotateY(Math.PI / 2);
+  var hubG = new THREE.CylinderGeometry(0.064, 0.070, 0.045, 16); hubG.rotateZ(-Math.PI / 2);
+  var rimRingG = new THREE.CylinderGeometry(0.088, 0.088, 0.012, 16); rimRingG.rotateZ(-Math.PI / 2);
+  var brakeG = new THREE.CylinderGeometry(0.188, 0.188, 0.014, 22); brakeG.rotateZ(-Math.PI / 2);
+  var silverParts = [];
+  silverParts.push({ geo: lipG, m: partMatrix(0.106, 0, 0) });
+  for (var ksp = 0; ksp < 5; ksp++) { silverParts.push({ geo: spokeG, m: partMatrix(0.094, 0, 0, ksp * Math.PI * 2 / 5, 0, 0) }); }
+  silverParts.push({ geo: hubG, m: partMatrix(0.086, 0, 0) });
+  silverParts.push({ geo: rimRingG, m: partMatrix(0.112, 0, 0) });
+  silverParts.push({ geo: brakeG, m: partMatrix(0.020, 0, 0) });
+  var silverWheelG = mergeParts(silverParts);
+  var darkWheelG = mergeParts(darkParts);
+  var wheels = [];
+  var WSED = 0.92;
+  function addWheel(x, z, steer, side) {
+    var pivot = new THREE.Group(); pivot.position.set(x, 0.36 * WSED, z);
+    var spin = new THREE.Group(); pivot.add(spin);
+    var orient = new THREE.Group(); orient.rotation.y = side < 0 ? Math.PI : 0; orient.scale.set(WSED, WSED, WSED); spin.add(orient);
+    var tire = new THREE.Mesh(tireG, matTire); tire.castShadow = true; orient.add(tire);
+    orient.add(new THREE.Mesh(silverWheelG, matWheelSilver));
+    orient.add(new THREE.Mesh(darkWheelG, matWheelDark));
+    carG.add(pivot);
+    wheels.push({ pivot: pivot, spin: spin, steer: steer });
+  }
+  addWheel(-0.805, -1.44, true, -1); addWheel(0.805, -1.44, true, 1);
+  addWheel(-0.805, 1.36, false, -1); addWheel(0.805, 1.36, false, 1);
+
+  /* ================= 9. CONTACT SHADOW DECAL ================= */
+  var shadowMat = new THREE.MeshBasicMaterial({ map: texSuvShadow(), transparent: true, opacity: 0.95, depthWrite: false, color: 0xffffff });
+  var shadowMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.05, 5.30), shadowMat);
+  shadowMesh.rotation.x = -Math.PI / 2;
+  shadowMesh.position.set(0, 0.105, 0.0);
+  shadowMesh.renderOrder = 2;
+  carG.add(shadowMesh);
+
+  /* ================= 10. MERGE BY MATERIAL ================= */
+  var matFor = { paint: matBody, glass: matGlass, gloss: matGloss, trim: matTrim, silver: matSilver, chrome: matChrome, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, seam: matSeam, mirror: matMirror, interior: matInterior };
+  var castBags = { paint: 1, glass: 0, trim: 1, gloss: 0, silver: 1, chrome: 0, led: 0, tail: 0, brake: 0, reverse: 0, plateLamp: 0, seam: 0, mirror: 0, interior: 0 };
+  for (var bagKey in parts) {
+    if (!parts[bagKey].length) { continue; }
+    var merged = new THREE.Mesh(mergeParts(parts[bagKey]), matFor[bagKey]);
+    merged.castShadow = !!castBags[bagKey];
+    merged.receiveShadow = false;
+    bodyG.add(merged);
+  }
+
+  /* ================= 11. HEADLIGHT SPOTLIGHTS + GLOW SPRITES + VOLUMETRIC CONES ================= */
+  var headSpots = [], headGlow = [], cones = [];
+  var coneTex = texCone();
+  for (var hs2 = -1; hs2 <= 1; hs2 += 2) {
+    var sl = new THREE.SpotLight(0xfff0d0, 0, 60, 0.40, 0.9, 1.5);
+    sl.position.set(hs2 * 0.58, 0.745, -2.34);
+    sl.target.position.set(hs2 * 0.8, 0.0, -24);
+    carG.add(sl); carG.add(sl.target);
+    headSpots.push(sl);
+    var gm = new THREE.SpriteMaterial({ map: texGlow(), color: 0xfff2cc, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.7, fog: false });
+    gm.toneMapped = false;
+    var gs = new THREE.Sprite(gm); gs.position.set(hs2 * 0.60, 0.752, -2.425); gs.scale.set(0.36, 0.20, 1); gs.visible = false;
+    carG.add(gs); headGlow.push(gs);
+    var cg = new THREE.ConeGeometry(2.5, 14, 16, 1, true);
+    cg.translate(0, -7, 0); cg.rotateX(Math.PI / 2);
+    var cm = new THREE.MeshBasicMaterial({ map: coneTex, transparent: true, opacity: 0.36, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+    cm.toneMapped = false;
+    var cone = new THREE.Mesh(cg, cm);
+    cone.position.set(hs2 * 0.57, 0.745, -2.35);
+    cone.rotation.x = -0.045;
+    cone.visible = false; cone.renderOrder = 15; cone.userData.cone = true; cone.castShadow = false;
+    carG.add(cone); cones.push(cone);
+  }
+  var ext = [];
+  for (var ci = 0; ci < carG.children.length; ci++) {
+    var ch = carG.children[ci];
+    if (ch.userData && ch.userData.cone) { continue; }
+    if (ch.isMesh || ch.type === 'Group') { ext.push(ch); }
+  }
+  carG.visible = false;
+  scene.add(carG);
+  A3.sedG = carG;
+  return { G: carG, bodyG: bodyG, wheels: wheels, ext: ext, mats: mats, headSpots: headSpots, headGlow: headGlow, cones: cones };
+}
+function applyCarType(type, save) {
+  S.carType = type === 'sedan' ? 'sedan' : 'suv';
+  if (save) { lsSet('onyang3d_car', S.carType); }
+  var C = A3.cars;
+  if (!C) { if (typeof syncUI === 'function') { syncUI(); } return; }
+  for (var k in C) { if (C[k] && C[k].G) { C[k].G.visible = (k === S.carType); } }
+  var a = C[S.carType];
+  A3.carG = a.G; A3.bodyG = a.bodyG; A3.wheels = a.wheels; A3.carExt = a.ext; A3.carMats = a.mats;
+  A3.headSpots = a.headSpots; A3.headGlow = a.headGlow; A3.cones = a.cones;
+  if (a.G && RND.rearCam) { a.G.add(RND.rearCam); a.G.add(RND.sideCam); a.G.add(RND.rearTgt); a.G.add(RND.sideTgt); }
+  if (RND.ready && typeof applySky === 'function') { applySky(); }
+  if (typeof syncUI === 'function') { syncUI(); }
+}
+function toggleCarType() { applyCarType(S.carType === 'sedan' ? 'suv' : 'sedan', true); }
+function buildPlayerCar(scene) {
+  buildCarSUV(scene);
+  var suv = { G: A3.carG, bodyG: A3.bodyG, wheels: A3.wheels, ext: A3.carExt, mats: A3.carMats, headSpots: A3.headSpots, headGlow: A3.headGlow, cones: A3.cones };
+  var sed = buildCarSedan(scene);
+  A3.cars = { suv: suv, sedan: sed };
+  A3.carDyn = { r: 0, p: 0 };
+  applyCarType(S.carType || 'suv', false);
+  return A3.carG;
+}
 function updatePlayerCarVisual(dt) {
   var c = S.car;
-  A3.carG.position.set(c.x, c.carY || 0, -c.y);   // round 9: rides up overpass ramps (carY from ovElevAtPoint)
+  A3.carG.position.set(c.x, c.carY || 0, -c.y);   // round 9/10: rides the overpass ramps + the real terrain height (carY = TER + overpass)
+  A3.carG.rotation.order = 'YXZ';
   A3.carG.rotation.y = -c.a;
-  // wheels: roll and steer (front wheels turn with the same smoothed c.steer that drives the physics)
+  A3.carG.rotation.x = c.slopePitch || 0;         // round 10: the body pitches along the road grade (nose up uphill, nose down downhill)
+  // wheels: roll and steer (front wheels turn with the same smoothed c.steer that drives the physics — works for both SUV and sedan)
   var roll = -(c.v * dt) / 0.36;
   for (var i = 0; i < A3.wheels.length; i++) {
     var w = A3.wheels[i];
@@ -8327,7 +9350,7 @@ function updatePlayerCarVisual(dt) {
     if (A3.carMats.plateLamp) { A3.carMats.plateLamp.emissiveIntensity = ph === 2 ? 1.4 : (ph === 1 ? 0.9 : 0.0); }
   }
   // steering diagnostics for tests / reports
-  A3.steerDiag = { steer: c.steer, steerMax: c.steerMax || 0.55, yawRate: c.yawRate || 0, camLag: (function () { var d = c.a - S.camYaw; while (d > Math.PI) { d -= 2 * Math.PI; } while (d < -Math.PI) { d += 2 * Math.PI; } return d; })(), roll: dyn.r, pitch: dyn.p, wheelDeg: clamp((c.steer || 0) / (c.steerMax || 0.55), -1, 1) * 110 };
+  A3.steerDiag = { steer: c.steer, steerMax: c.steerMax || 0.55, yawRate: c.yawRate || 0, camLag: (function () { var d = c.a - S.camYaw; while (d > Math.PI) { d -= 2 * Math.PI; } while (d < -Math.PI) { d += 2 * Math.PI; } return d; })(), roll: dyn.r, pitch: dyn.p, slopePitch: c.slopePitch || 0, slopeSin: c.slopeSin || 0, carType: S.carType || 'suv', wheelDeg: clamp((c.steer || 0) / (c.steerMax || 0.55), -1, 1) * 110 };
 }
 
 
@@ -8501,7 +9524,7 @@ function buildSignGlow(scene) {
   if (!list.length) { return; }
   var pg = new THREE.BufferGeometry();
   var posArr = new Float32Array(list.length * 3);
-  for (var i = 0; i < list.length; i++) { posArr[i * 3] = list[i][0]; posArr[i * 3 + 1] = list[i][1]; posArr[i * 3 + 2] = list[i][2]; }
+  for (var i = 0; i < list.length; i++) { posArr[i * 3] = list[i][0]; posArr[i * 3 + 1] = list[i][1] + TER(list[i][0], -list[i][2]); posArr[i * 3 + 2] = list[i][2]; }
   pg.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
   var gmat = new THREE.PointsMaterial({ map: texGlow(), color: 0xffd9a6, size: 4.4, sizeAttenuation: true, transparent: true, opacity: 0.30, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
   gmat.toneMapped = false;
@@ -8569,11 +9592,12 @@ function updatePedestrianVisual(camX, camZ) {
     m.material = A3.pedMats[m.userData.jv][pose];
     var sc = p.h / 1.72;
     m.scale.set(sc * m.userData.wx, sc, sc);
-    m.position.set(p.x, 0, -p.y);
+    var pedTY = TER(p.x, p.y);
+    m.position.set(p.x, pedTY, -p.y);
     m.rotation.y = Math.atan2(dx, dz);
     if (sm) {
       var ss = sc * (1.0 + 0.36 * m.userData.wx);
-      A3._psp.set(p.x, 0.158, -p.y); A3._pss.set(ss, 1, ss);
+      A3._psp.set(p.x, pedTY + 0.158, -p.y); A3._pss.set(ss, 1, ss);
       sm.compose(A3._psp, A3._psq, A3._pss);
       A3.pedShadow.setMatrixAt(i, sm);
     }
@@ -8622,7 +9646,7 @@ function updateTrainVisual() {
     if (s < -12 || s > train.total + 12) { car.visible = false; continue; }
     car.visible = true;
     var q = trainAt(s);
-    car.position.set(q[0], TRAIN_Y, -q[1]);
+    car.position.set(q[0], TRAIN_Y + TER(q[0], q[1]), -q[1]);
     car.rotation.y = -q[2];
   }
 }
@@ -8666,7 +9690,8 @@ function updateLampGlow(cx, cz, phase, enabled) {
   var pa = pts.geometry.attributes.position;
   for (var k = 0; k < n; k++) {
     var Lm = arr[k][1];
-    pa.setXYZ(k, Lm._hx !== undefined ? Lm._hx : Lm.x, Lm._hy !== undefined ? Lm._hy : Lm.h - 0.3, Lm._hz !== undefined ? Lm._hz : -Lm.y);
+    var lmTY = TER(Lm.x, Lm.y);
+    pa.setXYZ(k, Lm._hx !== undefined ? Lm._hx : Lm.x, lmTY + (Lm._hy !== undefined ? Lm._hy : Lm.h - 0.3), Lm._hz !== undefined ? Lm._hz : -Lm.y);
   }
   pa.needsUpdate = true;
   pts.geometry.setDrawRange(0, n);
@@ -8676,7 +9701,7 @@ function updateLampGlow(cx, cz, phase, enabled) {
     var pl = A3.lampLights[j];
     if (j < n && enabled) {
       var Lp = arr[j][1];
-      pl.position.set(Lp._hx !== undefined ? Lp._hx : Lp.x, (Lp._hy !== undefined ? Lp._hy : Lp.h) - 0.4, Lp._hz !== undefined ? Lp._hz : -Lp.y);
+      pl.position.set(Lp._hx !== undefined ? Lp._hx : Lp.x, TER(Lp.x, Lp.y) + ((Lp._hy !== undefined ? Lp._hy : Lp.h) - 0.4), Lp._hz !== undefined ? Lp._hz : -Lp.y);
       pl.intensity = night ? 30 : 12; pl.visible = true;
     } else { pl.intensity = 0; pl.visible = false; }
   }
@@ -8744,6 +9769,7 @@ function initRenderer3D(cv) {
   RND.rearCam = rear; RND.sideCam = side; RND.rearTgt = rearT; RND.sideTgt = sideT;
 
   RND.ready = true;
+  if (typeof applyCarType === 'function') { applyCarType(S.carType || 'suv', false); }   // round 10: swap in the saved car (SUV / sedan) and re-parent the mirror cameras
   applySky();
 }
 
@@ -8774,7 +9800,11 @@ function buildBloom() {
     uniforms: { tDiffuse: { value: null }, threshold: { value: 0.82 } },
     vertexShader: VERT,
     fragmentShader: 'uniform sampler2D tDiffuse; uniform float threshold; varying vec2 vUv;\n' +
-      'void main() { vec3 c = texture2D(tDiffuse, vUv).rgb; float l = max(c.r, max(c.g, c.b));\n' +
+      'void main() { vec3 c = texture2D(tDiffuse, vUv).rgb;\n' +
+      // round 10: NaN/Inf sanitize + clamp before the bright pass — one NaN specular pixel would smear across the whole bloom
+      '  if (!(c.r == c.r) || !(c.g == c.g) || !(c.b == c.b)) c = vec3(0.0);\n' +
+      '  c = clamp(c, vec3(0.0), vec3(48.0));\n' +
+      '  float l = max(c.r, max(c.g, c.b));\n' +
       '  float k = smoothstep(threshold, threshold + 0.40, l); gl_FragColor = vec4(c * k, 1.0); }',
     depthTest: false, depthWrite: false
   });
@@ -8900,18 +9930,26 @@ function applySky() {
   if (W3.mats.arch) { for (var a = 0; a < W3.mats.arch.length; a++) { W3.mats.arch[a].emissiveIntensity = phase === 2 ? 0.72 : (phase === 1 ? 0.40 : 0); } }
   if (W3.mats.signShop) {
     var sc = phase === 2 ? [0.84, 0.80, 0.72] : (phase === 1 ? [0.90, 0.88, 0.84] : [0.92, 0.92, 0.92]);
-    W3.mats.signShop.color.setRGB(sc[0], sc[1], sc[2]);
+    for (var spg = 0; spg < SHOP_ATLASES.length; spg++) {
+      var smp = W3.mats['signShop' + spg];
+      if (smp) { smp.color.setRGB(sc[0], sc[1], sc[2]); }
+    }
   }
   if (W3.mats.leaf) {
     var lc = phase === 2 ? [0.05, 0.065, 0.115] : (phase === 1 ? [1.05, 0.74, 0.58] : [1.02, 1.03, 0.98]);
     W3.mats.leaf.color.setRGB(lc[0], lc[1], lc[2]);
   }
   // car lamps (headlights come on at dusk and night; tail/brake/reverse follow the live brake state in updatePlayerCarVisual)
-  if (A3.carMats) {
-    A3.carMats.led.emissiveIntensity = phase === 2 ? 2.6 : (phase === 1 ? 2.0 : 1.15);
-    // keep the white body's mirror-like sun/env reflection from blowing out into the bloom at dusk
-    A3.carMats.body.envMapIntensity = phase === 2 ? 0.35 : (phase === 1 ? 0.55 : 0.95);
-    if (A3.carMats.tail) { A3.carMats.tail.emissiveIntensity = phase === 2 ? 2.1 : (phase === 1 ? 1.5 : 0.55); }
+  // round 10: both the SUV and the sedan materials get the phase values so switching cars at any time of day stays consistent
+  var cms = [A3.carMats];
+  if (A3.sedMats && A3.sedMats !== A3.carMats) { cms.push(A3.sedMats); }
+  for (var cmi = 0; cmi < cms.length; cmi++) {
+    var cm = cms[cmi];
+    if (!cm) { continue; }
+    cm.led.emissiveIntensity = phase === 2 ? 2.6 : (phase === 1 ? 2.0 : 1.15);
+    // keep the body's mirror-like sun/env reflection from blowing out into the bloom at dusk
+    cm.body.envMapIntensity = phase === 2 ? 0.35 : (phase === 1 ? 0.55 : 0.95);
+    if (cm.tail) { cm.tail.emissiveIntensity = phase === 2 ? 2.1 : (phase === 1 ? 1.5 : 0.55); }
   }
   var headOn = phase >= 1;
   for (var h = 0; h < A3.headSpots.length; h++) { A3.headSpots[h].intensity = phase === 2 ? 32 : (phase === 1 ? 22 : 0); }
@@ -8967,11 +10005,26 @@ function setupCameraForView() {
     var lagY = c.a - camYaw; while (lagY > Math.PI) { lagY -= 2 * Math.PI; } while (lagY < -Math.PI) { lagY += 2 * Math.PI; }
     lookYaw = camYaw + lagY * 0.30;     // gaze leans part-way toward the real heading so the road ahead stays centred
   }
-  var p = carLocal(c.x, c.y, camYaw, px, py, pz), t = carLocal(c.x, c.y, lookYaw, tx, ty, tz);
-  if (S.state === 'start') { p = carLocal(c.x, c.y, c.a, 1.9, 2.3, 5.2); t = carLocal(c.x, c.y, c.a, -0.4, 1.0, -2); }
-  // round 9: elevated road overpass — camera and look target ride up with the car (carY)
+  var p, t;
+  if (view === 1) {
+    p = carLocal(c.x, c.y, camYaw, px, py, pz); t = carLocal(c.x, c.y, lookYaw, tx, ty, tz);
+    if (S.state === 'start') { p = carLocal(c.x, c.y, c.a, 1.9, 2.3, 5.2); t = carLocal(c.x, c.y, c.a, -0.4, 1.0, -2); }
+  } else {
+    // round 10: hood / cockpit cameras ride the terrain pitch with the body (local y/z rotated about the X axis)
+    var pitch = S.state === 'drive' ? (c.slopePitch || 0) : 0;
+    var cp = Math.cos(pitch), sp = Math.sin(pitch);
+    p = carLocal(c.x, c.y, camYaw, px, py * cp - pz * sp, pz);
+    t = carLocal(c.x, c.y, lookYaw, tx, ty * cp - tz * sp, tz);
+  }
+  // round 9/10: elevated road overpass + real terrain — camera and look target ride up with the car (carY = TER + overpass)
   var cYv = c.carY || 0;
   p[1] += cYv; t[1] += cYv;
+  if (view === 1 && S.state !== 'start') {
+    // the chase camera also follows the ground under itself so it neither sinks into a rise nor floats over a crest
+    var cT = (c.terrainY !== undefined) ? c.terrainY : TER(c.x, c.y);
+    p[1] += TER(p[0], -p[2]) - cT;
+    t[1] += TER(t[0], -t[2]) - cT;
+  }
   // shake (driving only)
   if (S.shake > 0 && S.state === 'drive') {
     var sh = S.shake * 0.06;
@@ -9060,7 +10113,7 @@ function render3D(dt) {
   updatePedestrianVisual(RND.cam.position.x, RND.cam.position.z);
   updateLampGlow(cx, cz, S.night ? 2 : (S.dusk ? 1 : 0), RND.volOn);
   updateSunAndShadow();
-  if (W3.hillGroup) { W3.hillGroup.position.set(RND.cam.position.x, 0, RND.cam.position.z); }
+  if (W3.hillGroup) { W3.hillGroup.position.set(RND.cam.position.x, RND.cam.position.y * 0.85, RND.cam.position.z); }
   // round 7: subtle cloud drift — the equirect sky dome turns very slowly (~4 min per degree)
   if (scene.backgroundRotation) { scene.backgroundRotation.y = (S.t * 0.0024) % (Math.PI * 2); RND.skyDrift = scene.backgroundRotation.y; }
   A3.carG.updateMatrixWorld(true);
@@ -9738,6 +10791,7 @@ function syncUI() {
     el = document.getElementById('res-sub'); if (el) { el.textContent = S.newBest ? '최고 기록 갱신!' : ('최고 기록 ' + S.best + '점'); }
   }
   el = document.getElementById('best-line'); if (el) { el.textContent = S.best > 0 ? ('최고 점수 ' + S.best + '점') : ''; }
+  el = document.getElementById('btn-car'); if (el) { el.textContent = '차량: ' + ((S.carType === 'sedan') ? '세단' : 'SUV') + ' (V)'; el.setAttribute('aria-pressed', S.carType === 'sedan' ? 'true' : 'false'); }
   el = document.getElementById('btn-night'); if (el) { var tl = S.night ? '밤' : (S.dusk ? '저녁' : '낮'); el.textContent = '시간대: ' + tl + ' (N)'; el.setAttribute('aria-pressed', (S.night || S.dusk) ? 'true' : 'false'); }
   el = document.getElementById('btn-sound'); if (el) { el.textContent = '소리: ' + (S.sound ? '켜짐' : '꺼짐'); el.setAttribute('aria-pressed', S.sound ? 'true' : 'false'); }
   el = document.getElementById('btn-sound2'); if (el) { el.textContent = '소리: ' + (S.sound ? '켜짐' : '꺼짐'); el.setAttribute('aria-pressed', S.sound ? 'true' : 'false'); }
@@ -9768,6 +10822,7 @@ function init(opts) {
   S.night = lsGet('onyang_night') === '1';
   S.dusk = !S.night && lsGet('onyang3d_dusk') === '1';
   S.sound = lsGet('onyang3d_sound') !== '0';
+  S.carType = lsGet('onyang3d_car') === 'sedan' ? 'sedan' : 'suv';   // round 10: SUV (default) / sedan
   S.fillOn = lsGet('onyang_fill') !== '0';
   RND.shadowOn = lsGet('onyang3d_shadow') !== '0';
   RND.volOn = lsGet('onyang3d_vol') !== '0';
@@ -9791,7 +10846,7 @@ function OD_teleport(key) {
   var ang = Math.atan2(L[0] - rx, L[1] - ry);
   S.car.x = rx; S.car.y = ry; S.car.a = ang; S.camYaw = ang;
   S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
-  S.car.carY = 0; S.car.onBridge = false;
+  S.car.carY = TER(rx, ry); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(rx, ry, ang, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.lastRoad = { x: rx, y: ry, a: ang };
   var nb = nearestSeg(rx, ry, 1);
   S.car.onRoad = true; S.car.road = (nb && nb.s.n) ? nb.s.n : '';
@@ -9810,8 +10865,12 @@ var OD = window.OD = {
   toggleNight: toggleNight, togglePause: togglePause, blur: OD_blur,
   cycleView: cycleView, setView: setView, resetCar: resetCar, toggleFill: toggleFill,
   toggleShadow: toggleShadow, toggleVol: toggleVol, setTimePhase: setTimePhase, toggleSound: toggleSound,
-  placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0; S.car.carY = 0; S.car.onBridge = false; S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
-  moveCar: function (x, y, a) { S.car.x = x; S.car.y = y; if (a !== undefined) { S.car.a = a; S.camYaw = a; } },
+  toggleCar: toggleCarType, setCar: applyCarType,
+  ter: TER,
+  syncCarVisual: function () { if (typeof updatePlayerCarVisual === 'function') { updatePlayerCarVisual(0); } },
+  signIndex: function () { return W3.signIndex || []; },
+  placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0; S.car.carY = TER(x, y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(x, y, a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch); S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
+  moveCar: function (x, y, a) { S.car.x = x; S.car.y = y; if (a !== undefined) { S.car.a = a; S.camYaw = a; } S.car.carY = TER(x, y); },
   specs: function () { return { carLen: CAR_HL * 2, carWid: CAR_HW * 2, carH: CAR_H, floorH: FLOOR_H, winW: WIN_W, winH: WIN_H, winSill: WIN_SILL, eyeHood: 1.44, eyeCockpit: 1.235, pedHMin: 1.60, pedHMax: 1.75, laneW: 3.2 }; },
   onRoad: function (x, y) { return !!roadAt(x, y); },
   insideBuilding: inBuilding, inWaterAt: inWater,
@@ -9953,6 +11012,29 @@ var OD = window.OD = {
       traffic: traffic.length, parked: parked.length, steerMaxLow: 0.56
     };
   },
+  r10Info: function () {
+    var L = getSignPlan().stats;
+    var ns = W3.nameSignStats || {};
+    var tr = TERR ? { w: TERR.w, h: TERR.hn, baseM: TERR.base, minM: TERR.min, maxM: TERR.max, rangeM: Math.round((TERR.max - TERR.min) * 10) / 10, carY: Math.round((S.car.carY || 0) * 100) / 100, terrainY: Math.round((S.car.terrainY !== undefined ? S.car.terrainY : TER(S.car.x, S.car.y)) * 100) / 100, slopePitchDeg: Math.round((S.car.slopePitch || 0) * 18000 / Math.PI) / 100, slopeSin: Math.round((S.car.slopeSin || 0) * 1000) / 1000 } : null;
+    return {
+      terrain: tr,
+      signs: (function () {
+        var sp = getSignPlan(), pl = { bld: 0, poi: 0, place: 0, gen: 0, unplaced: 0 }, sR = [], sS = [], un = [];
+        for (var si = 0; si < sp.items.length; si++) {
+          var it = sp.items[si];
+          if (!it.placed) { pl.unplaced++; if (un.length < 8) { un.push(it.t + '/' + it.kind + '/' + it.bi); } continue; }
+          pl[it.kind] = (pl[it.kind] || 0) + 1;
+          if (it.kind === 'poi' && sR.length < 12 && (it.cls === 'rest' || it.cls === 'fast' || it.cls === 'cafe' || it.cls === 'bake')) { sR.push(it.t); }
+          if (it.kind === 'poi' && sS.length < 12 && (it.cls === 'conv' || it.cls === 'mart' || it.cls === 'bank' || it.cls === 'pharm' || it.cls === 'med' || it.cls === 'shop' || it.cls === 'pub' || it.cls === 'public')) { sS.push(it.t); }
+        }
+        for (var kbi in sp.bldItems) { var arr = sp.bldItems[kbi]; for (var ai = 0; ai < arr.length; ai++) { if (arr[ai].generic && arr[ai].placed) { pl.gen++; } } }
+        return { namedBuildings: L.osmNamedBuildings, namedPois: L.osmNamedPois, namedPlaces: L.osmNamedPlaces, planned: L.planned, placedWall: ns.placedWall || 0, placedPost: ns.placedPost || 0, placedTotal: (ns.placedWall || 0) + (ns.placedPost || 0), placedByKind: pl, dupSameName: L.dupSameName, attachedToBuilding: L.attachedToBuilding, generic: L.generic, uniqueTiles: L.uniqueTiles, pages: ns.atlasPages || SHOP_ATLASES.length, sampleRestaurants: sR, sampleShops: sS, unplacedNames: un };
+      })(),
+      car: { type: S.carType || 'suv', cars: A3.cars ? Object.keys(A3.cars) : [] },
+      dpr: { base: RND.dprBase, scale: RND.qualityScale, applied: RND.dpr, adaptiveOn: RND.adaptiveOn !== false },
+      audio: { dualOsc: !!(audio && audio.o2), am: !!(audio && audio.lfo), noise: !!(audio && audio.noise) }
+    };
+  },
   RND: RND, A3: A3, W3: W3, DOM3: DOM3, R3: R3
 };
 
@@ -9964,10 +11046,13 @@ function boot() {
   buildHudDOM();
   initRenderer3D(cv);
 
+  RND.dprBase = Math.min(window.devicePixelRatio || 1, 1.5);
+  RND.qualityScale = 1;
   function applySize() {
     var w = window.innerWidth, h = window.innerHeight;
-    var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    RND.w = w; RND.h = h;
+    RND.dprBase = Math.min(window.devicePixelRatio || 1, 1.5);
+    var dpr = Math.max(0.6, Math.min(1.5, RND.dprBase * (RND.qualityScale || 1)));
+    RND.w = w; RND.h = h; RND.dpr = dpr;
     RND.renderer.setPixelRatio(dpr);
     RND.renderer.setSize(w, h, false);
     layoutHud();
@@ -9988,6 +11073,7 @@ function boot() {
         if (ae && ae.tagName === 'BUTTON' && ae.closest && ae.closest('#start')) { return; }
         OD_startGame('free');
       }
+      else if (c === 'KeyV') { toggleCarType(); }
       else if (c.indexOf('Digit') === 0) {
         var dgi = parseInt(c.slice(5), 10);
         if (dgi >= 1 && dgi <= LM_SPOTS.length) { OD_teleport(LM_SPOTS[dgi - 1][0]); }
@@ -10029,13 +11115,31 @@ function boot() {
   bind('btn-vol', function () { toggleVol(); });
   bind('btn-sound', function () { toggleSound(); });
   bind('btn-sound2', function () { toggleSound(); });
+  bind('btn-car', function () { toggleCarType(); });
   document.addEventListener('pointerdown', function () { if (AC === null) { initAudio(); } }, true);
   syncUI();
 
-  var last = 0;
+  var last = 0, fpsFrames = 0, fpsTime = 0, fpsLowN = 0, fpsHighN = 0;
+  RND.adaptiveOn = true;
   function loop(ts) {
     if (!last) { last = ts; }
     var dt = Math.min(0.05, Math.max(0.0001, (ts - last) / 1000)); last = ts;
+    // round 10 (NEONBAY ladder): adaptive resolution — fps < 48 on 3 checks in a row -> scale x0.85 (floor 0.6);
+    // fps > 58 on 8 checks in a row -> scale x1.1 (cap 1.0). Each check is 0.5 s. Logic/tests unaffected.
+    if (RND.adaptiveOn !== false) {
+      fpsFrames++; fpsTime += dt;
+      if (fpsTime >= 0.5) {
+        var fps = fpsFrames / fpsTime; fpsFrames = 0; fpsTime = 0;
+        RND.fps = Math.round(fps);
+        if (fps < 48) {
+          fpsHighN = 0; fpsLowN++;
+          if (fpsLowN >= 3) { fpsLowN = 0; if (RND.qualityScale > 0.6) { RND.qualityScale = Math.max(0.6, RND.qualityScale * 0.85); applySize(); } }
+        } else if (fps > 58) {
+          fpsLowN = 0; fpsHighN++;
+          if (fpsHighN >= 8) { fpsHighN = 0; if (RND.qualityScale < 1) { RND.qualityScale = Math.min(1, RND.qualityScale * 1.1); applySize(); } }
+        } else { fpsLowN = 0; fpsHighN = 0; }
+      }
+    }
     try {
       if (S.state === 'drive') { OD_step(dt); }
       else if (S.state === 'start') { S.t += dt; }

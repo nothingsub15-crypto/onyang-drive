@@ -60,6 +60,7 @@ function initRenderer3D(cv) {
   RND.rearCam = rear; RND.sideCam = side; RND.rearTgt = rearT; RND.sideTgt = sideT;
 
   RND.ready = true;
+  if (typeof applyCarType === 'function') { applyCarType(S.carType || 'suv', false); }   // round 10: swap in the saved car (SUV / sedan) and re-parent the mirror cameras
   applySky();
 }
 
@@ -90,7 +91,11 @@ function buildBloom() {
     uniforms: { tDiffuse: { value: null }, threshold: { value: 0.82 } },
     vertexShader: VERT,
     fragmentShader: 'uniform sampler2D tDiffuse; uniform float threshold; varying vec2 vUv;\n' +
-      'void main() { vec3 c = texture2D(tDiffuse, vUv).rgb; float l = max(c.r, max(c.g, c.b));\n' +
+      'void main() { vec3 c = texture2D(tDiffuse, vUv).rgb;\n' +
+      // round 10: NaN/Inf sanitize + clamp before the bright pass — one NaN specular pixel would smear across the whole bloom
+      '  if (!(c.r == c.r) || !(c.g == c.g) || !(c.b == c.b)) c = vec3(0.0);\n' +
+      '  c = clamp(c, vec3(0.0), vec3(48.0));\n' +
+      '  float l = max(c.r, max(c.g, c.b));\n' +
       '  float k = smoothstep(threshold, threshold + 0.40, l); gl_FragColor = vec4(c * k, 1.0); }',
     depthTest: false, depthWrite: false
   });
@@ -216,18 +221,26 @@ function applySky() {
   if (W3.mats.arch) { for (var a = 0; a < W3.mats.arch.length; a++) { W3.mats.arch[a].emissiveIntensity = phase === 2 ? 0.72 : (phase === 1 ? 0.40 : 0); } }
   if (W3.mats.signShop) {
     var sc = phase === 2 ? [0.84, 0.80, 0.72] : (phase === 1 ? [0.90, 0.88, 0.84] : [0.92, 0.92, 0.92]);
-    W3.mats.signShop.color.setRGB(sc[0], sc[1], sc[2]);
+    for (var spg = 0; spg < SHOP_ATLASES.length; spg++) {
+      var smp = W3.mats['signShop' + spg];
+      if (smp) { smp.color.setRGB(sc[0], sc[1], sc[2]); }
+    }
   }
   if (W3.mats.leaf) {
     var lc = phase === 2 ? [0.05, 0.065, 0.115] : (phase === 1 ? [1.05, 0.74, 0.58] : [1.02, 1.03, 0.98]);
     W3.mats.leaf.color.setRGB(lc[0], lc[1], lc[2]);
   }
   // car lamps (headlights come on at dusk and night; tail/brake/reverse follow the live brake state in updatePlayerCarVisual)
-  if (A3.carMats) {
-    A3.carMats.led.emissiveIntensity = phase === 2 ? 2.6 : (phase === 1 ? 2.0 : 1.15);
-    // keep the white body's mirror-like sun/env reflection from blowing out into the bloom at dusk
-    A3.carMats.body.envMapIntensity = phase === 2 ? 0.35 : (phase === 1 ? 0.55 : 0.95);
-    if (A3.carMats.tail) { A3.carMats.tail.emissiveIntensity = phase === 2 ? 2.1 : (phase === 1 ? 1.5 : 0.55); }
+  // round 10: both the SUV and the sedan materials get the phase values so switching cars at any time of day stays consistent
+  var cms = [A3.carMats];
+  if (A3.sedMats && A3.sedMats !== A3.carMats) { cms.push(A3.sedMats); }
+  for (var cmi = 0; cmi < cms.length; cmi++) {
+    var cm = cms[cmi];
+    if (!cm) { continue; }
+    cm.led.emissiveIntensity = phase === 2 ? 2.6 : (phase === 1 ? 2.0 : 1.15);
+    // keep the body's mirror-like sun/env reflection from blowing out into the bloom at dusk
+    cm.body.envMapIntensity = phase === 2 ? 0.35 : (phase === 1 ? 0.55 : 0.95);
+    if (cm.tail) { cm.tail.emissiveIntensity = phase === 2 ? 2.1 : (phase === 1 ? 1.5 : 0.55); }
   }
   var headOn = phase >= 1;
   for (var h = 0; h < A3.headSpots.length; h++) { A3.headSpots[h].intensity = phase === 2 ? 32 : (phase === 1 ? 22 : 0); }
@@ -283,11 +296,26 @@ function setupCameraForView() {
     var lagY = c.a - camYaw; while (lagY > Math.PI) { lagY -= 2 * Math.PI; } while (lagY < -Math.PI) { lagY += 2 * Math.PI; }
     lookYaw = camYaw + lagY * 0.30;     // gaze leans part-way toward the real heading so the road ahead stays centred
   }
-  var p = carLocal(c.x, c.y, camYaw, px, py, pz), t = carLocal(c.x, c.y, lookYaw, tx, ty, tz);
-  if (S.state === 'start') { p = carLocal(c.x, c.y, c.a, 1.9, 2.3, 5.2); t = carLocal(c.x, c.y, c.a, -0.4, 1.0, -2); }
-  // round 9: elevated road overpass — camera and look target ride up with the car (carY)
+  var p, t;
+  if (view === 1) {
+    p = carLocal(c.x, c.y, camYaw, px, py, pz); t = carLocal(c.x, c.y, lookYaw, tx, ty, tz);
+    if (S.state === 'start') { p = carLocal(c.x, c.y, c.a, 1.9, 2.3, 5.2); t = carLocal(c.x, c.y, c.a, -0.4, 1.0, -2); }
+  } else {
+    // round 10: hood / cockpit cameras ride the terrain pitch with the body (local y/z rotated about the X axis)
+    var pitch = S.state === 'drive' ? (c.slopePitch || 0) : 0;
+    var cp = Math.cos(pitch), sp = Math.sin(pitch);
+    p = carLocal(c.x, c.y, camYaw, px, py * cp - pz * sp, pz);
+    t = carLocal(c.x, c.y, lookYaw, tx, ty * cp - tz * sp, tz);
+  }
+  // round 9/10: elevated road overpass + real terrain — camera and look target ride up with the car (carY = TER + overpass)
   var cYv = c.carY || 0;
   p[1] += cYv; t[1] += cYv;
+  if (view === 1 && S.state !== 'start') {
+    // the chase camera also follows the ground under itself so it neither sinks into a rise nor floats over a crest
+    var cT = (c.terrainY !== undefined) ? c.terrainY : TER(c.x, c.y);
+    p[1] += TER(p[0], -p[2]) - cT;
+    t[1] += TER(t[0], -t[2]) - cT;
+  }
   // shake (driving only)
   if (S.shake > 0 && S.state === 'drive') {
     var sh = S.shake * 0.06;
@@ -376,7 +404,7 @@ function render3D(dt) {
   updatePedestrianVisual(RND.cam.position.x, RND.cam.position.z);
   updateLampGlow(cx, cz, S.night ? 2 : (S.dusk ? 1 : 0), RND.volOn);
   updateSunAndShadow();
-  if (W3.hillGroup) { W3.hillGroup.position.set(RND.cam.position.x, 0, RND.cam.position.z); }
+  if (W3.hillGroup) { W3.hillGroup.position.set(RND.cam.position.x, RND.cam.position.y * 0.85, RND.cam.position.z); }
   // round 7: subtle cloud drift — the equirect sky dome turns very slowly (~4 min per degree)
   if (scene.backgroundRotation) { scene.backgroundRotation.y = (S.t * 0.0024) % (Math.PI * 2); RND.skyDrift = scene.backgroundRotation.y; }
   A3.carG.updateMatrixWorld(true);

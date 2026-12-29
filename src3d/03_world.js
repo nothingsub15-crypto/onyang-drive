@@ -68,7 +68,13 @@ Geo.prototype.box = function (cx, cy, cz, hx, hy, hz, col, rot) {
   this.quad(h, g, c, d, null, top);            // +y
 };
 function tint3Arr(c, f) { return [c[0] * f, c[1] * f, c[2] * f]; }
-Geo.prototype.toMesh = function (mat, cast, recv) {
+Geo.prototype.toMesh = function (mat, cast, recv, raw) {
+  // round 10: every world mesh built while W3.conform is on is dropped onto the real terrain — each vertex column
+  // rises by TER(x, y) (map y = -three z). Vertical columns share x,z so walls stay vertical; bases touch the ground exactly.
+  if (W3.conform && !raw) {
+    var pp = this.pos;
+    for (var ti = 0; ti < pp.length; ti += 3) { pp[ti + 1] += TER(pp[ti], -pp[ti + 2]); }
+  }
   var g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nrm, 3));
@@ -239,23 +245,100 @@ function addToScene(mesh, opts) {
    GROUND
    ========================================================================================= */
 function buildGround() {
-  var g = new Geo();
-  for (var i = 0; i < groundCells.length; i++) {
-    var c = groundCells[i], x0 = c.x, x1 = c.x + c.w, y0 = c.y, y1 = c.y + c.h;
-    var col = C3(c.col);
-    g.quad([x0, 0, -y0], [x0, 0, -y1], [x1, 0, -y1], [x1, 0, -y0], null, col, [0, 1, 0]);
+  W3.conform = true;          // round 10: from here until buildLandmarksR9() the world meshes are conformed to TER(x, y)
+  if (TERR) {
+    // real terrain surface: an 80x80 grid mesh on the baked DEM (same diagonal triangulation as TER(), so roads,
+    // sidewalks, buildings and signs displaced by TER sit exactly on the ground). Vertex colours reuse the 64 m
+    // lawn/farm patchwork the flat ground had.
+    var tw = TERR.w, th = TERR.hn, tp = [], tc = [], tn = [], ti = [];
+    var coreCols = ['#8a9474', '#848f6e', '#909a79', '#878e73', '#8d9878'];
+    var farmCols = ['#9b9072', '#938969', '#a39877', '#8e8566'];
+    for (var tj = 0; tj < th; tj++) {
+      for (var tix = 0; tix < tw; tix++) {
+        var gx = TERR.x0 + tix * TERR.cw, gy = TERR.y0 + tj * TERR.ch;
+        var ghh = TERR.h[tj * tw + tix] * 0.1;
+        tp.push(gx, ghh, -gy);
+        var cgx = Math.floor(gx / 64) * 64, cgy = Math.floor(gy / 64) * 64;
+        var gh = hsh(cgx * 0.013, cgy * 0.017, 223);
+        var dc = Math.hypot(cgx + 32 - 560, cgy + 32 + 100);
+        var rural = clamp((dc - 780) / 220, 0, 1);
+        var ccol = rural > 0.5 ? farmCols[Math.floor(gh * farmCols.length) % farmCols.length] : coreCols[Math.floor(gh * coreCols.length) % coreCols.length];
+        if (rural > 0.25 && rural < 0.75) { ccol = mixHex(coreCols[Math.floor(gh * 5) % 5], farmCols[Math.floor(gh * 4) % 4], rural); }
+        var cc = C3(ccol);
+        // slight darkening in the hollows / river corridor, lighter on the hill tops
+        var hk = 0.94 + clamp(ghh * 0.0012, -0.05, 0.10);
+        tc.push(cc[0] * hk, cc[1] * hk, cc[2] * hk);
+        var iL = tix > 0 ? tix - 1 : tix, iR = tix < tw - 1 ? tix + 1 : tix;
+        var jD = tj > 0 ? tj - 1 : tj, jU = tj < th - 1 ? tj + 1 : tj;
+        var hx = (TERR.h[tj * tw + iR] - TERR.h[tj * tw + iL]) * 0.1 / ((iR - iL) * TERR.cw);
+        var hy = (TERR.h[jU * tw + tix] - TERR.h[jD * tw + tix]) * 0.1 / ((jU - jD) * TERR.ch);
+        var nl = Math.hypot(hx, 1, hy);
+        tn.push(-hx / nl, 1 / nl, hy / nl);
+      }
+    }
+    for (var tj2 = 0; tj2 < th - 1; tj2++) {
+      for (var ti2 = 0; ti2 < tw - 1; ti2++) {
+        var va = tj2 * tw + ti2, vb = va + 1, vc = va + tw + 1, vd = va + tw;
+        ti.push(va, vb, vc, va, vc, vd);
+      }
+    }
+    // thin skirt around the patchwork so its edge drops to the outer base plane instead of floating
+    var skirtY = (TERR.min - TERR.base) - 3.0;
+    function skirtV(x, y, h) { tp.push(x, h, -y); var scc = C3('#7a816a'); tc.push(scc[0] * 0.9, scc[1] * 0.9, scc[2] * 0.9); tn.push(0, 0.2, 0); return tp.length / 3 - 1; }
+    for (var si = 0; si < tw - 1; si++) {
+      // south (j=0) and north (j=th-1) edges
+      var x0s = TERR.x0 + si * TERR.cw, x1s = x0s + TERR.cw;
+      var yS = TERR.y0, yN = TERR.y0 + (th - 1) * TERR.ch;
+      var hS0 = TERR.h[0 * tw + si] * 0.1, hS1 = TERR.h[0 * tw + si + 1] * 0.1;
+      var hN0 = TERR.h[(th - 1) * tw + si] * 0.1, hN1 = TERR.h[(th - 1) * tw + si + 1] * 0.1;
+      var a1 = skirtV(x0s, yS, hS0), b1 = skirtV(x1s, yS, hS1), c1 = skirtV(x1s, yS, skirtY), d1 = skirtV(x0s, yS, skirtY);
+      ti.push(a1, d1, c1, a1, c1, b1);
+      var a2 = skirtV(x0s, yN, hN0), b2 = skirtV(x1s, yN, hN1), c2 = skirtV(x1s, yN, skirtY), d2 = skirtV(x0s, yN, skirtY);
+      ti.push(a2, c2, d2, a2, b2, c2);
+    }
+    for (var sj = 0; sj < th - 1; sj++) {
+      var y0s = TERR.y0 + sj * TERR.ch, y1s = y0s + TERR.ch;
+      var xW = TERR.x0, xE = TERR.x0 + (tw - 1) * TERR.cw;
+      var hW0 = TERR.h[sj * tw + 0] * 0.1, hW1 = TERR.h[(sj + 1) * tw + 0] * 0.1;
+      var hE0 = TERR.h[sj * tw + tw - 1] * 0.1, hE1 = TERR.h[(sj + 1) * tw + tw - 1] * 0.1;
+      var a3 = skirtV(xW, y0s, hW0), b3 = skirtV(xW, y1s, hW1), c3 = skirtV(xW, y1s, skirtY), d3 = skirtV(xW, y0s, skirtY);
+      ti.push(a3, c3, d3, a3, b3, c3);
+      var a4 = skirtV(xE, y0s, hE0), b4 = skirtV(xE, y1s, hE1), c4 = skirtV(xE, y1s, skirtY), d4 = skirtV(xE, y0s, skirtY);
+      ti.push(a4, d4, c4, a4, c4, b4);
+    }
+    var tg = new THREE.BufferGeometry();
+    tg.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3));
+    tg.setAttribute('normal', new THREE.Float32BufferAttribute(tn, 3));
+    tg.setAttribute('color', new THREE.Float32BufferAttribute(tc, 3));
+    tg.setIndex(new THREE.Uint32BufferAttribute(ti, 1));
+    tg.computeBoundingSphere();
+    var tmat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    var tmesh = new THREE.Mesh(tg, tmat);
+    tmesh.receiveShadow = true;
+    addToScene(tmesh);
+    W3.stats.terrain = { w: tw, h: th, tris: (tw - 1) * (th - 1) * 2 };
+  } else {
+    var g = new Geo();
+    for (var i = 0; i < groundCells.length; i++) {
+      var c = groundCells[i], x0 = c.x, x1 = c.x + c.w, y0 = c.y, y1 = c.y + c.h;
+      var col = C3(c.col);
+      g.quad([x0, 0, -y0], [x0, 0, -y1], [x1, 0, -y1], [x1, 0, -y0], null, col, [0, 1, 0]);
+    }
+    var mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    var m = g.toMesh(mat, false, true, true);
+    addToScene(m);
   }
-  var mat = new THREE.MeshLambertMaterial({ vertexColors: true });
-  var m = g.toMesh(mat, false, true);
-  addToScene(m);
 
-  // base plane far outside the patchwork
+  // base plane far outside the patchwork (round 10: sunk below the lowest baked terrain)
   var bg = mkCv(64, 64), bgx = bg.g;
   bgx.fillStyle = '#7e866c'; bgx.fillRect(0, 0, 64, 64);
   for (var q = 0; q < 300; q++) { bgx.fillStyle = 'rgba(0,0,0,' + (rnd1(q) * 0.10) + ')'; bgx.fillRect(rnd1(q * 3.3) * 64, rnd1(q * 5.1) * 64, 4, 4); }
   var bt = cvTex(bg.c, true, true); bt.repeat.set(90, 90);
   var base = new THREE.Mesh(new THREE.PlaneGeometry(7000, 7000), new THREE.MeshLambertMaterial({ map: bt }));
-  base.rotation.x = -Math.PI / 2; base.position.y = -0.08;
+  base.rotation.x = -Math.PI / 2;
+  base.position.y = TERR ? ((TERR.min - TERR.base) - 3.05) : -0.08;
+  base.position.x = TERR ? (TERR.x0 + (TERR.w - 1) * TERR.cw / 2) : 0;
+  base.position.z = TERR ? -(TERR.y0 + (TERR.h - 1) * TERR.ch / 2) : 0;
   addToScene(base, { mirror: false });
 }
 
@@ -1079,7 +1162,11 @@ function buildBuildings() {
   function getG(variant, vi, fill) { var key = variant + vi + (fill ? '_f' : ''); if (!geos[key]) { geos[key] = new Geo(); } return geos[key]; }
   var roofTiles = new Geo();     // houses (tile texture)
   var roofSlabs = new Geo();     // flat roofs (gravel texture)
-  var signQuads = [];            // collect [cx, cz, nx, nz, w, h, y, uvRect]
+  var signQuads = [];            // (round 9, unused from round 10) collect [cx, cz, nx, nz, w, h, y, uvRect]
+  var signQuadsPages = [];       // round 10: per shop-atlas page quads of every real OSM name signboard
+  W3.nameSignStats = { placedWall: 0, placedPost: 0, atlasPages: 0 };
+  W3.signIndex = [];
+  var SPLAN = getSignPlan();
   var eaveReal = new Geo(), eaveFill = new Geo();      // house eave fascia boards
   var balcReal = new Geo(), balcFill = new Geo();      // apartment balcony slabs + rails
   var shopTrim = new Geo();                             // shop pilasters / lintel / awnings
@@ -1239,55 +1326,115 @@ function buildBuildings() {
         roofSlabs.quad([ax - ox * 0.4, h, -(ay - oy * 0.4)], [ax - ox * 0.4, h + 0.55, -(ay - oy * 0.4)], [bx - ox * 0.4, h + 0.55, -(by - oy * 0.4)], [bx - ox * 0.4, h, -(by - oy * 0.4)], null, pcol);
       }
     }
-    // shop sign board on the wall edge nearest a road
+    // ---- round 10: shopfront trim (pilasters / fascia lintel / awning) on the road-facing edge of shop-type buildings ----
     if (b.hasShop && !fill) {
-      var nb = nearestSeg(b.cx, b.cy, 1);
-      if (nb) {
-        var text = b.sign || GEN_SIGN[Math.floor(b.av * 1000) % GEN_SIGN.length];
-        var at = signAtlasTile2(text, b.signCol);
-        if (at) {
-          // choose edge whose midpoint is closest to the road-snap point and length >= 4
-          var bi = -1, bd = 1e9;
-          for (k = 0; k < n; k++) {
-            var k3 = (k + 1) % n;
-            var mx = (pts[2 * k] + pts[2 * k3]) / 2, my = (pts[2 * k + 1] + pts[2 * k3 + 1]) / 2;
-            var d = Math.hypot(mx - nb.qx, my - nb.qy);
-            if (d < bd) { bd = d; bi = k; }
-          }
-          if (bi >= 0) {
-            var k4 = (bi + 1) % n;
-            var sx1 = pts[2 * bi], sy1 = pts[2 * bi + 1], sx2 = pts[2 * k4], sy2 = pts[2 * k4 + 1];
-            var sl = Math.hypot(sx2 - sx1, sy2 - sy1);
-            if (sl > 3) {
-              var ux2 = (sx2 - sx1) / sl, uy2 = (sy2 - sy1) / sl, onx = uy2, ony = -ux2; // outward
-              var swid = Math.min(sl * 0.82, 16), shh = Math.min(1.25, swid * 0.30);
-              var ecx = (sx1 + sx2) / 2, ecy = (sy1 + sy2) / 2;
-              var smx = ecx + onx * 0.16, smy = ecy + ony * 0.16;
-              var yb = Math.min(h - 0.3, 3.45), yt = yb + shh;
-              if (yt > h + 0.15) { yt = h + 0.15; yb = yt - shh; }
-              if (yb < 2.2) { yb = 2.2; yt = yb + shh; }
-              var a0 = [smx - ux2 * swid / 2, yb, -(smy - uy2 * swid / 2)], a1 = [smx + ux2 * swid / 2, yb, -(smy + uy2 * swid / 2)];
-              var a2 = [smx + ux2 * swid / 2, yt, -(smy + uy2 * swid / 2)], a3 = [smx - ux2 * swid / 2, yt, -(smy - uy2 * swid / 2)];
-              signQuads.push({ a: a0, b: a1, c: a2, d: a3, uv: [[at.u0, at.v0], [at.u1, at.v0], [at.u1, at.v1], [at.u0, at.v1]], nrm: [onx, 0, -ony] });
-              // thick sign box behind the face (sides, top, bottom, back)
-              var edgeA = Math.atan2(ux2, uy2);
-              obbBox(signFrame, ecx + onx * 0.075, ecy + ony * 0.075, yb, edgeA, swid / 2 + 0.05, 0.075, 0, shh, C3('#292c31'));
-              W3.signGlowList.push([ecx + onx * 0.5, yb + shh * 0.5, -(ecy + ony * 0.5), swid]);
-              // 3D ground floor: pilasters between bays, fascia lintel, striped awning (some shops)
-              var bH = Math.min(3.4, h);
-              var nP = Math.max(2, Math.round(sl / 3.8) + 1);
-              for (var pp2 = 0; pp2 < nP; pp2++) {
-                var pt2 = (pp2 / (nP - 1) - 0.5) * sl * 0.94;
-                obbBox(shopTrim, ecx + ux2 * pt2 + onx * 0.05, ecy + uy2 * pt2 + ony * 0.05, 0, edgeA, 0.15, 0.09, 0, Math.max(2.4, Math.min(bH, h - 0.15)), tint3Arr(wallC, 0.93));
-              }
-              obbBox(shopTrim, ecx + onx * 0.07, ecy + ony * 0.07, Math.min(bH, h - 0.32), edgeA, sl * 0.47, 0.11, 0, 0.28, tint3Arr(wallC, 0.86));
-              if (hsh(b.x, b.y, 53) < 0.62 && h > 5.2) {
-                var awW = Math.min(sl * 0.36, 4.4);
-                var awCol = ['#a23a30', '#2e6449', '#2b5a88', '#ab812d', '#57496a'][Math.floor(hsh(b.x, b.y, 59) * 5) % 5];
-                obbBox(shopTrim, ecx + onx * 0.50, ecy + ony * 0.50, 2.62, edgeA, awW, 0.52, 0, 0.07, C3(awCol), tint3Arr(C3(awCol), 1.12));
-                obbBox(shopTrim, ecx + onx * 0.98, ecy + ony * 0.98, 2.62, edgeA, awW, 0.025, 0, 0.15, tint3Arr(C3(awCol), 0.80));
-              }
+      var nbt = nearestSeg(b.cx, b.cy, 1);
+      if (nbt) {
+        var bit = -1, bdt = 1e9;
+        for (k = 0; k < n; k++) {
+          var kt1 = (k + 1) % n;
+          var mxt = (pts[2 * k] + pts[2 * kt1]) / 2, myt = (pts[2 * k + 1] + pts[2 * kt1 + 1]) / 2;
+          var dt1 = Math.hypot(mxt - nbt.qx, myt - nbt.qy);
+          if (dt1 < bdt) { bdt = dt1; bit = k; }
+        }
+        if (bit >= 0) {
+          var kt2 = (bit + 1) % n;
+          var tx1 = pts[2 * bit], ty1 = pts[2 * bit + 1], tx2 = pts[2 * kt2], ty2 = pts[2 * kt2 + 1];
+          var slt = Math.hypot(tx2 - tx1, ty2 - ty1);
+          if (slt > 3) {
+            var uxt = (tx2 - tx1) / slt, uyt = (ty2 - ty1) / slt, onxt = uyt, onyt = -uxt;
+            var ecxt = (tx1 + tx2) / 2, ecyt = (ty1 + ty2) / 2;
+            var edgeAt = Math.atan2(uxt, uyt);
+            var bHt = Math.min(3.4, h);
+            var nPt = Math.max(2, Math.round(slt / 3.8) + 1);
+            for (var pp2 = 0; pp2 < nPt; pp2++) {
+              var pt2 = (pp2 / (nPt - 1) - 0.5) * slt * 0.94;
+              obbBox(shopTrim, ecxt + uxt * pt2 + onxt * 0.05, ecyt + uyt * pt2 + onyt * 0.05, 0, edgeAt, 0.15, 0.09, 0, Math.max(2.4, Math.min(bHt, h - 0.15)), tint3Arr(wallC, 0.93));
             }
+            obbBox(shopTrim, ecxt + onxt * 0.07, ecyt + onyt * 0.07, Math.min(bHt, h - 0.32), edgeAt, slt * 0.47, 0.11, 0, 0.28, tint3Arr(wallC, 0.86));
+            if (hsh(b.x, b.y, 53) < 0.62 && h > 5.2) {
+              var awW = Math.min(slt * 0.36, 4.4);
+              var awCol = ['#a23a30', '#2e6449', '#2b5a88', '#ab812d', '#57496a'][Math.floor(hsh(b.x, b.y, 59) * 5) % 5];
+              obbBox(shopTrim, ecxt + onxt * 0.50, ecyt + onyt * 0.50, 2.62, edgeAt, awW, 0.52, 0, 0.07, C3(awCol), tint3Arr(C3(awCol), 1.12));
+              obbBox(shopTrim, ecxt + onxt * 0.98, ecyt + onyt * 0.98, 2.62, edgeAt, awW, 0.025, 0, 0.15, tint3Arr(C3(awCol), 0.80));
+            }
+          }
+        }
+      }
+    }
+    // ---- round 10: EVERY real OSM name signboard on this building (its own name + POI names attached to it) ----
+    if (!fill) {
+      var sitems = SPLAN.bldItems[b.i];
+      if (sitems && sitems.length) {
+        var nbs2 = nearestSeg(b.cx, b.cy, 1);
+        var edgeLen = [], edgeMx = [], edgeMy = [];
+        for (k = 0; k < n; k++) {
+          var ke = (k + 1) % n;
+          edgeLen[k] = Math.hypot(pts[2 * ke] - pts[2 * k], pts[2 * ke + 1] - pts[2 * k + 1]);
+          edgeMx[k] = (pts[2 * k] + pts[2 * ke]) / 2; edgeMy[k] = (pts[2 * k + 1] + pts[2 * ke + 1]) / 2;
+        }
+        var edgeNextY = {};
+        for (var si3 = 0; si3 < sitems.length; si3++) {
+          var it = sitems[si3];
+          var at = SIGN_TILES ? SIGN_TILES[it.key] : null;
+          if (!at) { continue; }
+          // anchor: for a POI, the nearest point on the road to that POI (so the shop sign faces the street it is reached from);
+          // for a building name, the road point nearest the building centre
+          var ancx, ancy;
+          if (it.kind !== 'bld' && it.kind !== 'gen' && it.ax !== undefined) {
+            var pnb2 = nearestSeg(it.ax, it.ay, 1);
+            ancx = pnb2 ? pnb2.qx : it.ax; ancy = pnb2 ? pnb2.qy : it.ay;
+          } else {
+            ancx = nbs2 ? nbs2.qx : b.cx; ancy = nbs2 ? nbs2.qy : b.cy;
+          }
+          var order = [];
+          for (k = 0; k < n; k++) {
+            if (edgeLen[k] >= 2.6) { order.push([Math.hypot(edgeMx[k] - ancx, edgeMy[k] - ancy), k]); }
+          }
+          if (!order.length) { for (k = 0; k < n; k++) { order.push([Math.hypot(edgeMx[k] - ancx, edgeMy[k] - ancy), k]); } }
+          order.sort(function (p1, p2) { return p1[0] - p2[0]; });
+          var doneS = false;
+          for (var oi2 = 0; oi2 <= order.length && !doneS; oi2++) {
+            var forced = (oi2 === order.length);      // last pass: squeeze the sign onto the best edge even if the wall is short
+            var e = order[forced ? 0 : oi2][1], ke2 = (e + 1) % n;
+            var sl = edgeLen[e];
+            if (sl < 2.0 && !forced) { continue; }
+            if (sl < 0.8) { sl = 0.8; }
+            var sx1 = pts[2 * e], sy1 = pts[2 * e + 1], sx2 = pts[2 * ke2], sy2 = pts[2 * ke2 + 1];
+            var ux2 = (sx2 - sx1) / sl, uy2 = (sy2 - sy1) / sl, onx = uy2, ony = -ux2;   // outward (pts normalised CCW)
+            var ecx = (sx1 + sx2) / 2, ecy = (sy1 + sy2) / 2;
+            var swid, shh, yb;
+            if (it.kind === 'bld') {
+              var big = (it.cls === 'apt' || it.cls === 'school' || it.cls === 'med' || it.cls === 'public' || it.cls === 'hotel');
+              swid = Math.min(Math.max(sl * 0.74, 3.0), big ? 15 : 11);
+              shh = Math.min(Math.max(swid * 0.26, 0.85), big ? 1.7 : 1.35);
+              yb = (h >= 10) ? Math.max(3.4, h - shh - 0.8) : 2.55;
+              if (yb + shh > h + 0.2) { yb = Math.max(2.0, h + 0.2 - shh); }
+              if (yb < 2.0) { yb = 2.0; }
+              if (swid > sl * 0.95) { swid = sl * 0.95; }
+            } else {
+              swid = Math.min(Math.max(sl * 0.58, 2.4), 8.5);
+              shh = Math.min(Math.max(swid * 0.26, 0.72), 1.1);
+              yb = (edgeNextY[e] !== undefined) ? edgeNextY[e] : 3.55;
+              if (yb + shh > h + 0.15) {
+                if (!forced) { continue; }                  // no room on this edge -> try the next one
+                yb = Math.max(2.0, h + 0.12 - shh);          // forced: sit the board at the top of the low wall
+              }
+              edgeNextY[e] = yb + shh + 0.22;
+              if (swid > sl * 0.95) { swid = sl * 0.95; }
+            }
+            var smx = ecx + onx * 0.16, smy = ecy + ony * 0.16;
+            var yt = yb + shh;
+            var a0 = [smx - ux2 * swid / 2, yb, -(smy - uy2 * swid / 2)], a1 = [smx + ux2 * swid / 2, yb, -(smy + uy2 * swid / 2)];
+            var a2 = [smx + ux2 * swid / 2, yt, -(smy + uy2 * swid / 2)], a3 = [smx - ux2 * swid / 2, yt, -(smy - uy2 * swid / 2)];
+            var pgq = signQuadsPages[at.page]; if (!pgq) { pgq = signQuadsPages[at.page] = []; }
+            pgq.push({ a: a0, b: a1, c: a2, d: a3, uv: [[at.u0, at.v0], [at.u1, at.v0], [at.u1, at.v1], [at.u0, at.v1]], nrm: [onx, 0, -ony] });
+            var edgeA2 = Math.atan2(ux2, uy2);
+            obbBox(signFrame, ecx + onx * 0.075, ecy + ony * 0.075, yb, edgeA2, swid / 2 + 0.05, 0.075, 0, shh, C3('#292c31'));
+            W3.signGlowList.push([ecx + onx * 0.5, yb + shh * 0.5, -(ecy + ony * 0.5), swid]);
+            it.placed = true; W3.nameSignStats.placedWall++;
+            W3.signIndex.push({ t: it.t, k: it.kind, c: it.cls, x: Math.round(smx * 10) / 10, y: Math.round(smy * 10) / 10, f: at.page });
+            doneS = true;
           }
         }
       }
@@ -1368,20 +1515,25 @@ function buildBuildings() {
   if (entrG.nv) { addToScene(entrG.toMesh(matDetail, false, true)); }
   W3.stats.detail = { eaveVerts: eaveReal.nv + eaveFill.nv, balconyVerts: balcReal.nv + balcFill.nv, shopTrimVerts: shopTrim.nv, signFrameVerts: signFrame.nv, entranceVerts: entrG.nv, signGlow: W3.signGlowList.length };
   W3.stats.entrances = entrG.n || 0;
-  // building signs (one merged quad mesh using the shop atlas)
-  if (signQuads.length) {
-    var sg = new Geo();
-    for (var q = 0; q < signQuads.length; q++) {
-      var s = signQuads[q];
-      sg.quad(s.a, s.b, s.c, s.d, s.uv, [1, 1, 1], s.nrm);
+  // round 10: building/POI name signboards — one merged quad mesh per shop-sign atlas page
+  for (var pg2 = 0; pg2 < signQuadsPages.length; pg2++) {
+    var qs2 = signQuadsPages[pg2];
+    if (!qs2 || !qs2.length) { continue; }
+    var sg2 = new Geo();
+    for (var q2 = 0; q2 < qs2.length; q2++) {
+      var s2q = qs2[q2];
+      sg2.quad(s2q.a, s2q.b, s2q.c, s2q.d, s2q.uv, [1, 1, 1], s2q.nrm);
     }
-    var matSign = new THREE.MeshBasicMaterial({ map: ATLAS3.tex, side: THREE.FrontSide });
+    var matSign = new THREE.MeshBasicMaterial({ map: SHOP_ATLASES[pg2].tex, side: THREE.FrontSide });
     matSign.toneMapped = false;
     matSign.color = new THREE.Color(0.92, 0.92, 0.92);
-    var sm = sg.toMesh(matSign, false, false);
+    var sm = sg2.toMesh(matSign, false, false);
     addToScene(sm);
-    W3.mats.signShop = matSign;
+    W3.mats['signShop' + pg2] = matSign;
+    if (pg2 === 0) { W3.mats.signShop = matSign; }
   }
+  W3.nameSignStats.atlasPages = SHOP_ATLASES.length;
+  W3.stats.signShopPages = SHOP_ATLASES.length;
   // rooftop props (water tanks, penthouses, AC units) via instancing
   var tanks = [], boxes = [], acs = [];
   for (i = 0; i < buildings.length; i++) {
@@ -1392,16 +1544,17 @@ function buildBuildings() {
     var tall = bb.h >= 11 && bb.area >= 70;
     var tk = tall ? 0.75 : 0.40;
     var lim = Math.min(10, Math.sqrt(bb.area) * 0.30);
+    var tbase = TER(bb.cx, bb.cy);      // round 10: rooftop props ride the building's own terrain height
     if (seed < tk) {
-      tanks.push([bb.cx + (hsh(bb.x, bb.y, 413) - 0.5) * lim, bb.h + 1.25, -bb.cy + (hsh(bb.x, bb.y, 415) - 0.5) * lim, 0.85 + hsh(bb.x, bb.y, 431) * 0.4]);
+      tanks.push([bb.cx + (hsh(bb.x, bb.y, 413) - 0.5) * lim, tbase + bb.h + 1.25, -bb.cy + (hsh(bb.x, bb.y, 415) - 0.5) * lim, 0.85 + hsh(bb.x, bb.y, 431) * 0.4]);
     }
-    if (seed < (tall ? 0.45 : 0.30)) { boxes.push([bb.cx + (hsh(bb.x, bb.y, 417) - 0.5) * 4, bb.h + 0.9, -bb.cy + (hsh(bb.x, bb.y, 419) - 0.5) * 4, 1.6 + seed * 3, 1.7, 1.4 + seed * 2]); }
+    if (seed < (tall ? 0.45 : 0.30)) { boxes.push([bb.cx + (hsh(bb.x, bb.y, 417) - 0.5) * 4, tbase + bb.h + 0.9, -bb.cy + (hsh(bb.x, bb.y, 419) - 0.5) * 4, 1.6 + seed * 3, 1.7, 1.4 + seed * 2]); }
     // outdoor AC condenser units along the roof / parapet edge on mid and low flat roofs
     if (bb.hsh_ === undefined) { /* noop */ }
     var na = hsh(bb.x, bb.y, 421) < 0.5 ? 1 : (hsh(bb.x, bb.y, 423) < 0.35 ? 2 : 0);
     for (var ai = 0; ai < na; ai++) {
       var fx = (hsh(bb.x, bb.y, 425 + ai * 7) - 0.5) * lim * 1.5, fz = (hsh(bb.x, bb.y, 427 + ai * 7) - 0.5) * lim * 1.5;
-      acs.push([bb.cx + fx, bb.h + 0.40, -bb.cy + fz, 0.9 + hsh(bb.x, bb.y, 433 + ai) * 0.4]);
+      acs.push([bb.cx + fx, tbase + bb.h + 0.40, -bb.cy + fz, 0.9 + hsh(bb.x, bb.y, 433 + ai) * 0.4]);
     }
   }
   if (acs.length) {
@@ -1898,7 +2051,7 @@ function updateSignals(t) {
    SIGNS, BUS STOPS, ARCHES, WALLS, FENCES, BOLLARDS, PLAZA PROPS, RAIL, PLATFORMS
    ========================================================================================= */
 function signAtlasTile(key) { return ATLAS.items[key] || null; }
-function signAtlasTile2(text, col) { return ATLAS3.items['shop:' + text + '|' + col] || null; }
+function signAtlasTile2(key) { return SIGN_TILES[key] || null; }
 
 var SIGN_BACK_COL = [0.50, 0.52, 0.55];
 function addSignQuad(g, x, y, z, tx, ty, w, h, uv, y0, gb) {
@@ -2084,6 +2237,43 @@ function buildSigns() {
       }
       addToScene(gSp.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true }), true, false));
     }
+  }
+  // round 10: standing post signboards for every named POI / park that has no real OSM building to hang on
+  // (double-faced panel with the same atlas tile readable from both sides + steel pole), merged per atlas page
+  var SPLAN3 = getSignPlan();
+  var postPagG = {};
+  for (i = 0; i < SPLAN3.posts.length; i++) {
+    var pit = SPLAN3.posts[i];
+    var pat = SIGN_TILES[pit.key];
+    if (!pat) { continue; }
+    var pnb = nearestSeg(pit.ax, pit.ay, 1);
+    var ptx, pty;
+    if (pnb) { var pdx = pnb.qx - pit.ax, pdy = pnb.qy - pit.ay, pdl = Math.hypot(pdx, pdy) || 1; ptx = pdx / pdl; pty = pdy / pdl; }
+    else { ptx = 0; pty = 1; }
+    var pw = Math.max(2.4, Math.min(7.0, String(pit.t).length * 0.44 + 1.6));
+    var phh = pw * 0.28;
+    var ppostH = 3.15;
+    var pyb = ppostH + 0.12;
+    var pgg = postPagG[pat.page]; if (!pgg) { pgg = postPagG[pat.page] = new Geo(); }
+    addSignQuad(pgg, pit.ax, pit.ay, 0, ptx, pty, pw, phh, pat, pyb, null);                  // face toward the road
+    addSignQuad(pgg, pit.ax - ptx * 0.06, pit.ay - pty * 0.06, 0, -ptx, -pty, pw, phh, pat, pyb, null);   // readable from behind
+    // dark board edge between the faces + pole + base
+    obbBox(poles, pit.ax, pit.ay, pyb + 0.02, Math.atan2(ptx, pty), 0.05, pw / 2 + 0.04, 0, phh - 0.04, C3('#2a2d31'));
+    obbBox(poles, pit.ax, pit.ay, 0, Math.atan2(ptx, pty), 0.07, 0.07, 0, pyb + phh + 0.05, C3('#5f666e'));
+    obbBox(poles, pit.ax, pit.ay, 0, Math.atan2(ptx, pty), 0.22, 0.22, 0, 0.22, C3('#8a8f96'));
+    W3.signGlowList.push([pit.ax, pyb + phh * 0.5, -pit.ay, pw]);
+    pit.placed = true; W3.nameSignStats.placedPost++;
+    W3.signIndex.push({ t: pit.t, k: pit.kind, c: pit.cls, x: Math.round(pit.ax * 10) / 10, y: Math.round(pit.ay * 10) / 10, f: pat.page });
+  }
+  for (var ppg in postPagG) {
+    var pgi = parseInt(ppg, 10);
+    var pmat = W3.mats['signShop' + pgi];
+    if (!pmat) {
+      pmat = new THREE.MeshBasicMaterial({ map: SHOP_ATLASES[pgi].tex, side: THREE.FrontSide });
+      pmat.toneMapped = false; pmat.color = new THREE.Color(0.92, 0.92, 0.92);
+      W3.mats['signShop' + pgi] = pmat; if (pgi === 0) { W3.mats.signShop = pmat; }
+    }
+    addToScene(postPagG[ppg].toMesh(pmat, false, false));
   }
   // mesh g1: road/tour/guide/lm plates + speed circles (opaque atlas). FrontSide: text only on the face, grey panel behind
   var m1 = new THREE.MeshLambertMaterial({ map: ATLAS.tex, side: THREE.FrontSide, emissive: 0xffffff, emissiveMap: ATLAS.tex, emissiveIntensity: 0 });
@@ -3123,9 +3313,11 @@ function buildLandmarksR9() {
     W3.stats.schoolZoneDecals = W3.r9SchoolPaint.length;
   }
   W3.stats.r9Landmarks = { cgv: !!cgvB, chungmu: !!(ch1 || ch2), geumgok: !!gkLm, gokgyo: !!M.landmarks.gokgyo };
+  W3.conform = false;        // round 10: terrain conform ends here (cars, actors, distant hills use their own heights)
 }
 
 function buildDistantHills() {
+  W3.conform = false;
   // Camera-centred backdrop ridges (a sky-dome of mountains): a near forested ridge with a serrated tree line plus
   // three hazier mountain layers. Following the camera keeps them at a constant far distance from anywhere in the city
   // (the fixed ring centred on the map origin used to cut through the city and read as a flat wall behind buildings).

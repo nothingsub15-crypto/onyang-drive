@@ -14,6 +14,7 @@ function init(opts) {
   S.night = lsGet('onyang_night') === '1';
   S.dusk = !S.night && lsGet('onyang3d_dusk') === '1';
   S.sound = lsGet('onyang3d_sound') !== '0';
+  S.carType = lsGet('onyang3d_car') === 'sedan' ? 'sedan' : 'suv';   // round 10: SUV (default) / sedan
   S.fillOn = lsGet('onyang_fill') !== '0';
   RND.shadowOn = lsGet('onyang3d_shadow') !== '0';
   RND.volOn = lsGet('onyang3d_vol') !== '0';
@@ -37,7 +38,7 @@ function OD_teleport(key) {
   var ang = Math.atan2(L[0] - rx, L[1] - ry);
   S.car.x = rx; S.car.y = ry; S.car.a = ang; S.camYaw = ang;
   S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
-  S.car.carY = 0; S.car.onBridge = false;
+  S.car.carY = TER(rx, ry); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(rx, ry, ang, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.lastRoad = { x: rx, y: ry, a: ang };
   var nb = nearestSeg(rx, ry, 1);
   S.car.onRoad = true; S.car.road = (nb && nb.s.n) ? nb.s.n : '';
@@ -56,8 +57,12 @@ var OD = window.OD = {
   toggleNight: toggleNight, togglePause: togglePause, blur: OD_blur,
   cycleView: cycleView, setView: setView, resetCar: resetCar, toggleFill: toggleFill,
   toggleShadow: toggleShadow, toggleVol: toggleVol, setTimePhase: setTimePhase, toggleSound: toggleSound,
-  placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0; S.car.carY = 0; S.car.onBridge = false; S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
-  moveCar: function (x, y, a) { S.car.x = x; S.car.y = y; if (a !== undefined) { S.car.a = a; S.camYaw = a; } },
+  toggleCar: toggleCarType, setCar: applyCarType,
+  ter: TER,
+  syncCarVisual: function () { if (typeof updatePlayerCarVisual === 'function') { updatePlayerCarVisual(0); } },
+  signIndex: function () { return W3.signIndex || []; },
+  placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0; S.car.carY = TER(x, y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(x, y, a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch); S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
+  moveCar: function (x, y, a) { S.car.x = x; S.car.y = y; if (a !== undefined) { S.car.a = a; S.camYaw = a; } S.car.carY = TER(x, y); },
   specs: function () { return { carLen: CAR_HL * 2, carWid: CAR_HW * 2, carH: CAR_H, floorH: FLOOR_H, winW: WIN_W, winH: WIN_H, winSill: WIN_SILL, eyeHood: 1.44, eyeCockpit: 1.235, pedHMin: 1.60, pedHMax: 1.75, laneW: 3.2 }; },
   onRoad: function (x, y) { return !!roadAt(x, y); },
   insideBuilding: inBuilding, inWaterAt: inWater,
@@ -199,6 +204,29 @@ var OD = window.OD = {
       traffic: traffic.length, parked: parked.length, steerMaxLow: 0.56
     };
   },
+  r10Info: function () {
+    var L = getSignPlan().stats;
+    var ns = W3.nameSignStats || {};
+    var tr = TERR ? { w: TERR.w, h: TERR.hn, baseM: TERR.base, minM: TERR.min, maxM: TERR.max, rangeM: Math.round((TERR.max - TERR.min) * 10) / 10, carY: Math.round((S.car.carY || 0) * 100) / 100, terrainY: Math.round((S.car.terrainY !== undefined ? S.car.terrainY : TER(S.car.x, S.car.y)) * 100) / 100, slopePitchDeg: Math.round((S.car.slopePitch || 0) * 18000 / Math.PI) / 100, slopeSin: Math.round((S.car.slopeSin || 0) * 1000) / 1000 } : null;
+    return {
+      terrain: tr,
+      signs: (function () {
+        var sp = getSignPlan(), pl = { bld: 0, poi: 0, place: 0, gen: 0, unplaced: 0 }, sR = [], sS = [], un = [];
+        for (var si = 0; si < sp.items.length; si++) {
+          var it = sp.items[si];
+          if (!it.placed) { pl.unplaced++; if (un.length < 8) { un.push(it.t + '/' + it.kind + '/' + it.bi); } continue; }
+          pl[it.kind] = (pl[it.kind] || 0) + 1;
+          if (it.kind === 'poi' && sR.length < 12 && (it.cls === 'rest' || it.cls === 'fast' || it.cls === 'cafe' || it.cls === 'bake')) { sR.push(it.t); }
+          if (it.kind === 'poi' && sS.length < 12 && (it.cls === 'conv' || it.cls === 'mart' || it.cls === 'bank' || it.cls === 'pharm' || it.cls === 'med' || it.cls === 'shop' || it.cls === 'pub' || it.cls === 'public')) { sS.push(it.t); }
+        }
+        for (var kbi in sp.bldItems) { var arr = sp.bldItems[kbi]; for (var ai = 0; ai < arr.length; ai++) { if (arr[ai].generic && arr[ai].placed) { pl.gen++; } } }
+        return { namedBuildings: L.osmNamedBuildings, namedPois: L.osmNamedPois, namedPlaces: L.osmNamedPlaces, planned: L.planned, placedWall: ns.placedWall || 0, placedPost: ns.placedPost || 0, placedTotal: (ns.placedWall || 0) + (ns.placedPost || 0), placedByKind: pl, dupSameName: L.dupSameName, attachedToBuilding: L.attachedToBuilding, generic: L.generic, uniqueTiles: L.uniqueTiles, pages: ns.atlasPages || SHOP_ATLASES.length, sampleRestaurants: sR, sampleShops: sS, unplacedNames: un };
+      })(),
+      car: { type: S.carType || 'suv', cars: A3.cars ? Object.keys(A3.cars) : [] },
+      dpr: { base: RND.dprBase, scale: RND.qualityScale, applied: RND.dpr, adaptiveOn: RND.adaptiveOn !== false },
+      audio: { dualOsc: !!(audio && audio.o2), am: !!(audio && audio.lfo), noise: !!(audio && audio.noise) }
+    };
+  },
   RND: RND, A3: A3, W3: W3, DOM3: DOM3, R3: R3
 };
 
@@ -210,10 +238,13 @@ function boot() {
   buildHudDOM();
   initRenderer3D(cv);
 
+  RND.dprBase = Math.min(window.devicePixelRatio || 1, 1.5);
+  RND.qualityScale = 1;
   function applySize() {
     var w = window.innerWidth, h = window.innerHeight;
-    var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    RND.w = w; RND.h = h;
+    RND.dprBase = Math.min(window.devicePixelRatio || 1, 1.5);
+    var dpr = Math.max(0.6, Math.min(1.5, RND.dprBase * (RND.qualityScale || 1)));
+    RND.w = w; RND.h = h; RND.dpr = dpr;
     RND.renderer.setPixelRatio(dpr);
     RND.renderer.setSize(w, h, false);
     layoutHud();
@@ -234,6 +265,7 @@ function boot() {
         if (ae && ae.tagName === 'BUTTON' && ae.closest && ae.closest('#start')) { return; }
         OD_startGame('free');
       }
+      else if (c === 'KeyV') { toggleCarType(); }
       else if (c.indexOf('Digit') === 0) {
         var dgi = parseInt(c.slice(5), 10);
         if (dgi >= 1 && dgi <= LM_SPOTS.length) { OD_teleport(LM_SPOTS[dgi - 1][0]); }
@@ -275,13 +307,31 @@ function boot() {
   bind('btn-vol', function () { toggleVol(); });
   bind('btn-sound', function () { toggleSound(); });
   bind('btn-sound2', function () { toggleSound(); });
+  bind('btn-car', function () { toggleCarType(); });
   document.addEventListener('pointerdown', function () { if (AC === null) { initAudio(); } }, true);
   syncUI();
 
-  var last = 0;
+  var last = 0, fpsFrames = 0, fpsTime = 0, fpsLowN = 0, fpsHighN = 0;
+  RND.adaptiveOn = true;
   function loop(ts) {
     if (!last) { last = ts; }
     var dt = Math.min(0.05, Math.max(0.0001, (ts - last) / 1000)); last = ts;
+    // round 10 (NEONBAY ladder): adaptive resolution — fps < 48 on 3 checks in a row -> scale x0.85 (floor 0.6);
+    // fps > 58 on 8 checks in a row -> scale x1.1 (cap 1.0). Each check is 0.5 s. Logic/tests unaffected.
+    if (RND.adaptiveOn !== false) {
+      fpsFrames++; fpsTime += dt;
+      if (fpsTime >= 0.5) {
+        var fps = fpsFrames / fpsTime; fpsFrames = 0; fpsTime = 0;
+        RND.fps = Math.round(fps);
+        if (fps < 48) {
+          fpsHighN = 0; fpsLowN++;
+          if (fpsLowN >= 3) { fpsLowN = 0; if (RND.qualityScale > 0.6) { RND.qualityScale = Math.max(0.6, RND.qualityScale * 0.85); applySize(); } }
+        } else if (fps > 58) {
+          fpsLowN = 0; fpsHighN++;
+          if (fpsHighN >= 8) { fpsHighN = 0; if (RND.qualityScale < 1) { RND.qualityScale = Math.min(1, RND.qualityScale * 1.1); applySize(); } }
+        } else { fpsLowN = 0; fpsHighN = 0; }
+      }
+    }
     try {
       if (S.state === 'drive') { OD_step(dt); }
       else if (S.state === 'start') { S.t += dt; }
