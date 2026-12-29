@@ -140,6 +140,91 @@ function obbBox(g, x, y, z0, a, hl, hw, h0, h1, col, topCol) {
   g.quad(Hh, G, F, E, [[0, 0], [1, 0], [1, 1], [0, 1]], topCol || col);
 }
 
+/* vertical n-gon cylinder (pole transformers, shelter posts, bollards): map centre (px,py), base yb, radius rad, height hh */
+function cylGeo(g, px, py, yb, rad, hh, seg, col) {
+  var q, a0, a1;
+  for (q = 0; q < seg; q++) {
+    a0 = 2 * Math.PI * q / seg; a1 = 2 * Math.PI * (q + 1) / seg;
+    var p0 = [px + Math.cos(a0) * rad, yb, -py - Math.sin(a0) * rad];
+    var p1 = [px + Math.cos(a1) * rad, yb, -py - Math.sin(a1) * rad];
+    var p2 = [px + Math.cos(a1) * rad, yb + hh, -py - Math.sin(a1) * rad];
+    var p3 = [px + Math.cos(a0) * rad, yb + hh, -py - Math.sin(a0) * rad];
+    var nx = Math.cos((a0 + a1) / 2), nz = -Math.sin((a0 + a1) / 2);
+    g.quad(p0, p1, p2, p3, null, tint3Arr(col, 0.84 + 0.22 * Math.max(0, nx * 0.7 + nz * 0.25)), [nx, 0, nz]);
+  }
+  var top = tint3Arr(col, 1.06);
+  for (q = 0; q < seg; q++) {
+    a0 = 2 * Math.PI * q / seg; a1 = 2 * Math.PI * (q + 1) / seg;
+    g.tri([px, yb + hh, -py], [px + Math.cos(a0) * rad, yb + hh, -py - Math.sin(a0) * rad], [px + Math.cos(a1) * rad, yb + hh, -py - Math.sin(a1) * rad], null, top, [0, 1, 0]);
+  }
+}
+/* round 7: clip a non-ring road polyline where it enters a roundabout's outer asphalt edge, so its ribbon and wheel
+   wear stop cleanly at the ring instead of crossing the ring band (OSM ways end on the ring centreline) */
+function trimRbPts(r) {
+  var rbs = M.roundabouts || [];
+  var pts = r.pts || r;
+  if (!rbs.length) { return pts; }
+  var hwR = r.w ? r.w / 2 : 0;
+  for (var k = 0; k < rbs.length; k++) {
+    var rb = rbs[k], R = rb.rc + rb.w / 2 - 0.05, n = pts.length >> 1;
+    var d0 = Math.hypot(pts[0] - rb.x, pts[1] - rb.y), d1 = Math.hypot(pts[2 * n - 2] - rb.x, pts[2 * n - 1] - rb.y);
+    if (d0 > R + 0.6 && d1 > R + 0.6) { continue; }
+    // round 7: cut at the centreline distance where the ribbon's far corner meets the ring's outer edge — for an
+    // oblique entry (c = |right·radial|) that distance shrinks:  d = −hw·c + sqrt(hw²c² + R² − hw²)
+    var cutDist = function (px, py, ux, uy) {
+      var rx = uy, ry = -ux, dx = px - rb.x, dy = py - rb.y, dl = Math.hypot(dx, dy) || 1;
+      var c = Math.abs((rx * dx + ry * dy) / dl);
+      return -hwR * c + Math.sqrt(Math.max(0.01, hwR * hwR * c * c + R * R - hwR * hwR));
+    };
+    var res = pts.slice();
+    var m0 = res.length >> 1;
+    // start end: if the endpoint sits near the ring and pokes past the safe radius, cut back to where the polyline crosses it
+    if (d0 <= R + 0.6 && d0 > cutDist(res[0], res[1], res[0] - res[2], res[1] - res[3]) - 1e-6) {
+      var u1x = res[0] - res[2], u1y = res[1] - res[3], ul1 = Math.hypot(u1x, u1y) || 1; u1x /= ul1; u1y /= ul1;
+      var dCut0 = cutDist(res[0], res[1], u1x, u1y);
+      for (var j = 1; j < m0; j++) {
+        var xa0 = res[2 * (j - 1)], ya0 = res[2 * (j - 1) + 1], xb0 = res[2 * j], yb0 = res[2 * j + 1];
+        var da0 = Math.hypot(xa0 - rb.x, ya0 - rb.y), db0 = Math.hypot(xb0 - rb.x, yb0 - rb.y);
+        if (db0 <= dCut0) {
+          var tt0 = (db0 === da0) ? 0 : clamp((dCut0 - da0) / (db0 - da0), 0, 1);
+          var nres0 = [xa0 + (xb0 - xa0) * tt0, ya0 + (yb0 - ya0) * tt0];
+          for (var jj0 = j; jj0 < m0; jj0++) { nres0.push(res[2 * jj0], res[2 * jj0 + 1]); }
+          res = nres0;
+          break;
+        }
+      }
+    }
+    var m = res.length >> 1;
+    if (m < 2) { continue; }
+    // far end (symmetric)
+    var dEnd = Math.hypot(res[2 * m - 2] - rb.x, res[2 * m - 1] - rb.y);
+    if (dEnd <= R + 0.6 && dEnd > cutDist(res[2 * m - 2], res[2 * m - 1], res[2 * m - 2] - res[2 * m - 4], res[2 * m - 1] - res[2 * m - 3]) - 1e-6) {
+      var u2x = res[2 * m - 2] - res[2 * m - 4], u2y = res[2 * m - 1] - res[2 * m - 3], ul2 = Math.hypot(u2x, u2y) || 1; u2x /= ul2; u2y /= ul2;
+      var dCut1 = cutDist(res[2 * m - 2], res[2 * m - 1], u2x, u2y);
+      for (var j2 = m - 2; j2 >= 0; j2--) {
+        var xa2 = res[2 * j2], ya2 = res[2 * j2 + 1], xb2 = res[2 * j2 + 2], yb2 = res[2 * j2 + 3];
+        var da2 = Math.hypot(xa2 - rb.x, ya2 - rb.y), db2 = Math.hypot(xb2 - rb.x, yb2 - rb.y);
+        if (da2 <= dCut1) {
+          var tt2 = (db2 === da2) ? 0 : clamp((dCut1 - da2) / (db2 - da2), 0, 1);
+          res[2 * j2 + 2] = xa2 + (xb2 - xa2) * tt2; res[2 * j2 + 3] = ya2 + (yb2 - ya2) * tt2;
+          res = res.slice(0, 2 * (j2 + 2));
+          break;
+        }
+      }
+    }
+    if (res.length >= 4) { return res; }
+  }
+  return pts;
+}
+function inRbOuter(x, y, pad) {
+  var rbs = M.roundabouts || [];
+  for (var k = 0; k < rbs.length; k++) {
+    var rb = rbs[k];
+    if (Math.hypot(x - rb.x, y - rb.y) < rb.ro + (pad || 0.15)) { return true; }
+  }
+  return false;
+}
+
 /* ---------- sky/lights state holder ---------- */
 function addToScene(mesh, opts) {
   opts = opts || {};
@@ -253,7 +338,8 @@ function buildRoads() {
   var g = new Geo();
   for (var i = 0; i < roads.length; i++) {
     var r = roads[i];
-    ribbon(g, r.pts, r.w / 2, -r.w / 2, roadY(r), 1 / 6, 1 / 6, C3(roadBaseColor(r)));
+    var rpts = r.rk ? r.pts : trimRbPts(r);   // round 7: entry ribbons stop at the ring's outer edge
+    ribbon(g, rpts, r.w / 2, -r.w / 2, roadY(r), 1 / 6, 1 / 6, C3(roadBaseColor(r)));
   }
   var matA = new THREE.MeshLambertMaterial({ map: texA, vertexColors: true, side: THREE.DoubleSide });
   applyGroundFade(matA, 55, 160, 0.70);   // far asphalt drops its grain (mips flattened) while wear patches/tracks remain
@@ -359,7 +445,8 @@ function buildRoadDetails(texA) {
     if (r.b || r.pk || r.al || r.c === 'service' || r.c === 'track' || r.c === 'pedestrian' || r.w < 5.5) { continue; }
     var y0 = roadY(r);
     var base = C3(roadBaseColor(r));
-    var pts = r.pts, n = pts.length >> 1;
+    var pts = r.rk ? r.pts : trimRbPts(r);   // round 7: no wheel wear / patches bleeding across a roundabout ring
+    var n = pts.length >> 1;
     // 1) wheel tracks: two slightly darker bands per lane (round 6: real lane count)
     var lanes = r.ln || Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
     var trA = tint3Arr(base, 0.86), trB = tint3Arr(base, 0.82);
@@ -556,12 +643,14 @@ function buildMarkings() {
                 var s = 0;
                 while (s < runLen) {
                   var e = Math.min(runLen, s + 3.0);
-                  paintTape(ax + (bx - ax) * (s / runLen), ay + (by - ay) * (s / runLen), ax + (bx - ax) * (e / runLen), ay + (by - ay) * (e / runLen), 0.13, 0.094, colY);
+                  var mxq = ax + (bx - ax) * ((s + e) * 0.5 / runLen), myq = ay + (by - ay) * ((s + e) * 0.5 / runLen);
+                  if (!inRbOuter(mxq, myq)) { paintTape(ax + (bx - ax) * (s / runLen), ay + (by - ay) * (s / runLen), ax + (bx - ax) * (e / runLen), ay + (by - ay) * (e / runLen), 0.13, 0.094, colY); }
                   s += 6.0;
                 }
               } else {
                 for (var sgn = -1; sgn <= 1; sgn += 2) {
                   var ox = -ty * 0.13 * sgn, oy = tx * 0.13 * sgn;
+                  if (inRbOuter((ax + bx) / 2 + ox, (ay + by) / 2 + oy)) { continue; }
                   paintTape(ax + ox, ay + oy, bx + ox, by + oy, 0.12, 0.094, colY);
                 }
               }
@@ -572,7 +661,8 @@ function buildMarkings() {
               var s2 = 0;
               while (s2 < runLen) {
                 var e2 = Math.min(runLen, s2 + 3.0);
-                paintTape(ax + (bx - ax) * (s2 / runLen) + ox2, ay + (by - ay) * (s2 / runLen) + oy2, ax + (bx - ax) * (e2 / runLen) + ox2, ay + (by - ay) * (e2 / runLen) + oy2, 0.13, 0.093, colW);
+                var mxw = ax + (bx - ax) * ((s2 + e2) * 0.5 / runLen) + ox2, myw = ay + (by - ay) * ((s2 + e2) * 0.5 / runLen) + oy2;
+                if (!inRbOuter(mxw, myw)) { paintTape(ax + (bx - ax) * (s2 / runLen) + ox2, ay + (by - ay) * (s2 / runLen) + oy2, ax + (bx - ax) * (e2 / runLen) + ox2, ay + (by - ay) * (e2 / runLen) + oy2, 0.13, 0.093, colW); }
                 s2 += 8.0;
               }
             }
@@ -671,14 +761,15 @@ function buildMarkings() {
     function P(u, v) { return [bx0 + hx * u + rx * v, y, -(by0 + hy * u + ry * v)]; }
     function Q(u0, v0, u1, v1, u2, v2, u3, v3) { g.quad(P(u0, v0), P(u1, v1), P(u2, v2), P(u3, v3), null, colW, [0, 1, 0]); }
     function T(u0, v0, u1, v1, u2, v2) { g.tri(P(u0, v0), P(u1, v1), P(u2, v2), null, colW, [0, 1, 0]); }
-    var hl = 1.3;
+    // round 7: wider stroke + larger head so the arrow reads from 25–40 m away in hood / cockpit view
+    var hl = 1.70, sw = 0.15, hw = 0.60;
     if (kind === 'straight') {
-      Q(-hl, -0.085, -hl, 0.085, 0.5, 0.085, 0.5, -0.085);
-      T(0.5, -0.36, 0.5, 0.36, hl, 0);
+      Q(-hl, -sw, -hl, sw, 0.62, sw, 0.62, -sw);
+      T(0.62, -hw, 0.62, hw, hl, 0);
     } else {
-      Q(-hl, -0.085, -hl, 0.085, 0.05, 0.085, 0.05, -0.085);
-      Q(0.05, 0.085, 0.05, -0.085, 0.58, -0.52, 0.76, -0.38);
-      T(0.46, -0.84, 0.98, -0.90, 0.58, -0.30);
+      Q(-hl, -sw, -hl, sw, 0.06, sw, 0.06, -sw);
+      Q(0.06, sw, 0.06, -sw, 0.66, -0.62, 0.92, -0.44);
+      T(0.50, -1.08, 1.26, -1.16, 0.68, -0.32);
     }
   }
   for (i = 0; i < M.crossings.length; i++) {
@@ -829,33 +920,41 @@ function buildRoundabouts() {
 /* ---- round 6: tunnels (walls, ceiling, portals, interior lights) ---- */
 function buildTunnels() {
   var gW = new Geo(), gC = new Geo(), gL = new Geo(), gP = new Geo();
-  var H = 4.6, TH = 0.35, nT = 0, minY = 1e9, maxY = -1e9;
+  var H = 4.6, TH = 0.35, nT = 0, minY = 1e9, maxY = -1e9, nLight = 0;
   for (var i = 0; i < roads.length; i++) {
     var r = roads[i];
     if (!r.tn) { continue; }
     nT++;
     var p = r.pts, n = p.length >> 1, hw = r.w / 2;
     var y0 = roadY(r);
-    var colW = C3('#8d8d88'), colC = C3('#787976'), colP = C3('#99988f');
+    var colW = C3('#8f9192'), colC = C3('#9a9fa2'), colP = C3('#9a9992');
     function addBox(x, y, z0, a, hl, hwc, h0, h1, col) { obbBox(gP, x, y, z0, a, hl, hwc, h0, h1, col); }
-    // walls: inner faces along both carriageway edges, plus a thin top lip (concrete)
+    // round 7: miter normals at every polyline point so the wall faces and ceiling slab stay watertight around bends
+    var segN = function (jj) { var dx = p[2 * jj + 2] - p[2 * jj], dy = p[2 * jj + 3] - p[2 * jj + 1], l = Math.hypot(dx, dy) || 1; return [-dy / l, dx / l]; };
+    var mit = [];
+    for (var mj = 0; mj < n; mj++) {
+      var nA = mj > 0 ? segN(mj - 1) : segN(0), nB = mj < n - 1 ? segN(mj) : segN(n - 2);
+      var sxm = nA[0] + nB[0], sym = nA[1] + nB[1], slm = Math.hypot(sxm, sym) || 1;
+      var uxm = sxm / slm, uym = sym / slm, dtm = uxm * nA[0] + uym * nA[1];
+      var scm = 1 / Math.max(0.5, dtm);
+      mit.push([uxm * scm, uym * scm]);
+    }
+    var cw2 = hw + TH + 0.55;
+    // walls: inner faces along both carriageway edges + ceiling slab between the matched miter edges
     for (var j = 0; j < n - 1; j++) {
       var ax = p[2 * j], ay = p[2 * j + 1], bx = p[2 * j + 2], by = p[2 * j + 3];
       var dl = Math.hypot(bx - ax, by - ay); if (dl < 0.2) { continue; }
-      var tx = (bx - ax) / dl, ty = (by - ay) / dl, nx = -ty, ny = tx;
+      var nn = segN(j), nx = nn[0], ny = nn[1];
       for (var side = -1; side <= 1; side += 2) {
         var o = hw + 0.12;
-        var a0x = ax + nx * o * side, a0y = ay + ny * o * side, b0x = bx + nx * o * side, b0y = by + ny * o * side;
+        var a0x = ax + mit[j][0] * o * side, a0y = ay + mit[j][1] * o * side;
+        var b0x = bx + mit[j + 1][0] * o * side, b0y = by + mit[j + 1][1] * o * side;
         // inner wall face (normal toward the road centre)
         gW.quad([a0x, y0, -a0y], [b0x, y0, -b0y], [b0x, H, -b0y], [a0x, H, -a0y], null, colW, [-nx * side, 0, ny * side]);
-        // wall thickness (top strip 0.34 m wide) at H
-        var a1x = ax + nx * (o + TH) * side, a1y = ay + ny * (o + TH) * side, b1x = bx + nx * (o + TH) * side, b1y = by + ny * (o + TH) * side;
-        gW.quad([a0x, H, -a0y], [b0x, H, -b0y], [b1x, H, -b1y], [a1x, H, -a1y], null, colP, [0, 1, 0]);
       }
-      // ceiling slab spanning the full width (facing down)
-      var cxq = [ax - nx * (hw + TH), H + 0.02, -(ay - ny * (hw + TH))], dxq = [ax + nx * (hw + TH), H + 0.02, -(ay + ny * (hw + TH))];
-      var exq = [bx + nx * (hw + TH), H + 0.02, -(by + ny * (hw + TH))], fxq = [bx - nx * (hw + TH), H + 0.02, -(by - ny * (hw + TH))];
-      gC.quad(cxq, dxq, exq, fxq, null, colC, [0, -1, 0]);
+      var cA = [ax - mit[j][0] * cw2, H + 0.02, -(ay - mit[j][1] * cw2)], cB = [ax + mit[j][0] * cw2, H + 0.02, -(ay + mit[j][1] * cw2)];
+      var cC = [bx + mit[j + 1][0] * cw2, H + 0.02, -(by + mit[j + 1][1] * cw2)], cD = [bx - mit[j + 1][0] * cw2, H + 0.02, -(by - mit[j + 1][1] * cw2)];
+      gC.quad(cA, cB, cC, cD, null, colC, [0, -1, 0]);
     }
     // portals: header wall + two side pillars at both ends + name plate strip
     for (var e = 0; e < 2; e++) {
@@ -867,7 +966,7 @@ function buildTunnels() {
       var pnx = -nty, pny = ntx;
       var ang = Math.atan2(ntx, nty);
       // header wall above the opening (from H to H+2.2)
-      obbBox(gP, qx, qy, H + 0.02, ang, 0.35, hw + TH + 0.45, 0, 2.1, colP);
+      obbBox(gP, qx, qy, H + 0.02, ang, 0.35, hw + TH + 0.6, 0, 2.1, colP);
       // side pillars
       for (var ps = -1; ps <= 1; ps += 2) {
         var px3 = qx + pnx * (hw + TH * 0.5 + 0.25) * ps, py3 = qy + pny * (hw + TH * 0.5 + 0.25) * ps;
@@ -883,7 +982,9 @@ function buildTunnels() {
       for (var dl2 = d0; dl2 <= len; dl2 += stepL) {
         var t = dl2 / (len || 1), mx = lx1 + (lx2 - lx1) * t, my = ly1 + (ly2 - ly1) * t;
         var la = Math.atan2(lx2 - lx1, ly2 - ly1);
-        obbBox(gL, mx, my, H - 0.16, la, 0.55, 0.15, 0, 0.08, C3('#ffe8b0'));
+        // round 7: long slim strip lights — mostly cool white, every third one warm, like a real Korean road tunnel
+        obbBox(gL, mx, my, H - 0.15, la, 0.70, 0.13, 0, 0.07, (nLight % 3 === 0) ? C3('#ffe6b2') : C3('#e8f2ff'));
+        nLight++;
       }
       acc += len;
     }
@@ -892,9 +993,11 @@ function buildTunnels() {
   if (!nT) { return; }
   var matW = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
   addToScene(gW.toMesh(matW, true, true));
-  var matC = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  // round 7: cool self-lit concrete ceiling so the under-side reads as pale tunnel concrete instead of warm brown
+  var matC = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, emissive: 0x414a4e, emissiveIntensity: 1.0 });
   var meshC = gC.toMesh(matC, true, true);
   addToScene(meshC);
+  W3.mats.tunnelCeil = matC;
   var matP = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
   addToScene(gP.toMesh(matP, true, true));
   var matL = new THREE.MeshBasicMaterial({ vertexColors: true });
@@ -1584,32 +1687,55 @@ function buildTrees() {
 
 function buildPolesWires() {
   var i;
-  var gp = new Geo(), gl = new Geo(), gw = new Geo();
-  // utility poles
+  var gp = new Geo(), gl = new Geo(), gw = new Geo(), gt = new Geo();
+  // round 7: proper tapered square-section concrete poles, two cross-arms with ceramic insulator pins and
+  // cylindrical pole transformers on some main-road poles (real Korean street pole look)
+  var POLE_COL = C3('#8b8578'), ARM_COL = C3('#4c453d'), INS_COL = C3('#d3d6d8'), TR_COL = C3('#8e939a'), TR_BAND = C3('#6c7176');
+  var nTrans = 0, nIns = 0;
   for (i = 0; i < poles.length; i++) {
     var p = poles[i];
-    var r = 0.14, h = p.h;
-    var col = C3('#6e6559');
-    gp.tri([p.x - r, 0, -p.y + r], [p.x - r, 0, -p.y - r], [p.x - r * 0.7, h, -p.y], null, col);
-    gp.tri([p.x - r, 0, -p.y - r], [p.x + r, 0, -p.y - r], [p.x - r * 0.7, h, -p.y], null, tint3Arr(col, 0.85));
-    gp.tri([p.x + r, 0, -p.y - r], [p.x + r, 0, -p.y + r], [p.x - r * 0.7, h, -p.y], null, col);
-    gp.tri([p.x + r, 0, -p.y + r], [p.x - r, 0, -p.y + r], [p.x - r * 0.7, h, -p.y], null, tint3Arr(col, 0.8));
-    // cross arm (perpendicular to line direction)
+    var rb0 = 0.165, rt = 0.105, h = p.h, hx = p.x, hy = -p.y;
+    // four tapered faces (two sunlit, two shaded) + flat top cap
+    gp.quad([hx - rb0, 0, hy - rb0], [hx - rb0, 0, hy + rb0], [hx - rt, h, hy + rt], [hx - rt, h, hy - rt], null, tint3Arr(POLE_COL, 0.94), [-1, 0, 0]);
+    gp.quad([hx + rb0, 0, hy + rb0], [hx + rb0, 0, hy - rb0], [hx + rt, h, hy - rt], [hx + rt, h, hy + rt], null, tint3Arr(POLE_COL, 0.82), [1, 0, 0]);
+    gp.quad([hx + rb0, 0, hy + rb0], [hx - rb0, 0, hy + rb0], [hx - rt, h, hy + rt], [hx + rt, h, hy + rt], null, POLE_COL, [0, 0, 1]);
+    gp.quad([hx - rb0, 0, hy - rb0], [hx + rb0, 0, hy - rb0], [hx + rt, h, hy - rt], [hx - rt, h, hy - rt], null, tint3Arr(POLE_COL, 0.76), [0, 0, -1]);
+    // cross arm perpendicular to the line direction (box) + insulator pins at the ends
     var ax = -p.ty, ay = p.tx;
-    var hx = p.x, hy = -p.y;
-    gp.tri([hx - ax * 0.8, h - 0.5, hy - ay * 0.8], [hx + ax * 0.8, h - 0.5, hy + ay * 0.8], [hx + ax * 0.8, h - 0.38, hy + ay * 0.8], null, C3('#4e463d'));
-    gp.tri([hx - ax * 0.8, h - 0.5, hy - ay * 0.8], [hx + ax * 0.8, h - 0.38, hy + ay * 0.8], [hx - ax * 0.8, h - 0.38, hy - ay * 0.8], null, C3('#4e463d'));
+    var armAng = Math.atan2(ax, ay);
+    obbBox(gt, p.x, p.y, h - 0.52, armAng, 0.88, 0.055, 0, 0.11, ARM_COL);
+    var sd;
+    for (sd = -1; sd <= 1; sd += 2) {
+      obbBox(gt, p.x + ax * 0.74 * sd, p.y + ay * 0.74 * sd, h - 0.41, armAng, 0.045, 0.045, 0, 0.16, INS_COL); nIns++;
+    }
+    if (p.main) {
+      // second (lower) cross-arm on main-road poles
+      obbBox(gt, p.x, p.y, h - 1.08, armAng, 0.66, 0.05, 0, 0.10, ARM_COL);
+      // pole-mounted cylindrical transformer on roughly one in six main-road poles
+      if (rnd1(p.seed * 97.3 + 5.1) < 0.17) {
+        var cside = p.seed < 0.5 ? -1 : 1;
+        var tx3 = p.x + ax * 0.36 * cside, ty3 = p.y + ay * 0.36 * cside;
+        cylGeo(gt, tx3, ty3, 5.72, 0.30, 0.95, 6, TR_COL);
+        cylGeo(gt, tx3, ty3, 5.95, 0.325, 0.10, 6, TR_BAND);
+        cylGeo(gt, tx3, ty3, 6.40, 0.325, 0.08, 6, TR_BAND);
+        obbBox(gt, (p.x + tx3) / 2, (p.y + ty3) / 2, 6.36, armAng, 0.20, 0.05, 0, 0.09, ARM_COL);
+        obbBox(gt, (p.x + tx3) / 2, (p.y + ty3) / 2, 5.78, armAng, 0.20, 0.05, 0, 0.09, ARM_COL);
+        nTrans++;
+      }
+    }
   }
   addToScene(gp.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, false));
-  // wires as line segments (catenary with 4 sub-segments)
+  addToScene(gt.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, false));
+  W3.stats.poleTransformers = nTrans; W3.stats.poleInsulators = nIns; W3.stats.poleMain = poles.filter(function (q) { return q.main; }).length;
+  // wires as line segments: round 7 — smooth 8-step catenary sag, lighter/thinner grey so they do not read as thick black bars
   var wpos = [];
   for (i = 0; i < wires.length; i++) {
     var w = wires[i];
-    var segs = 4, prev = null;
+    var segs = 8, prev = null;
     for (var s = 0; s <= segs; s++) {
       var t = s / segs;
       var x = w.a.x + (w.b.x - w.a.x) * t, y = w.a.y + (w.b.y - w.a.y) * t;
-      var z = w.z * (1 - t) + (w.b.h - 0.65) * t - w.sag * 4 * t * (1 - t) * 0.6;
+      var z = w.z * (1 - t) + (w.b.h - 0.65) * t - w.sag * (1 - Math.pow(2 * t - 1, 2)) * 0.60;
       var pt = [x, z, -y];
       if (prev) { wpos.push(prev[0], prev[1], prev[2], pt[0], pt[1], pt[2]); }
       prev = pt;
@@ -1617,9 +1743,10 @@ function buildPolesWires() {
   }
   var wgeo = new THREE.BufferGeometry();
   wgeo.setAttribute('position', new THREE.Float32BufferAttribute(wpos, 3));
-  var wlines = new THREE.LineSegments(wgeo, new THREE.LineBasicMaterial({ color: 0x24262a, transparent: true, opacity: 0.75 }));
+  var wlines = new THREE.LineSegments(wgeo, new THREE.LineBasicMaterial({ color: 0x3c424b, transparent: true, opacity: 0.55 }));
   wlines.layers.enable(2);
   W3.scene.add(wlines); W3.meshes.wires = wlines;
+  W3.stats.wireSubSegs = 8; W3.stats.wireOpacity = 0.55;
   // street lamps: pole, arm over the road, head
   for (i = 0; i < lampsF.length; i++) {
     var L = lampsF[i];
@@ -1646,8 +1773,9 @@ function buildPolesWires() {
   addToScene(gl.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, false));
 
   // traffic signal poles: vertical pole at (x,y) + horizontal arm (ax,ay) + head at arm end
-  var gs = new Geo(), gsh = new Geo();
+  var gs = new Geo(), gsh = new Geo(), gped = new Geo();
   W3.signalLamps = [];
+  var pedLamps = [], nPedPoles = 0;
   var SIG_ON = ['#ff4636', '#f2c93c', '#35e070'], SIG_OFF = ['#3a1512', '#3a3210', '#143a22'];
   W3.sigOn = [C3(SIG_ON[0]), C3(SIG_ON[1]), C3(SIG_ON[2])];
   W3.sigOff = [C3(SIG_OFF[0]), C3(SIG_OFF[1]), C3(SIG_OFF[2])];
@@ -1675,6 +1803,22 @@ function buildPolesWires() {
       obbBox(gsh, lx3, ly3, az - 0.42, armAng, 0.105, 0.19, 0, 0.24, li === act0 ? W3.sigOn[li] : W3.sigOff[li]);
       W3.signalLamps.push({ p: i, l: li, v0: v0, n: gsh.nv - v0 });
     }
+    // round 7: pedestrian signal head — short post beside the signal pole with a vertical box, red lens on top /
+    // green below, facing across the road. Lit inversely to the vehicle phase (green walking when cars are held at red).
+    var phx = sx + sdx * 0.30, phy = sy + sdy * 0.30, phAng = Math.atan2(sdx, sdy);
+    obbBox(gs, phx, phy, 0, phAng, 0.05, 0.05, 0, 2.06, C3('#4c5158'));
+    obbBox(gped, phx, phy, 2.06, phAng, 0.085, 0.17, 0, 0.76, C3('#22262a'));
+    var pedGreen = (st0 === 2);
+    for (var pside = -1; pside <= 1; pside += 2) {
+      var fx2 = phx + sdx * 0.095 * pside, fy2 = phy + sdy * 0.095 * pside;
+      var vR = gped.nv;
+      obbBox(gped, fx2, fy2, 2.06, phAng, 0.012, 0.115, 0.44, 0.68, pedGreen ? W3.sigOff[0] : W3.sigOn[0]);
+      pedLamps.push({ p: i, l: 0, v0: vR, n: gped.nv - vR, ped: 1 });
+      var vG = gped.nv;
+      obbBox(gped, fx2, fy2, 2.06, phAng, 0.012, 0.115, 0.08, 0.32, pedGreen ? W3.sigOn[2] : W3.sigOff[2]);
+      pedLamps.push({ p: i, l: 2, v0: vG, n: gped.nv - vG, ped: 1 });
+    }
+    nPedPoles++;
   }
   addToScene(gs.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, false));
   var sigMat = new THREE.MeshBasicMaterial({ vertexColors: true });
@@ -1682,6 +1826,12 @@ function buildPolesWires() {
   addToScene(gshMesh, false, false);
   W3.mats.signal = sigMat;
   W3.signalHead = gshMesh;
+  // pedestrian lamp mesh: own mesh so the vehicle-head height stat / test stays at arm height
+  var pedMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+  var pedMesh = gped.toMesh(pedMat, false, false);
+  addToScene(pedMesh, false, false);
+  W3.pedHead = pedMesh; W3.mats.pedSignal = pedMat; W3.pedLamps = pedLamps;
+  W3.stats.pedLamps = pedLamps.length; W3.stats.pedSignalPoles = nPedPoles;
   W3.signalStates = new Int8Array(sigF.length);
   for (i = 0; i < sigF.length; i++) { W3.signalStates[i] = sigState(sigF[i].ph, 0); }
   // round-3 guard: signal heads/lamps must hang at arm height (~5.2..5.7 m), never on the ground
@@ -1708,6 +1858,18 @@ function updateSignals(t) {
     for (var v = L.v0; v < L.v0 + L.n; v++) { arr[v * 3] = cc[0]; arr[v * 3 + 1] = cc[1]; arr[v * 3 + 2] = cc[2]; }
   }
   colAttr.needsUpdate = true;
+  // round 7: pedestrian lamps follow the same cycle inversely (walk on vehicle red, stand on green / amber)
+  var pmesh = W3.pedHead, plamps = W3.pedLamps;
+  if (pmesh && plamps && plamps.length) {
+    var parr = pmesh.geometry.attributes.color.array;
+    for (var k2 = 0; k2 < plamps.length; k2++) {
+      var PL = plamps[k2];
+      var pedLit = (states[PL.p] === 2) ? (PL.l === 2) : (PL.l === 0);
+      var pc = pedLit ? W3.sigOn[PL.l] : W3.sigOff[PL.l];
+      for (var v2 = PL.v0; v2 < PL.v0 + PL.n; v2++) { parr[v2 * 3] = pc[0]; parr[v2 * 3 + 1] = pc[1]; parr[v2 * 3 + 2] = pc[2]; }
+    }
+    pmesh.geometry.attributes.color.needsUpdate = true;
+  }
   W3.stats.signalDynUpdates = (W3.stats.signalDynUpdates || 0) + 1;
 }
 
@@ -1919,7 +2081,9 @@ function buildSigns() {
 
 function buildWallsFences() {
   var i;
-  var gs = new Geo(), gp = new Geo();
+  var gs = new Geo(), gp = new Geo(), gcon = new Geo(), gbrick = new Geo(), gao = new Geo();
+  // round 7: Korean neighbourhood walls — textured concrete-block or red-brick faces with a knocked-down base grime
+  // gradient, a concrete coping cap slab on top and a soft contact-AO strip hugging both faces
   for (i = 0; i < walls.length; i++) {
     var w = walls[i];
     var dx = w.x2 - w.x1, dy = w.y2 - w.y1, l = Math.hypot(dx, dy); if (l < 0.3) { continue; }
@@ -1936,18 +2100,33 @@ function buildWallsFences() {
       gs.quad(f, e, h, g, [[u0, 0], [u1, 0], [u1, vt], [u0, vt]], tint3Arr(col, 0.9), [nx, 0, -ny]);
       gs.quad(h, g, c, d, [[0, vt], [u1, vt], [u1, vt + 0.12], [0, vt + 0.12]], tint3Arr(col, 1.1), [0, 1, 0]);
     } else {
-      gs.quad(a, b, c, d, null, col, [-nx, 0, ny]);
-      gs.quad(f, e, h, g, null, tint3Arr(col, 0.88), [nx, 0, -ny]);
-      gs.quad(h, g, c, d, null, tint3Arr(col, 1.08), [0, 1, 0]);
-      // cap line
-      gp.quad([w.x1 - nx * (th + 0.04), yt, -(w.y1 - ny * (th + 0.04))], [w.x2 - nx * (th + 0.04), yt, -(w.y2 - ny * (th + 0.04))], [w.x2 + nx * (th + 0.04), yt, -(w.y2 + ny * (th + 0.04))], [w.x1 + nx * (th + 0.04), yt, -(w.y1 + ny * (th + 0.04))], null, tint3Arr(col, 0.72), [0, 1, 0]);
-      gp.quad([w.x1 - nx * (th + 0.05), yt - 1, -(w.y1 - ny * (th + 0.05))], [w.x2 - nx * (th + 0.05), yt - 1, -(w.y2 - ny * (th + 0.05))], [w.x2 - nx * (th + 0.05), yt, -(w.y2 - ny * (th + 0.05))], [w.x1 - nx * (th + 0.05), yt, -(w.y1 - ny * (th + 0.05))], null, tint3Arr(col, 0.78));
+      var isBrick = ((w.seed || 0) < 0.36);
+      var wallG = isBrick ? gbrick : gcon;
+      var wcol = isBrick ? mixC3(w.col || '#cfc8bb', '#bf6a4e', 0.78) : col;
+      var tw = 1.6, vtw = yt / tw, tu0 = ((w.seed || 0) * 5.3) % 4, tu1 = tu0 + l / tw;
+      wallG.quad(a, b, c, d, [[tu1, 0], [tu0, 0], [tu0, vtw], [tu1, vtw]], [tint3Arr(wcol, 0.70), tint3Arr(wcol, 0.70), wcol, wcol], [-nx, 0, ny]);
+      wallG.quad(f, e, h, g, [[tu0, 0], [tu1, 0], [tu1, vtw], [tu0, vtw]], [tint3Arr(wcol, 0.62), tint3Arr(wcol, 0.62), tint3Arr(wcol, 0.90), tint3Arr(wcol, 0.90)], [nx, 0, -ny]);
+      var capC = isBrick ? C3('#cfc8bb') : C3('#b6b1a5');
+      obbBox(gp, (w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2, yt, Math.atan2(tx, ty), l / 2 + 0.03, th + 0.06, 0, 0.085, tint3Arr(capC, 0.86), tint3Arr(capC, 1.10));
     }
+    // ground-contact AO strips on both faces (u = 0 at the wall, alpha fades to 0 outward)
+    var aoW = 0.62, aoy = 0.152;
+    gao.quad([w.x1 - nx * th, aoy, -(w.y1 - ny * th)], [w.x2 - nx * th, aoy, -(w.y2 - ny * th)], [w.x2 - nx * (th + aoW), aoy, -(w.y2 - ny * (th + aoW))], [w.x1 - nx * (th + aoW), aoy, -(w.y1 - ny * (th + aoW))], [[0, 0], [0, 1], [1, 1], [1, 0]], [1, 1, 1], [0, 1, 0]);
+    gao.quad([w.x2 + nx * th, aoy, -(w.y2 + ny * th)], [w.x1 + nx * th, aoy, -(w.y1 + ny * th)], [w.x1 + nx * (th + aoW), aoy, -(w.y1 + ny * (th + aoW))], [w.x2 + nx * (th + aoW), aoy, -(w.y2 + ny * (th + aoW))], [[0, 0], [0, 1], [1, 1], [1, 0]], [1, 1, 1], [0, 1, 0]);
   }
   var stoneMat = new THREE.MeshLambertMaterial({ map: texStone(), vertexColors: true, side: THREE.DoubleSide });
   addToScene(gs.toMesh(stoneMat, true, true));
+  var concMat = new THREE.MeshLambertMaterial({ map: texWallConc(), vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gcon.toMesh(concMat, true, true));
+  var brickMat = new THREE.MeshLambertMaterial({ map: texWallBrick(), vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gbrick.toMesh(brickMat, true, true));
   var plainMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
   addToScene(gp.toMesh(plainMat, true, true));
+  W3.mats.wallConc = concMat; W3.mats.wallBrick = brickMat;
+  W3.stats.wallConcWalls = gcon.nv / 4; W3.stats.wallBrickWalls = gbrick.nv / 4; W3.stats.wallCapBoxes = walls.length;
+  var aoMat = new THREE.MeshBasicMaterial({ map: texAO(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  addToScene(gao.toMesh(aoMat, false, false), { mirror: false });
+  W3.mats.ao = aoMat; W3.stats.aoWallVerts = gao.nv;
 
   // yellow pedestrian guard fences: posts + 2 rails
   var gf = new Geo(), fy = C3('#e8b520');
@@ -2002,6 +2181,287 @@ function buildWallsFences() {
     }
   }
   addToScene(gpp.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true }), true, false));
+  // round 7: contact AO around real building footprints + soft elliptical shadows under the plaza benches / planters
+  var gbAO = new Geo();
+  for (i = 0; i < buildings.length; i++) {
+    var bld = buildings[i]; if (bld.f) { continue; }
+    var bpA = bld.pts, bnA = bpA.length >> 1, aoW2 = 0.66, aoy2 = 0.152;
+    for (var bj = 0; bj < bnA; bj++) {
+      var bk = (bj + 1) % bnA;
+      var bax = bpA[2 * bj], bay = bpA[2 * bj + 1], bbx = bpA[2 * bk], bby = bpA[2 * bk + 1];
+      var bex = bbx - bax, bey = bby - bay, bel = Math.hypot(bex, bey); if (bel < 0.5) { continue; }
+      var box = bld.ccw ? bey / bel : -bey / bel, boy = bld.ccw ? -bex / bel : bex / bel;
+      gbAO.quad([bax + box * 0.03, aoy2, -(bay + boy * 0.03)], [bbx + box * 0.03, aoy2, -(bby + boy * 0.03)], [bbx + box * aoW2, aoy2, -(bby + boy * aoW2)], [bax + box * aoW2, aoy2, -(bay + boy * aoW2)], [[0, 0], [0, 1], [1, 1], [1, 0]], [1, 1, 1], [0, 1, 0]);
+    }
+  }
+  addToScene(gbAO.toMesh(new THREE.MeshBasicMaterial({ map: texAO(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }), false, false), { mirror: false });
+  W3.stats.aoBldVerts = gbAO.nv;
+  // elliptical ground shadows under plaza props
+  var gpao = new Geo(), aoe = texAOEllipse();
+  for (i = 0; i < plazaProps.length; i++) {
+    var prA = plazaProps[i];
+    var ahx = prA.planter ? 0.62 : 1.05, ahz = prA.planter ? 0.95 : 0.58;
+    var cs = Math.cos(prA.a), sn = Math.sin(prA.a);
+    function AOQ(lx, lz) { return [prA.x + cs * lx + sn * lz, 0.156, -(prA.y - sn * lx + cs * lz)]; }
+    gpao.quad(AOQ(-ahx, -ahz), AOQ(ahx, -ahz), AOQ(ahx, ahz), AOQ(-ahx, ahz), [[0, 0], [1, 0], [1, 1], [0, 1]], [1, 1, 1], [0, 1, 0]);
+  }
+  if (gpao.nv) { addToScene(gpao.toMesh(new THREE.MeshBasicMaterial({ map: aoe, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5 }), false, false), { mirror: false }); }
+  W3.stats.aoPropVerts = gpao.nv;
+}
+
+/* =========================================================================================
+   ROUND 7: STATION FORECOURT LIFE + BUS SHELTERS (paving band, kerb, bollards, bay paint, tactile, bikes, benches)
+   ========================================================================================= */
+function buildPlazaLife() {
+  var i, j;
+  var gStruct = new Geo();       // opaque street furniture (bollards, shelter frames, benches, bike rack)
+  var gGlass = new Geo();        // shelter glass panels
+  var gBoard = new Geo();        // shelter route boards (textured)
+  var gPave = new Geo();         // granite border band (textured)
+  var gTact = new Geo();         // yellow tactile strip (textured)
+  var gBusMark = new Geo(), gTaxiMark = new Geo();
+  var gAO = new Geo();           // soft elliptical shadows under shelters / racks
+  var stats = { shelters: 0, plazaBollards: 0, bayMarks: 0, tactileQuads: 0, borderQuads: 0, bikes: 0, extraBenches: 0 };
+  function addBench(g, x, y, a) {
+    // slatted timber bench with steel legs + backrest (same vocabulary as the plaza props)
+    for (var lg = -1; lg <= 1; lg += 2) {
+      obbBox(g, x + Math.cos(a) * 0.72 * lg, y - Math.sin(a) * 0.72 * lg, 0, a, 0.34, 0.05, 0, 0.42, C3('#3d4146'));
+    }
+    for (var sl = -1; sl <= 1; sl++) {
+      var so = sl * 0.15;
+      obbBox(g, x + Math.sin(a) * so, y + Math.cos(a) * so, 0, a, 0.155, 0.95, 0.42, 0.48, C3('#8a633f'), C3('#a2784d'));
+    }
+    for (var br = 0; br < 2; br++) {
+      var bz = 0.71 + br * 0.23;
+      obbBox(g, x + Math.sin(a) * 0.40, y + Math.cos(a) * 0.40, 0, a, 0.035, 0.95, bz, bz + 0.11, C3('#7d5a3a'));
+    }
+  }
+  function addWheel(g, cx, cy, fx, fy, r, wid, col) {
+    var rx = fy, ry = -fx, seg = 10;
+    for (var k = 0; k < seg; k++) {
+      var a0 = 2 * Math.PI * k / seg, a1 = 2 * Math.PI * (k + 1) / seg;
+      var c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+      var A0 = [cx + fx * c0 * r - rx * wid * 0.5, 0.33 + s0 * r, -(cy + fy * c0 * r - ry * wid * 0.5)];
+      var B0 = [cx + fx * c1 * r - rx * wid * 0.5, 0.33 + s1 * r, -(cy + fy * c1 * r - ry * wid * 0.5)];
+      var C1 = [cx + fx * c1 * r + rx * wid * 0.5, 0.33 + s1 * r, -(cy + fy * c1 * r + ry * wid * 0.5)];
+      var D0 = [cx + fx * c0 * r + rx * wid * 0.5, 0.33 + s0 * r, -(cy + fy * c0 * r + ry * wid * 0.5)];
+      g.quad(A0, B0, C1, D0, null, col);
+    }
+  }
+  function addBike(g, x, y, a, frameCol) {
+    var fx = Math.sin(a), fy = Math.cos(a), rc = C3('#25292d');
+    addWheel(g, x - fx * 0.50, y - fy * 0.50, fx, fy, 0.32, 0.045, rc);
+    addWheel(g, x + fx * 0.50, y + fy * 0.50, fx, fy, 0.32, 0.045, rc);
+    obbBox(g, x + fx * 0.03, y + fy * 0.03, 0.58, a, 0.40, 0.032, 0, 0.045, frameCol);
+    obbBox(g, x - fx * 0.27, y - fy * 0.27, 0.33, a, 0.038, 0.038, 0, 0.33, frameCol);
+    obbBox(g, x + fx * 0.34, y + fy * 0.34, 0.33, a, 0.038, 0.038, 0, 0.44, frameCol);
+    obbBox(g, x - fx * 0.29, y - fy * 0.29, 0.66, a, 0.10, 0.065, 0, 0.05, C3('#2a2c30'));
+    obbBox(g, x + fx * 0.34, y + fy * 0.34, 0.92, a + Math.PI / 2, 0.24, 0.022, 0, 0.04, C3('#4d545c'));
+  }
+  // one bus shelter: centre (cx, cy) at the roof middle; (tx,ty) along the road; (nxr,nyr) unit vector toward the road centre
+  function addShelter(cx, cy, tx, ty, nxr, nyr) {
+    var ang = Math.atan2(tx, ty), hl = 2.45, hw = 0.78, RH = 2.48;
+    obbBox(gStruct, cx, cy, RH, ang, hl, hw, 0, 0.085, C3('#434a52'), C3('#5d6671'));
+    obbBox(gStruct, cx + nxr * hw * 0.92, cy + nyr * hw * 0.92, RH - 0.07, ang, hl, 0.035, 0, 0.055, C3('#8e97a2'));
+    var pl = hl - 0.30, pw = hw - 0.15;
+    for (var s1 = -1; s1 <= 1; s1 += 2) {
+      for (var s2 = -1; s2 <= 1; s2 += 2) {
+        obbBox(gStruct, cx + tx * pl * s1 + nxr * pw * s2, cy + ty * pl * s1 + nyr * pw * s2, 0, ang, 0.038, 0.038, 0, RH - 0.02, C3('#394048'));
+      }
+    }
+    // glass back panel + top / bottom rails
+    var bxg = cx - nxr * pw, byg = cy - nyr * pw;
+    gGlass.quad([bxg - tx * (pl - 0.08), 0.36, -(byg - ty * (pl - 0.08))], [bxg + tx * (pl - 0.08), 0.36, -(byg + ty * (pl - 0.08))], [bxg + tx * (pl - 0.08), RH - 0.14, -(byg + ty * (pl - 0.08))], [bxg - tx * (pl - 0.08), RH - 0.14, -(byg - ty * (pl - 0.08))], null, [1, 1, 1], [-nxr, 0, nyr]);
+    obbBox(gStruct, bxg, byg, RH - 0.16, ang, pl - 0.04, 0.025, 0, 0.05, C3('#7a838d'));
+    obbBox(gStruct, bxg, byg, 0.36, ang, pl - 0.04, 0.025, 0, 0.04, C3('#7a838d'));
+    // bench against the back: steel legs + 3 timber slats
+    var bxB = cx - nxr * (pw - 0.22), byB = cy - nyr * (pw - 0.22);
+    for (var bl = -1; bl <= 1; bl += 2) {
+      obbBox(gStruct, bxB + tx * 1.15 * bl, byB + ty * 1.15 * bl, 0, ang, 0.04, 0.20, 0, 0.43, C3('#3d434a'));
+    }
+    for (var sl = 0; sl < 3; sl++) {
+      obbBox(gStruct, bxB + nxr * (sl - 1) * 0.145, byB + nyr * (sl - 1) * 0.145, 0.43, ang, 1.32, 0.058, 0, 0.045, C3('#9a6f42'), C3('#b08652'));
+    }
+    // route board near the +tangent end: pole, backing box and two textured faces
+    var rx = cx + tx * (hl - 0.20) + nxr * (pw + 0.10), ry = cy + ty * (hl - 0.20) + nyr * (pw + 0.10);
+    obbBox(gStruct, rx, ry, 0, ang, 0.035, 0.035, 0, 2.34, C3('#7e858c'));
+    obbBox(gStruct, rx, ry, 1.16, ang, 0.42, 0.028, 0, 1.18, C3('#343b43'));
+    for (var fcs = -1; fcs <= 1; fcs += 2) {
+      var bcx = rx + nxr * 0.042 * fcs, bcy = ry + nyr * 0.042 * fcs;
+      var rdx = fcs > 0 ? -nyr : nyr, rdy = fcs > 0 ? nxr : -nxr;
+      var wb = 0.385, yb0 = 1.175, yb1 = 2.325;
+      var qa = [bcx - rdx * wb, yb0, -(bcy - rdy * wb)], qb = [bcx + rdx * wb, yb0, -(bcy + rdy * wb)];
+      var qc = [bcx + rdx * wb, yb1, -(bcy + rdy * wb)], qd = [bcx - rdx * wb, yb1, -(bcy - rdy * wb)];
+      gBoard.quad(qa, qb, qc, qd, [[0, 0], [1, 0], [1, 1], [0, 1]], [1, 1, 1], [nxr * fcs, 0, -nyr * fcs]);
+    }
+    // soft elliptical ground shadow + AO under the shelter
+    var ahx = hl * 0.82, ahz = hw * 1.05;
+    gAO.quad([cx - tx * ahx - nxr * ahz, 0.158, -(cy - ty * ahx - nyr * ahz)], [cx + tx * ahx - nxr * ahz, 0.158, -(cy + ty * ahx - nyr * ahz)], [cx + tx * ahx + nxr * ahz, 0.158, -(cy + ty * ahx + nyr * ahz)], [cx - tx * ahx + nxr * ahz, 0.158, -(cy - ty * ahx + nyr * ahz)], [[0, 0], [1, 0], [1, 1], [0, 1]], [1, 1, 1], [0, 1, 0]);
+    stats.shelters++;
+  }
+  var placed = [];
+  function shelterClear(cx, cy, tx, ty, nxr, nyr) {
+    var hl = 2.45, hw = 0.82;
+    for (var a1 = -1; a1 <= 1; a1 += 2) {
+      for (var a2 = -1; a2 <= 1; a2 += 2) {
+        for (var f2 = 0; f2 <= 1; f2++) {
+          var qx = cx + tx * hl * a1 * (f2 ? 0.95 : 0.45) + nxr * hw * a2 * f2;
+          var qy = cy + ty * hl * a1 * (f2 ? 0.95 : 0.45) + nyr * hw * a2 * f2;
+          if (onRoadSurface(qx, qy, 0.05) || bldAt(qx, qy, 0.15).length || inWater(qx, qy)) { return false; }
+        }
+      }
+    }
+    for (var q = 0; q < trees.length; q++) {
+      var tr = trees[q];
+      if (Math.abs(tr.x - cx) > 4.2 || Math.abs(tr.y - cy) > 4.2) { continue; }
+      var ddx = tr.x - cx, ddy = tr.y - cy;
+      if (Math.abs(ddx * tx + ddy * ty) < hl + 0.35 && Math.abs(ddx * nxr + ddy * nyr) < hw + 0.30) { return false; }
+    }
+    for (var l = 0; l < lampsF.length; l++) {
+      var lp = lampsF[l];
+      var dlx = lp.x - cx, dly = lp.y - cy;
+      if (Math.abs(dlx * tx + dly * ty) < hl + 0.3 && Math.abs(dlx * nxr + dly * nyr) < hw + 0.3) { return false; }
+    }
+    for (var p2 = 0; p2 < placed.length; p2++) {
+      if (Math.hypot(placed[p2][0] - cx, placed[p2][1] - cy) < 7.5) { return false; }
+    }
+    return true;
+  }
+
+  for (i = 0; i < areas.length; i++) {
+    var qz = areas[i];
+    if (qz.t !== 'ped') { continue; }
+    var ed = qz.edge;
+    if (ed) {
+      var ex = ed.tx, ey = ed.ty, inx = ed.nx, iny = ed.ny, el = ed.len;
+      // 1) granite border band along the road-facing edge (0.30 .. 1.15 m inside the kerb)
+      var bi0 = 0.30, bi1 = 1.15, yP = 0.104, bRep = el / 2.0;
+      gPave.quad([ed.ax + inx * bi0, yP, -(ed.ay + iny * bi0)], [ed.bx + inx * bi0, yP, -(ed.by + iny * bi0)], [ed.bx + inx * bi1, yP, -(ed.by + iny * bi1)], [ed.ax + inx * bi1, yP, -(ed.ay + iny * bi1)], [[0, 0], [bRep, 0], [bRep, 1], [0, 1]], [1, 1, 1], [0, 1, 0]);
+      stats.borderQuads++;
+      // 2) pale granite kerb strip at the edge + vertical kerb face down to the carriageway
+      gStruct.quad([ed.ax, 0.110, -ed.ay], [ed.bx, 0.110, -ed.by], [ed.bx + inx * 0.30, 0.114, -(ed.by + iny * 0.30)], [ed.ax + inx * 0.30, 0.114, -(ed.ay + iny * 0.30)], null, C3('#cdc7ba'), [0, 1, 0]);
+      gStruct.quad([ed.ax, 0.02, -ed.ay], [ed.bx, 0.02, -ed.by], [ed.bx, 0.110, -ed.by], [ed.ax, 0.110, -ed.ay], null, C3('#b1ab9f'), [-inx, 0, iny]);
+      // 3) steel bollards along the kerb, skipping the painted bus / taxi bays
+      for (var sb2 = 1.4; sb2 < el - 1.0; sb2 += 2.6) {
+        var bxq = ed.ax + ex * sb2 + inx * 0.44, byq = ed.ay + ey * sb2 + iny * 0.44;
+        var inBay = false;
+        for (var mk = 0; mk < (qz.marks || []).length; mk++) {
+          var M0 = qz.marks[mk], dxq = bxq - M0.cx, dyq = byq - M0.cy;
+          if (Math.abs(dxq * M0.tx + dyq * M0.ty) < M0.L * 0.5 + 1.2 && Math.abs(dxq * M0.nx + dyq * M0.ny) < M0.W * 0.5 + 1.1) { inBay = true; break; }
+        }
+        if (inBay) { continue; }
+        cylGeo(gStruct, bxq, byq, 0.10, 0.060, 0.82, 8, C3('#565c63'));
+        cylGeo(gStruct, bxq, byq, 0.79, 0.068, 0.085, 8, C3('#e3d9a6'));
+        cylGeo(gStruct, bxq, byq, 0.90, 0.072, 0.05, 8, C3('#7c828a'));
+        stats.plazaBollards++;
+      }
+    }
+    // 4) painted bus / taxi bay boxes
+    for (var m2 = 0; m2 < (qz.marks || []).length; m2++) {
+      var mk2 = qz.marks[m2];
+      var hx = mk2.tx * mk2.L * 0.5, hy = mk2.ty * mk2.L * 0.5, wx = mk2.nx * mk2.W * 0.5, wy = mk2.ny * mk2.W * 0.5;
+      var yy = 0.107;
+      var q0 = [mk2.cx - hx - wx, yy, -(mk2.cy - hy - wy)], q1 = [mk2.cx + hx - wx, yy, -(mk2.cy + hy - wy)];
+      var q2 = [mk2.cx + hx + wx, yy, -(mk2.cy + hy + wy)], q3 = [mk2.cx - hx + wx, yy, -(mk2.cy - hy + wy)];
+      var gg2 = mk2.label === '택시' ? gTaxiMark : gBusMark;
+      gg2.quad(q0, q1, q2, q3, [[0, 0], [1, 0], [1, 1], [0, 1]], [1, 1, 1], [0, 1, 0]);
+      stats.bayMarks++;
+    }
+    // 5) yellow tactile paving strip from the station side to the kerb
+    for (var t2 = 0; t2 < (qz.tactile || []).length; t2++) {
+      var tq = qz.tactile[t2], tqy = 0.105;
+      var tlen = Math.hypot(tq[2] - tq[0], tq[3] - tq[1]);
+      gTact.quad([tq[0], tqy, -tq[1]], [tq[2], tqy, -tq[3]], [tq[4], tqy, -tq[5]], [tq[6], tqy, -tq[7]], [[0, 0], [tlen / 0.3, 0], [tlen / 0.3, 2], [0, 2]], [1, 1, 1], [0, 1, 0]);
+      stats.tactileQuads++;
+    }
+    // 6) station forecourt bus shelter at the painted bus bay
+    if (qz.marks && qz.marks.length && qz.edge) {
+      var bm = qz.marks[0];
+      var scx = bm.cx + bm.nx * (bm.W * 0.5 + 0.15 + 0.78), scy = bm.cy + bm.ny * (bm.W * 0.5 + 0.15 + 0.78);
+      if (shelterClear(scx, scy, bm.tx, bm.ty, -bm.nx, -bm.ny)) {
+        addShelter(scx, scy, bm.tx, bm.ty, -bm.nx, -bm.ny); placed.push([scx, scy]);
+        // extra bench beside the shelter (toward +tangent) and one facing the plaza
+        var ebx = scx + bm.tx * 4.4 + bm.nx * 0.4, eby = scy + bm.ty * 4.4 + bm.ny * 0.4;
+        if (!bldAt(ebx, eby, 0.4).length && !onRoadSurface(ebx, eby, 0.2) && pointInPoly(ebx, eby, qz.pts)) { addBench(gStruct, ebx, eby, Math.atan2(bm.tx, bm.ty)); stats.extraBenches++; }
+        var ebx2 = scx - bm.tx * 4.2 - bm.nx * 1.2, eby2 = scy - bm.ty * 4.2 - bm.ny * 1.2;
+        if (!bldAt(ebx2, eby2, 0.4).length && !onRoadSurface(ebx2, eby2, 0.2) && pointInPoly(ebx2, eby2, qz.pts)) { addBench(gStruct, ebx2, eby2, Math.atan2(-bm.tx, -bm.ty)); stats.extraBenches++; }
+      }
+    }
+    // 7) parked bicycle rack near the station building side of the plaza
+    if (qz.a > 4000 && M.landmarks.station) {
+      var stx = M.landmarks.station[0], sty = M.landmarks.station[1];
+      var ddx0 = stx - qz.x, ddy0 = sty - qz.y, dl0 = Math.hypot(ddx0, ddy0) || 1; ddx0 /= dl0; ddy0 /= dl0;
+      var placedRack = false;
+      for (var rad = 6; rad < 34 && !placedRack; rad += 2.5) {
+        var rkx = qz.x + ddx0 * rad + (-ddy0) * 4.0, rky = qz.y + ddy0 * rad + ddx0 * 4.0;
+        var ktx = -ddy0, kty = ddx0;   // rack row tangent (perpendicular to the station direction)
+        var okR = pointInPoly(rkx, rky, qz.pts) && onPlazaInside(qz, rkx, rky, 1.6);
+        for (var qp = 0; qp < plazaProps.length && okR; qp++) { if (Math.hypot(plazaProps[qp].x - rkx, plazaProps[qp].y - rky) < 3.0) { okR = false; } }
+        for (var qm = 0; qm < (qz.marks || []).length && okR; qm++) { if (Math.hypot(qz.marks[qm].cx - rkx, qz.marks[qm].cy - rky) < 6.0) { okR = false; } }
+        for (var qp2 = 0; qp2 < placed.length && okR; qp2++) { if (Math.hypot(placed[qp2][0] - rkx, placed[qp2][1] - rky) < 5.5) { okR = false; } }
+        for (var qt = 0; qt < trees.length && okR; qt++) { if (Math.hypot(trees[qt].x - rkx, trees[qt].y - rky) < 3.0) { okR = false; } }
+        for (var qb = 0; qb < buildings.length && okR; qb++) { var bb = buildings[qb]; if (rkx > bb.minx - 1.5 && rkx < bb.maxx + 1.5 && rky > bb.miny - 1.5 && rky < bb.maxy + 1.5 && inBuilding(rkx, rky)) { okR = false; } }
+        if (!okR) { continue; }
+        // rack: low steel rail on two posts + 6 parked bikes
+        var rAng = Math.atan2(ktx, kty);
+        obbBox(gStruct, rkx, rky, 0.72, rAng, 2.15, 0.028, 0, 0.05, C3('#5f666e'));
+        obbBox(gStruct, rkx + ktx * 2.05, rky + kty * 2.05, 0, rAng, 0.035, 0.035, 0, 0.78, C3('#5f666e'));
+        obbBox(gStruct, rkx - ktx * 2.05, rky - kty * 2.05, 0, rAng, 0.035, 0.035, 0, 0.78, C3('#5f666e'));
+        var bikeCols = ['#3d6a8f', '#8f4a3d', '#4b7a54', '#7a6f4a', '#394b6b', '#6a4a7a'];
+        for (var bk = 0; bk < 6; bk++) {
+          var off = -1.75 + bk * 0.70;
+          addBike(gStruct, rkx + ktx * off - ddx0 * 0.15, rky + kty * off - ddy0 * 0.15, Math.atan2(ddx0, ddy0) + (bk % 2 ? 0.08 : -0.06), C3(bikeCols[bk]));
+          stats.bikes++;
+        }
+        gAO.quad([rkx - ktx * 2.5 - ddx0 * 0.9, 0.158, -(rky - kty * 2.5 - ddy0 * 0.9)], [rkx + ktx * 2.5 - ddx0 * 0.9, 0.158, -(rky + kty * 2.5 - ddy0 * 0.9)], [rkx + ktx * 2.5 + ddx0 * 0.9, 0.158, -(rky + kty * 2.5 + ddy0 * 0.9)], [rkx - ktx * 2.5 + ddx0 * 0.9, 0.158, -(rky - kty * 2.5 + ddy0 * 0.9)], [[0, 0], [1, 0], [1, 1], [0, 1]], [1, 1, 1], [0, 1, 0]);
+        placedRack = true; placed.push([rkx, rky]);
+      }
+    }
+  }
+  // 8) roadside bus shelters on major bus stops along 온천대로 / 충무로
+  var MAJOR = { '온천대로': 1, '충무로': 1 };
+  for (i = 0; i < busF.length; i++) {
+    var bs = busF[i];
+    var nb = nearestSeg(bs.x, bs.y, 1);
+    if (!nb || !MAJOR[nb.s.n]) { continue; }
+    var sw = nb.s.sw || 0; if (sw < 2.0) { continue; }
+    var sbs = ((bs.x - nb.qx) * nb.ty - (bs.y - nb.qy) * nb.tx) >= 0 ? 1 : -1;
+    var nxr2 = sbs * nb.ty, nyr2 = -sbs * nb.tx;          // toward the road centre
+    var dC = nb.s.w / 2 + 1.02;                            // shelter centre distance from the centreline (0.2 m clear of the kerb)
+    var scx2 = nb.qx - nxr2 * dC, scy2 = nb.qy - nyr2 * dC;
+    if (!shelterClear(scx2, scy2, nb.tx, nb.ty, nxr2, nyr2)) { continue; }
+    addShelter(scx2, scy2, nb.tx, nb.ty, nxr2, nyr2); placed.push([scx2, scy2]);
+  }
+
+  // add the geometries to the scene
+  addToScene(gStruct.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, true));
+  if (gGlass.nv) {
+    var glassMat = new THREE.MeshLambertMaterial({ color: 0xa8cadb, transparent: true, opacity: 0.30, side: THREE.DoubleSide, depthWrite: false });
+    addToScene(gGlass.toMesh(glassMat, false, false), { mirror: false });
+    W3.mats.shelterGlass = glassMat;
+  }
+  if (gBoard.nv) {
+    var rbTex = texRouteBoard();
+    var boardMat = new THREE.MeshLambertMaterial({ map: rbTex, side: THREE.FrontSide, emissive: 0xffffff, emissiveMap: rbTex, emissiveIntensity: 0, vertexColors: true });
+    addToScene(gBoard.toMesh(boardMat, false, false), { mirror: false });
+    W3.mats.routeBoard = boardMat;
+  }
+  if (gPave.nv) { addToScene(gPave.toMesh(new THREE.MeshLambertMaterial({ map: texPlazaBand() }), false, true), { mirror: false }); }
+  if (gTact.nv) { addToScene(gTact.toMesh(new THREE.MeshLambertMaterial({ map: texTactile() }), false, true), { mirror: false }); }
+  if (gBusMark.nv) { addToScene(gBusMark.toMesh(new THREE.MeshLambertMaterial({ map: texBayMark('버스'), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }), false, false), { mirror: false }); }
+  if (gTaxiMark.nv) { addToScene(gTaxiMark.toMesh(new THREE.MeshLambertMaterial({ map: texBayMark('택시'), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }), false, false), { mirror: false }); }
+  if (gAO.nv) { addToScene(gAO.toMesh(new THREE.MeshBasicMaterial({ map: texAOEllipse(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5 }), false, false), { mirror: false }); }
+  W3.stats.plazaLife = stats;
+  W3.stats.shelters = stats.shelters; W3.stats.plazaBollards = stats.plazaBollards; W3.stats.plazaBikes = stats.bikes;
+  W3.stats.plazaTactile = stats.tactileQuads; W3.stats.plazaBorder = stats.borderQuads; W3.stats.bayMarks = stats.bayMarks;
+}
+/* point-inside with a margin (every sampled point pad metres around must stay inside the polygon) */
+function onPlazaInside(qz, x, y, pad) {
+  for (var k = 0; k < 8; k++) {
+    var a = k * Math.PI / 4;
+    if (!pointInPoly(x + Math.cos(a) * pad, y + Math.sin(a) * pad, qz.pts)) { return false; }
+  }
+  return true;
 }
 
 function buildRail() {

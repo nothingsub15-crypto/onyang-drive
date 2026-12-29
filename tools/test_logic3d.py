@@ -696,6 +696,43 @@ def main():
           and 'paintArrow' in src_w6 and 'parkingStalls' in src_w6 and 'dashed yellow centre line' in src_w6,
           'round 6 world: roundabout island, tunnel walls/ceiling/portal, dynamic signals, lane arrows, parking stalls, dashed/solid centre rules')
 
+    # round 7: visual polish guards (clouds, windshield, poles/wires, walls/AO, plaza life, tunnel, arrows, clock, ped lamps)
+    print('== 13. round 7: polish guards ==')
+    src_r7 = open(os.path.join(_root, 'src', '05_render.js'), encoding='utf-8').read()
+    src_h7 = open(os.path.join(_root, 'src', '06_hud.js'), encoding='utf-8').read()
+    src_l7 = open(os.path.join(_root, 'src', '01_logic.js'), encoding='utf-8').read()
+    src_w7 = open(os.path.join(_root, 'src', '03_world.js'), encoding='utf-8').read()
+    src_t7 = open(os.path.join(_root, 'src', '02_textures.js'), encoding='utf-8').read()
+    check('painterly cumulus sprite (448x224)' in src_t7 and 'function lobe' in src_t7 and 'cloudStyle' in src_t7
+          and 'backgroundRotation.y = (S.t * 0.0024)' in src_r7,
+          'round 7: painterly layered cloud sprites (448x224 soft lobes, feathered rim, drifts with the sky)')
+    check('cgS' in src_h7 and 'M -40,330 L 430,-10' not in src_h7 and 'ct !== DOM3._clockTxt' in src_h7 and 'function clockText' in src_h7,
+          'round 7: windshield diagonal streak removed (soft radial sheen) + live HH:MM cockpit clock')
+    check('poleTransformers' in src_w7 and 'poleInsulators' in src_w7 and 'wireSubSegs = 8' in src_w7 and 'cylGeo(' in src_w7
+          and 'w.sag * (1 - Math.pow(2 * t - 1, 2))' in src_w7 and 'main: isM ? 1 : 0' in src_l7 and 'opacity: 0.55' in src_w7,
+          'round 7: tapered concrete poles with cross-arms, insulators, cylindrical pole transformers, 8-step catenary wires (lighter grey)')
+    check('function texWallConc' in src_t7 and 'function texWallBrick' in src_t7 and 'function texAO' in src_t7
+          and 'aoWallVerts' in src_w7 and 'aoBldVerts' in src_w7 and 'aoPropVerts' in src_w7 and 'mixC3(w.col' in src_w7,
+          'round 7: concrete-block / brick wall materials + coping caps + wall / building / prop ground-contact AO strips')
+    check('function buildPlazaLife' in src_w7 and 'function addShelter' in src_w7 and 'addBike' in src_w7 and 'texBayMark' in src_t7
+          and 'texTactile' in src_t7 and 'texRouteBoard' in src_t7 and 'plazaBollards' in src_w7 and 'qz.edge = {' in src_l7,
+          'round 7: station forecourt paving band, kerb+bollards, bus/taxi bay paint, tactile strip, bike rack, benches, bus shelters')
+    check('emissive: 0x414a4e' in src_w7 and 'var mit = []' in src_w7 and 'nLight % 3 === 0' in src_w7,
+          'round 7: neutral grey tunnel ceiling with mitred watertight ceiling/walls + cool/warm strip lights')
+    check('var hl = 1.70, sw = 0.15, hw = 0.60' in src_w7 and 'function trimRbPts' in src_w7 and 'function inRbOuter' in src_w7,
+          'round 7: wider lane arrows (readable at distance) + roundabout entry ribbon trim / dash clip')
+    check('W3.pedLamps' in src_w7 and 'pedGreen' in src_w7 and "states[PL.p] === 2" in src_w7 and 'W3.pedHead' in src_w7,
+          'round 7: pedestrian red/green lamp heads synced inversely with the vehicle signal (own mesh)')
+    check("sm2.emissive.setHex(0xffb066)" in src_r7 and "W3.mats.routeBoard.emissiveIntensity" in src_r7,
+          'round 7: warm dusk shopfront emissive + softly lit shelter route boards')
+    ck7 = json.loads(ctx.eval('JSON.stringify(OD.clockInfo())'))
+    okfmt = all(len(v) == 5 and v[2] == ':' and v[:2].isdigit() and v[3:].isdigit() for k, v in ck7.items())
+    check(okfmt and ck7['day'] == '10:24' and ck7['dusk'] == '18:42' and ck7['night'] == '22:47' and ck7['plus10m'] == '10:34',
+          'round 7: dashboard clock HH:MM follows phase (day %s / dusk %s / night %s, +10 min -> %s)' % (ck7['day'], ck7['dusk'], ck7['night'], ck7['plus10m']))
+    r7d = json.loads(ctx.eval('JSON.stringify(OD.r7Info())'))
+    check(isinstance(r7d, dict) and 'pedLamps' in r7d and 'shelters' in r7d and 'wireSubSegs' in r7d,
+          'round 7: OD.r7Info() diagnostics available (headless-safe)')
+
     # headless 3D init does not touch WebGL (OD.lighting reports defaults without renderer)
     check(ctxd.eval('OD.RND.ready') is False, 'logic-only init keeps the WebGL renderer uninitialised (headless-safe)')
 

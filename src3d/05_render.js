@@ -32,6 +32,7 @@ function initRenderer3D(cv) {
   buildPolesWires();
   buildSigns();
   buildWallsFences();
+  buildPlazaLife();
   buildRail();
   buildDistantHills();
   buildPlayerCar(scene);
@@ -193,6 +194,14 @@ function applySky() {
     if (kk.indexOf('wall_') === 0) { W3.mats[kk].emissiveIntensity = wallEmi; }
   }
   if (W3.mats.station) { W3.mats.station.emissiveIntensity = phase === 2 ? 0.55 : (phase === 1 ? 0.30 : 0); }
+  // round 7: warm shopfront window glow at dusk (cozy evening street), white again at night / day
+  if (W3.mats.routeBoard) { W3.mats.routeBoard.emissiveIntensity = phase === 2 ? 0.38 : (phase === 1 ? 0.20 : 0.06); }
+  for (var sk = 0; sk < 2; sk++) {
+    var sm2 = W3.mats['wall_shop' + (sk ? '1' : '')];
+    if (!sm2) { continue; }
+    if (phase === 1) { sm2.emissive.setHex(0xffb066); sm2.emissiveIntensity = 0.60; }
+    else { sm2.emissive.setHex(0xffffff); sm2.emissiveIntensity = phase === 2 ? 1.0 : 0; }
+  }
   if (W3.mats.signs) { W3.mats.signs.emissiveIntensity = phase === 2 ? 0.30 : (phase === 1 ? 0.16 : 0); }
   if (W3.mats.signs2) { W3.mats.signs2.emissiveIntensity = phase === 2 ? 0.22 : (phase === 1 ? 0.12 : 0); }
   if (W3.mats.arch) { for (var a = 0; a < W3.mats.arch.length; a++) { W3.mats.arch[a].emissiveIntensity = phase === 2 ? 0.72 : (phase === 1 ? 0.40 : 0); } }
@@ -343,6 +352,8 @@ function render3D(dt) {
   updateLampGlow(cx, cz, S.night ? 2 : (S.dusk ? 1 : 0), RND.volOn);
   updateSunAndShadow();
   if (W3.hillGroup) { W3.hillGroup.position.set(RND.cam.position.x, 0, RND.cam.position.z); }
+  // round 7: subtle cloud drift — the equirect sky dome turns very slowly (~4 min per degree)
+  if (scene.backgroundRotation) { scene.backgroundRotation.y = (S.t * 0.0024) % (Math.PI * 2); RND.skyDrift = scene.backgroundRotation.y; }
   A3.carG.updateMatrixWorld(true);
   // mirror cameras aim at their local targets
   RND.rearCam.lookAt(RND.rearTgt.getWorldPosition(_v1));

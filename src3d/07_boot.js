@@ -144,6 +144,25 @@ var OD = window.OD = {
       roadFogFar: (R3.scene && R3.scene.fog) ? R3.scene.fog.far : 0
     };
   },
+  clockInfo: function () { return { day: clockText(0, 0), dusk: clockText(1, 0), night: clockText(2, 0), plus10m: clockText(0, 600), now: clockText(S.night ? 2 : (S.dusk ? 1 : 0), S.t) }; },
+  r7Info: function () {
+    var sc = R3.scene;
+    return {
+      cloudDrift: RND.skyDrift || 0, bgRot: !!(sc && sc.backgroundRotation), cloudSpriteW: W3.stats.cloudSpriteW || 0,
+      wireSubSegs: W3.stats.wireSubSegs || 0, wireOpacity: (W3.meshes.wires && W3.meshes.wires.material) ? W3.meshes.wires.material.opacity : 0,
+      poleTransformers: W3.stats.poleTransformers || 0, poleInsulators: W3.stats.poleInsulators || 0, poleMain: W3.stats.poleMain || 0,
+      wallConcWalls: W3.stats.wallConcWalls || 0, wallBrickWalls: W3.stats.wallBrickWalls || 0,
+      aoWallVerts: W3.stats.aoWallVerts || 0, aoBldVerts: W3.stats.aoBldVerts || 0, aoPropVerts: W3.stats.aoPropVerts || 0,
+      shelters: W3.stats.shelters || 0, plazaBollards: W3.stats.plazaBollards || 0, plazaBikes: W3.stats.plazaBikes || 0,
+      plazaTactile: W3.stats.plazaTactile || 0, plazaBorder: W3.stats.plazaBorder || 0, bayMarks: W3.stats.bayMarks || 0,
+      pedLamps: W3.stats.pedLamps || 0, pedSignalPoles: W3.stats.pedSignalPoles || 0, pedHeadMesh: !!W3.pedHead,
+      tunnelCeilEmissive: W3.mats.tunnelCeil ? W3.mats.tunnelCeil.emissive.getHex() : 0, tunnelCeilIntensity: W3.mats.tunnelCeil ? W3.mats.tunnelCeil.emissiveIntensity : 0,
+      shopEmissive: W3.mats.wall_shop ? W3.mats.wall_shop.emissive.getHex() : 0, shopIntensity: W3.mats.wall_shop ? W3.mats.wall_shop.emissiveIntensity : 0,
+      clock: clockText(S.night ? 2 : (S.dusk ? 1 : 0), S.t), clockDom: (DOM3.el && DOM3.el.navClock) ? DOM3.el.navClock.textContent : '',
+      shelterGlass: !!W3.mats.shelterGlass, routeBoard: !!W3.mats.routeBoard, laneArrows: W3.stats.laneArrows || 0,
+      signalHeadY: W3.stats.signalHeadY || null
+    };
+  },
   stats: function () { return { calls: RND.stats.calls, tris: RND.stats.tris, frame: RND.frameNo, cameraPos: RND.cam ? [RND.cam.position.x, RND.cam.position.y, RND.cam.position.z] : null, camFov: RND.cam ? RND.cam.fov : 0 }; },
   RND: RND, A3: A3, W3: W3, DOM3: DOM3, R3: R3
 };

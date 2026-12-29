@@ -408,7 +408,7 @@ function initWorld() {
       var scE = nbs.d * (nbs.s.c === 'primary' ? 0.5 : 1);
       if (scE < bD) { bD = scE; bE = ee; }
     }
-    qz.marks = []; qz.tactile = []; qz.kerb = qp;
+    qz.marks = []; qz.tactile = []; qz.kerb = qp; qz.edge = null;
     var props = [];
     var propHit = function (x, y, pad) {
       for (var q = 0; q < props.length; q++) { if (Math.hypot(props[q].x - x, props[q].y - y) < (pad || 6.5)) { return true; } }
@@ -421,6 +421,8 @@ function initWorld() {
       var etx = (eb[0] - ea[0]) / elen, ety = (eb[1] - ea[1]) / elen;
       var emx = (ea[0] + eb[0]) / 2, emy = (ea[1] + eb[1]) / 2;
       var inx = qz.x - emx, iny = qz.y - emy, inl = Math.hypot(inx, iny) || 1; inx /= inl; iny /= inl;
+      // round 7: the road-facing kerb edge shared with the 3D plaza builder (border band, kerb curb, bollards)
+      qz.edge = { ax: ea[0], ay: ea[1], bx: eb[0], by: eb[1], tx: etx, ty: ety, nx: inx, ny: iny, len: elen };
       // a painted box parallel to the kerb edge: s = shift along the edge (m), inset = distance into the plaza
       var tryMark = function (label, L, Wd, s0s) {
         for (var si = 0; si < s0s.length; si++) {
@@ -796,7 +798,7 @@ function initFeatures() {
         var off = rr.w / 2 + rr.sw + 0.35;
         var px = x - ty * off * sd, py = y + tx * off * sd;
         if (bldAt(px, py, 0.2).length || onRoadSurface(px, py, 0.2)) { lastPole = null; return; }
-        var pole = { x: px, y: py, h: 8.8 + hsh(px, py, 41) * 0.8, tx: tx, ty: ty, arm: 1.5 };
+        var pole = { x: px, y: py, h: 8.8 + hsh(px, py, 41) * 0.8, tx: tx, ty: ty, arm: 1.5, main: isM ? 1 : 0, seed: hsh(px, py, 43) };
         poles.push(pole);
         if (lastPole && Math.hypot(lastPole.x - px, lastPole.y - py) < 52) {
           wires.push({ a: lastPole, b: pole, z: 8.15, sag: 0.95 });

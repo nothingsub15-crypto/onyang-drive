@@ -91,7 +91,7 @@ function buildHudDOM() {
     '<linearGradient id="cgR" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1c1f24"/><stop offset="1" stop-color="#2c3138"/></linearGradient>' +
     '<linearGradient id="cgD" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3f47"/><stop offset="0.16" stop-color="#262a31"/><stop offset="0.5" stop-color="#15181c"/><stop offset="1" stop-color="#0b0d10"/></linearGradient>' +
     '<linearGradient id="cgC" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3c424b"/><stop offset="0.35" stop-color="#22262c"/><stop offset="1" stop-color="#0e1013"/></linearGradient>' +
-    '<linearGradient id="cgG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="rgba(255,255,255,0.13)"/><stop offset="0.55" stop-color="rgba(255,255,255,0.02)"/><stop offset="1" stop-color="rgba(255,255,255,0)"/></linearGradient>' +
+    '<radialGradient id="cgS" cx="0.30" cy="0.04" r="0.86"><stop offset="0" stop-color="rgba(255,255,255,0.085)"/><stop offset="0.55" stop-color="rgba(255,255,255,0.028)"/><stop offset="1" stop-color="rgba(255,255,255,0)"/></radialGradient>' +
     '<linearGradient id="cgH" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="rgba(255,225,195,0)"/><stop offset="1" stop-color="rgba(255,225,195,0.12)"/></linearGradient>' +
     '<linearGradient id="cgV" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16191e"/><stop offset="1" stop-color="#07080a"/></linearGradient>' +
     '<clipPath id="wsClip"><path d="' + WS_PATH + '"/></clipPath>' +
@@ -108,10 +108,9 @@ function buildHudDOM() {
     '<path fill="none" stroke="#07080a" stroke-width="6" d="M 916,24 Q 950,30 962,96 L 1000,318"/>' +
     '<path fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="2" d="M 62,24 Q 30,32 18,98 L -14,300"/>' +
     '<path fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="2" d="M 938,24 Q 970,32 982,98 L 1014,300"/>' +
-    // faint glass reflections inside the windshield
+    // round 7: soft glass sheen inside the windshield (the two harsh diagonal streak slabs were removed)
     '<g clip-path="url(#wsClip)">' +
-    '  <path fill="url(#cgG)" d="M -40,330 L 430,-10 L 600,-10 L 70,356 Z"/>' +
-    '  <path fill="rgba(255,255,255,0.055)" d="M 720,-10 L 1040,190 L 1040,270 L 660,20 Z"/>' +
+    '  <rect x="0" y="0" width="1000" height="380" fill="url(#cgS)"/>' +
     '  <rect x="0" y="268" width="1000" height="112" fill="url(#cgH)"/>' +
     '</g>' +
     // headliner, overhead console, mirror stem
@@ -187,7 +186,8 @@ function buildHudDOM() {
   DOM3.el.navRoad = ninfo.querySelector('#navRoad');
   DOM3.el.nav = nav;
   var nhvac = elC('div', 'navHvac', nav);
-  nhvac.innerHTML = '<span>10:24</span><span>AC 22.0°C · AUTO</span>';
+  nhvac.innerHTML = '<span id="navClock">10:24</span><span>AC 22.0°C · AUTO</span>';
+  DOM3.el.navClock = nhvac.querySelector('#navClock'); DOM3.el.navHvac = nhvac;
 
   // steering wheel: thick leather rim, three spokes with silver trim and button pods, horn pad hub
   var ww = elC('div', 'wheelWrap', cp);
@@ -454,6 +454,20 @@ function drawNavMap() {
   drawMapCanvas(cv, 75, night, true);
 }
 
+/* round 7: dashboard clock — real HH:MM following the day / dusk / night phase and ticking with drive time */
+var CLOCK_BASE = [10 * 60 + 24, 18 * 60 + 42, 22 * 60 + 47];
+function clockMinutes(phase, t) {
+  var ph = phase === 2 ? 2 : (phase === 1 ? 1 : 0);
+  var base = CLOCK_BASE[ph] + Math.floor((t || 0) / 60);   // one clock minute per minute of sim time
+  var lo = ph === 0 ? 8 * 60 : (ph === 1 ? 18 * 60 : 21 * 60);
+  var hi = ph === 0 ? 17 * 60 + 59 : (ph === 1 ? 20 * 60 + 59 : 23 * 60 + 59);
+  return Math.max(lo, Math.min(hi, base));
+}
+function clockText(phase, t) {
+  var m = clockMinutes(phase, t), hh = Math.floor(m / 60), mm = m % 60;
+  return (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm;
+}
+
 /* ---------- per-frame HUD update ---------- */
 function updateHud(dt) {
   if (!DOM3.built) { return; }
@@ -543,6 +557,10 @@ function updateHud(dt) {
     DOM3.el.navTurn.textContent = di.has ? (di.harr + ' ' + di.hint + ' · ' + Math.round(di.dist) + 'm') : '';
     DOM3.el.navRoad.textContent = c.road || '';
     if (DOM3.el.clLimit) { DOM3.el.clLimit.textContent = c.limit ? ('제한 ' + c.limit) : ''; }
+    // round 7: live dashboard clock matched to the current time phase
+    var phNow = S.night ? 2 : (S.dusk ? 1 : 0);
+    var ct = clockText(phNow, S.t);
+    if (ct !== DOM3._clockTxt && DOM3.el.navClock) { DOM3._clockTxt = ct; DOM3.el.navClock.textContent = ct; }
     // round 6: redraw the nav map only when the car moved/turned or the guidance changed (throttled)
     var nowMs2 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : (S.t * 1000);
     var nk = Math.round(c.x * 1.5) + ',' + Math.round(c.y * 1.5) + ',' + Math.round((c.a || 0) * 30) + ',' + (S.night || S.dusk ? 1 : 0) + ',' + (c.road || '') + ',' + (di.has ? (di.name + Math.round(di.dist / 5)) : '');

@@ -245,6 +245,48 @@ async def main():
         check(lim['lim'] == 50 and '50' in lim['txt'] and '50' in lim['cl'], 'speed-limit readout beside the speedometer and in the cluster (%s / %s)' % (lim['txt'], lim['cl']))
         await pg.evaluate("OD.setView(1);")
         await pg.wait_for_timeout(400)
+        print('== round 7: polish ==')
+        await pg.wait_for_timeout(500)
+        r7 = await pg.evaluate("OD.r7Info()")
+        check(r7['cloudSpriteW'] == 448 and r7['bgRot'] and r7['cloudDrift'] > 0, 'round 7: painterly 448x224 cloud sprites + slow sky drift (rotation %.4f)' % r7['cloudDrift'])
+        check(r7['wireSubSegs'] == 8 and 0.3 <= r7['wireOpacity'] <= 0.65, 'round 7: 8-step catenary wires, lighter grey (%d sub-segments, opacity %.2f)' % (r7['wireSubSegs'], r7['wireOpacity']))
+        check(r7['poleTransformers'] >= 50 and r7['poleInsulators'] >= 2000 and r7['poleMain'] >= 300, 'round 7: pole cross-arms with %d insulators, %d cylindrical transformers on %d main-road poles' % (r7['poleInsulators'], r7['poleTransformers'], r7['poleMain']))
+        check(r7['wallConcWalls'] >= 1000 and r7['wallBrickWalls'] >= 200 and r7['aoWallVerts'] >= 10000 and r7['aoBldVerts'] >= 5000 and r7['aoPropVerts'] >= 60, 'round 7: textured walls (concrete %d quads, brick %d quads), ground-contact AO (wall %d, building %d, props %d verts)' % (r7['wallConcWalls'], r7['wallBrickWalls'], r7['aoWallVerts'], r7['aoBldVerts'], r7['aoPropVerts']))
+        check(r7['shelters'] >= 8 and r7['plazaBollards'] >= 10 and r7['plazaBikes'] >= 4 and r7['plazaTactile'] >= 5 and r7['bayMarks'] >= 2 and r7['shelterGlass'] and r7['routeBoard'], 'round 7: station plaza life — %d bus shelters (glass+route board), %d bollards, %d bikes, %d tactile quads, %d bay marks' % (r7['shelters'], r7['plazaBollards'], r7['plazaBikes'], r7['plazaTactile'], r7['bayMarks']))
+        check(r7['pedLamps'] >= 400 and r7['pedHeadMesh'] and r7['signalHeadY'] and r7['signalHeadY'][0] > 5.0, 'round 7: pedestrian signal heads (%d lamps, own mesh) leave vehicle heads at arm height %s' % (r7['pedLamps'], r7['signalHeadY']))
+        check(r7['tunnelCeilEmissive'] == 0x414a4e and r7['tunnelCeilIntensity'] >= 0.5 and r7['clockDom'] and len(r7['clockDom']) == 5 and r7['clockDom'][2] == ':', 'round 7: neutral tunnel ceiling emissive 0x%06x + dashboard clock shows %s' % (r7['tunnelCeilEmissive'], r7['clockDom']))
+        pedchk_js = "(function(){ var w=OD.W3, pl=w.pedLamps, arr=w.pedHead.geometry.attributes.color.array, ok=0, bad=0; for (var k=0;k<pl.length;k+=2){ var L=pl[k], G=pl[k+1], st=w.signalStates[L.p]; var red=arr[L.v0*3], green=arr[G.v0*3+1]; var eR=(st!==2)?w.sigOn[0][0]:w.sigOff[0][0]; var eG=(st===2)?w.sigOn[2][1]:w.sigOff[2][1]; if(Math.abs(red-eR)<1e-3 && Math.abs(green-eG)<1e-3) ok++; else bad++; } return {ok:ok,bad:bad}; })()"
+        p1 = await pg.evaluate(pedchk_js)
+        await pg.evaluate("OD.S.t += 13;")
+        try:
+            await pg.wait_for_function("OD.r6Info().signalDynUpdates > %d" % upd1, timeout=7000)
+        except Exception:
+            pass
+        p2 = await pg.evaluate(pedchk_js)
+        check(p1['bad'] == 0 and p2['bad'] == 0 and p1['ok'] >= 100, 'round 7: pedestrian red/green lamps lit inversely to the vehicle phase (%d poles ok, 0 bad, re-checked after cycle flip)' % p1['ok'])
+        await pg.evaluate("OD.setTimePhase(1);")
+        await pg.wait_for_timeout(900)
+        r7d = await pg.evaluate("OD.r7Info()")
+        clock_dusk_ok = r7d['clock'][:2] in ('18', '19', '20') and r7d['shopEmissive'] == 0xffb066 and r7d['shopIntensity'] >= 0.5
+        await pg.evaluate("OD.setTimePhase(2);")
+        await pg.wait_for_timeout(900)
+        r7n = await pg.evaluate("OD.r7Info()")
+        clock_night_ok = r7n['clock'][:2] in ('21', '22', '23') and r7n['shopEmissive'] == 0xffffff
+        await pg.evaluate("OD.setTimePhase(0);")
+        await pg.wait_for_timeout(700)
+        r7day = await pg.evaluate("OD.r7Info()")
+        check(clock_dusk_ok and clock_night_ok and r7day['clock'][:2] in ('08', '09', '10', '11', '12', '13', '14', '15', '16', '17') and r7day['shopIntensity'] == 0,
+              'round 7: clock follows the phase (dusk %s, night %s, day %s) and dusk shopfront glow is warm 0x%06x at %.2f' % (r7d['clock'], r7n['clock'], r7day['clock'], r7d['shopEmissive'], r7d['shopIntensity']))
+        await pg.evaluate("OD.setView(2);")
+        try:
+            await pg.wait_for_function("!document.getElementById('cockpit').classList.contains('hidden')", timeout=5000)
+        except Exception:
+            pass
+        await pg.wait_for_timeout(500)
+        cd = await pg.evaluate("({t:(document.getElementById('navClock')||{}).textContent||'', hvac:(document.querySelector('.navHvac')||{}).textContent||''})")
+        check(len(cd['t']) == 5 and cd['t'][2] == ':' and cd['t'] in cd['hvac'] and 'AC' in cd['hvac'], 'round 7: cockpit dash clock DOM shows %s (nav strip "%s")' % (cd['t'], cd['hvac']))
+        await pg.evaluate("OD.setView(1);")
+        await pg.wait_for_timeout(400)
         print('== mission ==')
         await pg.evaluate("OD.togglePause();"); await pg.wait_for_timeout(200)
         await pg.evaluate("document.getElementById('btn-quit').click()"); await pg.wait_for_timeout(500)
