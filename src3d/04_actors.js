@@ -270,10 +270,13 @@ function buildCarSUV(scene) {
   var matSeam = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.65, metalness: 0.15 });
   var matMirror = new THREE.MeshStandardMaterial({ color: 0x2a3646, roughness: 0.04, metalness: 0.95, envMapIntensity: 1.6 });
   var matInterior = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.95, metalness: 0.0 });
-  A3.carMats = { body: matBody, glass: matGlass, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, silver: matSilver, trim: matTrim };
+  // round 11: amber turn-signal / hazard lamps (separate left & right materials so each side blinks independently)
+  var matAmberL = new THREE.MeshStandardMaterial({ color: 0x4a2600, emissive: 0xff6200, emissiveIntensity: 0.02, roughness: 0.30 });
+  var matAmberR = new THREE.MeshStandardMaterial({ color: 0x4a2600, emissive: 0xff6200, emissiveIntensity: 0.02, roughness: 0.30 });
+  A3.carMats = { body: matBody, glass: matGlass, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, silver: matSilver, trim: matTrim, amberL: matAmberL, amberR: matAmberR };
 
   // parts merged by material at the end (keeps the SUV in ~15 body draw calls)
-  var parts = { paint: [], glass: [], gloss: [], trim: [], silver: [], chrome: [], led: [], tail: [], brake: [], reverse: [], plateLamp: [], seam: [], mirror: [], interior: [] };
+  var parts = { paint: [], glass: [], gloss: [], trim: [], silver: [], chrome: [], led: [], tail: [], brake: [], reverse: [], plateLamp: [], seam: [], mirror: [], interior: [], amberL: [], amberR: [] };
   var seamParts = parts.seam;             // shut lines / recesses (merged mesh, matSeam)
   function addPart(bag, geo, m) { parts[bag].push({ geo: geo, m: m || null }); }
 
@@ -641,6 +644,9 @@ function buildCarSUV(scene) {
       drapedGrid(gLed2, fFront, fs * 0.655, fs * 0.765, ly, ly + 0.028, 1, 1, 0.023, -1);
     }
     addPart('led', gLed2.geo());
+    // round 11: amber corner indicator strip on the outer edge of each headlamp
+    var gAmb = new GBuf(); drapedGrid(gAmb, fFront, fs * 0.700, fs * 0.796, 0.740, 0.848, 1, 3, 0.032, -1);
+    addPart(fs < 0 ? 'amberL' : 'amberR', gAmb.geo());
     // corner vents in the bumper
     var gVent = new GBuf(); drapedGrid(gVent, fFront, fs * 0.610, fs * 0.790, 0.415, 0.520, 3, 2, 0.014, -1); addPart('gloss', gVent.geo());
   }
@@ -672,6 +678,8 @@ function buildCarSUV(scene) {
     tailPart('tail', new THREE.BoxGeometry(0.200, 0.036, 0.020), ts * 0.575, 1.150, 0.008);
     tailPart('brake', new THREE.BoxGeometry(0.082, 0.072, 0.014), ts * 0.724, 1.150, 0.014);
     tailPart('reverse', new THREE.BoxGeometry(0.105, 0.026, 0.012), ts * 0.585, 1.040, 0.012);
+    // round 11: amber turn-signal strip above each outer tail cluster
+    tailPart(ts < 0 ? 'amberL' : 'amberR', new THREE.BoxGeometry(0.140, 0.032, 0.016), ts * 0.722, 1.240, 0.010);
     // bumper reflectors
     addPart('tail', new THREE.BoxGeometry(0.150, 0.022, 0.012), partMatrix(ts * 0.610, 0.545, 2.300, 0.1, ts * -0.25, 0));
   }
@@ -775,8 +783,8 @@ function buildCarSUV(scene) {
   carG.add(shadowMesh);
 
   /* ================= 12. MERGE BODY PARTS BY MATERIAL -> ~15 DRAW CALLS ================= */
-  var matFor = { paint: matBody, glass: matGlass, gloss: matGloss, trim: matTrim, silver: matSilver, chrome: matChrome, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, seam: matSeam, mirror: matMirror, interior: matInterior };
-  var castBags = { paint: 1, glass: 0, trim: 1, gloss: 0, silver: 1, chrome: 0, led: 0, tail: 0, brake: 0, reverse: 0, plateLamp: 0, seam: 0, mirror: 0, interior: 0 };
+  var matFor = { paint: matBody, glass: matGlass, gloss: matGloss, trim: matTrim, silver: matSilver, chrome: matChrome, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, seam: matSeam, mirror: matMirror, interior: matInterior, amberL: matAmberL, amberR: matAmberR };
+  var castBags = { paint: 1, glass: 0, trim: 1, gloss: 0, silver: 1, chrome: 0, led: 0, tail: 0, brake: 0, reverse: 0, plateLamp: 0, seam: 0, mirror: 0, interior: 0, amberL: 0, amberR: 0 };
   for (var bagKey in parts) {
     if (!parts[bagKey].length) { continue; }
     var merged = new THREE.Mesh(mergeParts(parts[bagKey]), matFor[bagKey]);
@@ -889,10 +897,13 @@ function buildCarSedan(scene) {
   var matSeam = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.65, metalness: 0.15 });
   var matMirror = new THREE.MeshStandardMaterial({ color: 0x2a3646, roughness: 0.04, metalness: 0.95, envMapIntensity: 1.6 });
   var matInterior = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.95, metalness: 0.0 });
-  var mats = { body: matBody, glass: matGlass, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, silver: matSilver, trim: matTrim };
+  // round 11: amber turn-signal / hazard lamps (left & right independent)
+  var matAmberL = new THREE.MeshStandardMaterial({ color: 0x4a2600, emissive: 0xff6200, emissiveIntensity: 0.02, roughness: 0.30 });
+  var matAmberR = new THREE.MeshStandardMaterial({ color: 0x4a2600, emissive: 0xff6200, emissiveIntensity: 0.02, roughness: 0.30 });
+  var mats = { body: matBody, glass: matGlass, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, silver: matSilver, trim: matTrim, amberL: matAmberL, amberR: matAmberR };
   A3.sedMats = mats;
 
-  var parts = { paint: [], glass: [], gloss: [], trim: [], silver: [], chrome: [], led: [], tail: [], brake: [], reverse: [], plateLamp: [], seam: [], mirror: [], interior: [] };
+  var parts = { paint: [], glass: [], gloss: [], trim: [], silver: [], chrome: [], led: [], tail: [], brake: [], reverse: [], plateLamp: [], seam: [], mirror: [], interior: [], amberL: [], amberR: [] };
   function addPart(bag, geo, m) { parts[bag].push({ geo: geo, m: m || null }); }
   function capRing(gb, ring, zc, dirZ) {
     var mx = 0, my = 0, n = ring.length;
@@ -1173,6 +1184,8 @@ function buildCarSedan(scene) {
     addPart('led', new THREE.BoxGeometry(0.15, 0.020, 0.016), partMatrix(fs * 0.500, 0.708, -2.404));
     // bumper corner vent
     addPart('gloss', new THREE.BoxGeometry(0.11, 0.12, 0.020), partMatrix(fs * 0.66, 0.475, -2.386, 0, 0, fs * 0.10));
+    // round 11: amber indicator block outboard of the LED headlamp
+    addPart(fs < 0 ? 'amberL' : 'amberR', new THREE.BoxGeometry(0.085, 0.036, 0.018), partMatrix(fs * 0.740, 0.756, -2.398, 0, 0, fs * 0.05));
   }
   // lower intake + silver chin
   addPart('gloss', new THREE.BoxGeometry(0.90, 0.10, 0.024), partMatrix(0, 0.405, -2.392));
@@ -1191,6 +1204,8 @@ function buildCarSedan(scene) {
     addPart('brake', new THREE.BoxGeometry(0.090, 0.060, 0.014), partMatrix(ts * 0.635, 0.888, 2.368));
     addPart('reverse', new THREE.BoxGeometry(0.110, 0.026, 0.012), partMatrix(ts * 0.555, 0.826, 2.366));
     addPart('tail', new THREE.BoxGeometry(0.150, 0.020, 0.012), partMatrix(ts * 0.590, 0.420, 2.330, 0, ts * 0.22, 0));
+    // round 11: amber turn-signal strip on the top edge of each outer tail cluster
+    addPart(ts < 0 ? 'amberL' : 'amberR', new THREE.BoxGeometry(0.130, 0.024, 0.016), partMatrix(ts * 0.625, 0.928, 2.366));
   }
   // trunk garnish strips + chrome line
   addPart('gloss', new THREE.BoxGeometry(0.88, 0.022, 0.016), partMatrix(0, 0.842, 2.362));
@@ -1285,8 +1300,8 @@ function buildCarSedan(scene) {
   carG.add(shadowMesh);
 
   /* ================= 10. MERGE BY MATERIAL ================= */
-  var matFor = { paint: matBody, glass: matGlass, gloss: matGloss, trim: matTrim, silver: matSilver, chrome: matChrome, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, seam: matSeam, mirror: matMirror, interior: matInterior };
-  var castBags = { paint: 1, glass: 0, trim: 1, gloss: 0, silver: 1, chrome: 0, led: 0, tail: 0, brake: 0, reverse: 0, plateLamp: 0, seam: 0, mirror: 0, interior: 0 };
+  var matFor = { paint: matBody, glass: matGlass, gloss: matGloss, trim: matTrim, silver: matSilver, chrome: matChrome, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, seam: matSeam, mirror: matMirror, interior: matInterior, amberL: matAmberL, amberR: matAmberR };
+  var castBags = { paint: 1, glass: 0, trim: 1, gloss: 0, silver: 1, chrome: 0, led: 0, tail: 0, brake: 0, reverse: 0, plateLamp: 0, seam: 0, mirror: 0, interior: 0, amberL: 0, amberR: 0 };
   for (var bagKey in parts) {
     if (!parts[bagKey].length) { continue; }
     var merged = new THREE.Mesh(mergeParts(parts[bagKey]), matFor[bagKey]);
@@ -1367,15 +1382,29 @@ function updatePlayerCarVisual(dt) {
   }
   // round 8: suspension lean on the body group only (hitbox/physics untouched)
   // roll outward in a corner from lateral acceleration; pitch = nose lift on throttle, dip on braking
+  // round 11: weight transfer now uses the real lateral acceleration (yawRate*v + lateral velocity kick) and a slightly softer,
+  // slower spring; the camera cabin (cockpit / hood) gets its own decoupled, softer nod/sway + vertical bump spring.
   var dyn = A3.carDyn || (A3.carDyn = { r: 0, p: 0 });
-  var latAcc = (c.v * c.v) * Math.tan(c.steer || 0) / 2.78;
-  var tRoll = clamp(latAcc * 0.0078, -0.052, 0.052);
-  var tPitch = clamp((c.accel || 0) * 0.0055, -0.030, 0.022);
-  var k = (dt > 0) ? (1 - Math.exp(-dt * 7.0)) : 0;
+  var latAcc = (c.latAcc !== undefined ? c.latAcc : (c.v * c.v) * Math.tan(c.steer || 0) / 2.78) + (c.vl || 0) * 1.2;
+  var tRoll = clamp(latAcc * 0.0082, -0.058, 0.058);
+  var tPitch = clamp((c.accel || 0) * 0.0058, -0.032, 0.023);
+  var k = (dt > 0) ? (1 - Math.exp(-dt * 6.5)) : 0;
   dyn.r += (tRoll - dyn.r) * k;
   dyn.p += (tPitch - dyn.p) * k;
   if (A3.bodyG) { A3.bodyG.rotation.z = dyn.r; A3.bodyG.rotation.x = dyn.p; }
-  // lamps: tail / brake / reverse / plate follow the time phase + the live brake state
+  var cab = A3.cabinDyn || (A3.cabinDyn = { p: 0, r: 0, y: 0, vy: 0, pr: 0, rr: 0 });
+  var dtc = dt > 0 ? dt : 0.016;
+  var kc = 1 - Math.exp(-dtc * 3.2);
+  cab.pr = clamp((c.accel || 0) * 0.011, -0.050, 0.034);      // braking: camera nods forward-down; throttle: settles back
+  cab.rr = clamp(latAcc * 0.0068, -0.040, 0.040);
+  cab.p += (cab.pr - cab.p) * kc;
+  cab.r += (cab.rr - cab.r) * kc;
+  if (dt > 0) {
+    if (S.cabinKick > 0.001) { cab.vy += S.cabinKick * 0.55; S.cabinKick = 0; }
+    cab.vy += (-90 * cab.y - 11 * cab.vy) * dtc;
+    cab.y = clamp(cab.y + cab.vy * dtc, -0.06, 0.06);
+  }
+  // lamps: tail / brake / reverse / plate follow the time phase + the live brake state; amber = blinkers / hazards
   if (A3.carMats) {
     var ph = S.night ? 2 : (S.dusk ? 1 : 0);
     var kk = S.keys || {};
@@ -1384,6 +1413,9 @@ function updatePlayerCarVisual(dt) {
     if (A3.carMats.brake) { A3.carMats.brake.emissiveIntensity = braking ? (ph === 2 ? 3.2 : (ph === 1 ? 2.6 : 1.6)) : (ph === 2 ? 0.22 : 0.10); }
     if (A3.carMats.reverse) { A3.carMats.reverse.emissiveIntensity = c.v < -0.3 ? 2.4 : 0.0; }
     if (A3.carMats.plateLamp) { A3.carMats.plateLamp.emissiveIntensity = ph === 2 ? 1.4 : (ph === 1 ? 0.9 : 0.0); }
+    var ambOn = S.blinkOn && (S.sigL || S.sigR || S.haz);
+    if (A3.carMats.amberL) { A3.carMats.amberL.emissiveIntensity = (ambOn && (S.sigL || S.haz)) ? (ph === 2 ? 3.4 : 2.6) : 0.02; }
+    if (A3.carMats.amberR) { A3.carMats.amberR.emissiveIntensity = (ambOn && (S.sigR || S.haz)) ? (ph === 2 ? 3.4 : 2.6) : 0.02; }
   }
   // steering diagnostics for tests / reports
   A3.steerDiag = { steer: c.steer, steerMax: c.steerMax || 0.55, yawRate: c.yawRate || 0, camLag: (function () { var d = c.a - S.camYaw; while (d > Math.PI) { d -= 2 * Math.PI; } while (d < -Math.PI) { d += 2 * Math.PI; } return d; })(), roll: dyn.r, pitch: dyn.p, slopePitch: c.slopePitch || 0, slopeSin: c.slopeSin || 0, carType: S.carType || 'suv', wheelDeg: clamp((c.steer || 0) / (c.steerMax || 0.55), -1, 1) * 110 };

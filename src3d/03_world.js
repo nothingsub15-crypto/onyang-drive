@@ -434,7 +434,12 @@ function buildRoads() {
   var matA = new THREE.MeshLambertMaterial({ map: texA, vertexColors: true, side: THREE.DoubleSide });
   applyGroundFade(matA, 55, 160, 0.70);   // far asphalt drops its grain (mips flattened) while wear patches/tracks remain
   var m = g.toMesh(matA, false, true);
-  addToScene(m); W3.mats.road = matA;
+  addToScene(m); W3.mats.road = matA; W3.roadMesh = m;
+  // round 11: wet asphalt — a low-roughness standard material over the same road mesh, swapped in when it rains
+  // (the overcast sky PMREM environment gives the long specular sheen on the wet surface)
+  var matWet = new THREE.MeshStandardMaterial({ map: texA, vertexColors: true, side: THREE.DoubleSide, roughness: 0.07, metalness: 0.68, envMapIntensity: 2.4 });
+  applyGroundFade(matWet, 55, 160, 0.70);
+  W3.mats.roadWet = matWet;
 
   // sidewalks + kerbs (round 6: any sidewalk/kerb quad touching a roundabout zone is dropped, so sidewalks never cross the ring)
   var texS = texSidewalk();

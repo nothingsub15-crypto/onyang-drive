@@ -50,10 +50,15 @@ function TER_slope(x, y, a, d) {
 var S = {
   state: 'start', mode: 'free', view: 0, night: false, dusk: false, sound: true, minimap: true, touch: false,
   t: 0, shake: 0, notice: '', noticeT: 0, collCd: 0,
-  car: { x: 0, y: 0, a: 0, v: 0, steer: 0, steerMax: 0.55, slip: 0, prevYaw: 0, accel: 0, yawRate: 0, onRoad: true, offroad: false, road: '', carY: 0, onBridge: false, slopePitch: 0, slopeSin: 0 },
+  car: { x: 0, y: 0, a: 0, v: 0, vl: 0, steer: 0, steerMax: 0.55, slip: 0, prevYaw: 0, accel: 0, yawRate: 0, onRoad: true, offroad: false, road: '', carY: 0, onBridge: false, slopePitch: 0, slopeSin: 0,
+    gear: 1, shiftT: 0, rpmN: 0.22, latAcc: 0, gripUse: 0 },   // round 11: lateral velocity vl, 6-speed auto gear, shift torque-dip timer, flywheel rpm
   lastRoad: { x: 0, y: 0, a: 0 }, keys: {},
   best: 0, mission: null, score: 0, touchBtns: [], resultTime: 0, fillOn: true, camYaw: 0, camLag: 0,
-  noticeQ: [], newBest: false
+  noticeQ: [], newBest: false,
+  // ---- round 11: ETS2-style cabin systems ----
+  rain: false, radio: false, odo: 12458.0, trip: 0, fuel: 58, fuelWarnCd: 0, fuelEmptyCd: 0,
+  sigL: false, sigR: false, haz: false, blinkT: 0, blinkOn: false, sigArmed: false, sigYaw: 0,
+  cruise: { on: false, target: 0 }, wiperPhase: 0, cabinKick: 0, _surfKey: ''
 };
 var kbdHold = {}, touchPtrs = {};
 var cam = { x: 0, y: 0, z: 1.5, yaw: 0, pitch: 0.03, fov: 70 * DEG, f: 385, rx: 1, ry: 0, ux: 0, uy: 0, uz: 1, fx: 0, fy: 1, fz: 0, horizon: 270, DD: 420, fogA: 120, fogB: 400, narrow: false, short: false };
@@ -2391,10 +2396,12 @@ function notice(msg, dur) {
 function placeCarAtStart() {
   var st = M.start;
   S.car.x = st.x; S.car.y = st.y; S.car.a = st.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
+  S.car.vl = 0; S.car.gear = 1; S.car.shiftT = 0; S.car.rpmN = 0.22; S.car.latAcc = 0; S.car.gripUse = 0;
   S.car.carY = TER(st.x, st.y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(st.x, st.y, st.a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.camYaw = st.a;
   S.lastRoad = { x: st.x, y: st.y, a: st.a };
   S.shake = 0;
+  cancelSignals(); if (S.cruise) { S.cruise.on = false; }
 }
 function OD_startGame(mode) {
   S.mode = mode; S.state = 'drive'; S.t = 0; S.shake = 0; S.noticeT = 0; S.notice = ''; S.noticeQ = []; S.collCd = 0; S.newBest = false;
@@ -2457,9 +2464,11 @@ function updateMission(dt) {
 function resetCar(msg) {
   var lr = S.lastRoad;
   S.car.x = lr.x; S.car.y = lr.y; S.car.a = lr.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
+  S.car.vl = 0; S.car.gear = 1; S.car.shiftT = 0; S.car.latAcc = 0;
   S.car.carY = TER(lr.x, lr.y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(lr.x, lr.y, lr.a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.camYaw = lr.a;
   S.shake = 0;
+  if (S.cruise) { S.cruise.on = false; }
   notice(msg || '도로로 복귀했습니다', 2.0);
 }
 
@@ -2502,23 +2511,66 @@ function OD_step(dt) {
   if (S.wrongCd > 0) { S.wrongCd -= dt; }
   if (S.wrongT >= 3 && !(S.wrongCd > 0)) { notice('일방통행 역주행입니다 · 돌아가세요', 2.2); S.wrongCd = 6; S.wrongT = 0; }
 
-  // ---- physics ----
+  // round 11: brake / handbrake cancel cruise control
+  if ((brk || hand) && S.cruise && S.cruise.on) { cancelCruise('크루즈 해제'); }
+  // round 11: out of fuel — the engine cuts out (coast only)
+  var fuelEmpty = S.fuel <= 0.001;
+  if (fuelEmpty) {
+    if (S.fuelEmptyCd <= 0) { notice('연료가 떨어졌습니다 · 주유소에서 정차 후 주유', 2.4); S.fuelEmptyCd = 10; }
+    thr = 0;
+  }
+  if (S.fuelEmptyCd > 0) { S.fuelEmptyCd -= dt; }
+  if (S.fuelWarnCd > 0) { S.fuelWarnCd -= dt; }
+  // signal relay pulse (~1.3 Hz: 0.40 s on / 0.36 s off) for the amber lamps + cockpit arrows + relay click
+  if (S.sigL || S.sigR || S.haz) { S.blinkT += dt; S.blinkOn = (S.blinkT % 0.76) < 0.40; }
+  else { S.blinkOn = false; S.blinkT = 0; }
+
+  // ---- physics (round 11: weighty ETS2-style driving — 6-speed auto + flywheel, lateral velocity + friction ellipse) ----
   var v = c.v, v0 = v;
   var maxV = offroad ? 8.3 : 34;
+  var wetGrip = S.rain ? 0.72 : 1.0;                   // rain: tire grip drops to 0.72x (longer braking, gentler slides)
+  // 6-speed automatic gearbox: shift points with hysteresis + torque dip after each shift
+  var gU = GEAR_UP, gD = GEAR_DN;
+  if (c.shiftT > 0) { c.shiftT = Math.max(0, c.shiftT - dt); }
+  if (v < -0.3) { if (c.gear > 0) { c.gear = -1; c.shiftT = 0.25; } }
+  else if (c.gear < 0 && v > -0.12) { c.gear = 1; c.shiftT = 0.25; }
+  if (c.gear > 0) {
+    while (c.gear < 6 && v > gU[c.gear] && (thr || v > gU[c.gear] + 1.5)) { c.gear++; c.shiftT = 0.34; S.shiftCount = (S.shiftCount || 0) + 1; S.lastShift = c.gear; }
+    while (c.gear > 1 && v < gD[c.gear]) { c.gear--; c.shiftT = 0.24; S.shiftDownCount = (S.shiftDownCount || 0) + 1; }
+  }
+  var gearN = c.gear > 0 ? c.gear : 1;
+  var gLo = GEAR_LO[gearN], gHi = GEAR_HI[gearN];
+  var inGear = clamp((Math.abs(v) - gLo) / (gHi - gLo), 0, 1);
+  var rpmTarget = c.gear < 0 ? 0.38 : (0.16 + inGear * 0.70 + (thr ? 0.09 : 0));
+  c.rpmN += (clamp(rpmTarget, 0, 1) - c.rpmN) * (1 - Math.exp(-dt * 7.5));   // flywheel inertia (~0.13 s lag)
+  var dipK = c.shiftT > 0 ? (1 - 0.62 * Math.sin(Math.PI * clamp(c.shiftT / 0.34, 0, 1))) : 1;
+  var gearPull = gearN === 1 ? 1.0 : (gearN === 2 ? 0.95 : (gearN === 3 ? 0.88 : (gearN === 4 ? 0.80 : (gearN === 5 ? 0.73 : 0.66))));
+  var crz = !!(S.cruise && S.cruise.on && !thr && !brk && !hand);
+  var crzErr = 0;
   if (thr) {
     if (v < 0) { v += 12 * dt; }
-    else { v += (offroad ? 2.4 : 5.4 * (1 - 0.55 * Math.abs(v) / maxV)) * dt; }
+    else { v += (offroad ? 2.4 : 5.4 * (1 - 0.55 * Math.abs(v) / maxV)) * gearPull * dipK * dt; }
   }
   if (brk) {
-    if (v > 0.4) { v -= 11.5 * dt; }
+    if (v > 0.4) { v -= 11.5 * wetGrip * dt; }
     else { v -= (offroad ? 2.2 : 4.2) * dt; }
   }
-  if (!thr && !brk) {
-    var dec = (offroad ? 3.6 : 0.75) * dt + Math.abs(v) * 0.022 * dt;
-    if (Math.abs(v) <= dec) { v = 0; } else { v -= Math.sign(v) * dec; }
+  if (!thr && !brk && !hand) {
+    if (crz) {
+      // cruise control: proportional throttle / gentle auto-brake to hold the target speed
+      var tv = S.cruise.target / 3.6, errv = tv - v; crzErr = errv;
+      if (errv > 0) { v += (offroad ? 2.4 : 5.4 * (1 - 0.55 * Math.abs(v) / maxV)) * clamp(errv * 1.1, 0, 1) * dipK * dt; }
+      else { v += 11.5 * wetGrip * 0.5 * clamp(errv * 0.55, -1, 0) * dt; }
+      if (v * 3.6 < S.cruise.target * 0.5) { cancelCruise('크루즈 해제'); }
+    } else {
+      // lifting off: drag + engine braking (compression braking is stronger in the lower gears / higher rpm)
+      var eb = offroad ? 3.6 : (0.92 + 0.62 * inGear * (gearN <= 3 ? 1.15 : 0.9));
+      var dec = eb * dt + Math.abs(v) * 0.022 * dt;
+      if (Math.abs(v) <= dec) { v = 0; } else { v -= Math.sign(v) * dec; }
+    }
   }
   if (hand) {
-    var hdec = 9 * dt;
+    var hdec = 9 * wetGrip * dt;
     if (Math.abs(v) <= hdec) { v = 0; } else { v -= Math.sign(v) * hdec; }
   }
   if (Math.abs(v) > maxV) { if (offroad) { v = Math.sign(v) * maxV; } else { v -= Math.sign(v) * (Math.abs(v) - maxV) * 2.2 * dt; } }
@@ -2533,10 +2585,10 @@ function OD_step(dt) {
   var slopeSin = Math.sin(slopePitch);
   c.slopeSin = slopeSin; c.slopePitch = slopePitch;
   var gradeAcc = -9.81 * slopeSin * 0.55;
-  if (thr || brk || hand || Math.abs(v) > 0.05) {
+  if (thr || brk || hand || crz || Math.abs(v) > 0.05) {
     v += gradeAcc * dt;
     // a car at rest on a slope holds unless the engine or brake is pressed (no creep)
-    if (v0 === 0 && !thr && !brk && !hand && Math.abs(v) < 0.30) { v = 0; }
+    if (v0 === 0 && !thr && !brk && !hand && !crz && Math.abs(v) < 0.30) { v = 0; }
   }
   // round 8 steering: bicycle model — yaw rate = v * tan(steer) / wheelbase (2.78 m = 1.42 + 1.36 m axles)
   // speed-sensitive lock: 32 deg parked, ~13.7 deg at 19 km/h, ~8.7 deg at 30 km/h, ~3.3 deg at 60 km/h, ~1.4 deg at 100 km/h
@@ -2550,9 +2602,9 @@ function OD_step(dt) {
   var STUNE = S.steerTune || null;
   var steerRate = towards ? (STUNE ? STUNE.turn : 2.4) : (STUNE ? STUNE.ret : 3.4);
   if (st === 0 && av > 4.0 && !hand) {
-    // gentle caster self-centering: with hands off the wheels trail toward 0.8x the front axle's travel direction
-    var casterTarget = 0.8 * clamp((c.slip || 0) + (c.yawRate || 0) * 1.42 / Math.max(av, 2.5), -0.30, 0.30);
-    if (STUNE && STUNE.casterK !== undefined) { casterTarget = STUNE.casterK * clamp((c.slip || 0) + (c.yawRate || 0) * 1.42 / Math.max(av, 2.5), -0.30, 0.30); }
+    // round 11: caster trail toward the front axle's actual travel direction (body slip + yaw arm) instead of the old scripted slip
+    var fslip = Math.atan2((c.vl || 0) + (c.yawRate || 0) * 1.42, Math.max(av, 0.6));
+    var casterTarget = (STUNE && STUNE.casterK !== undefined ? STUNE.casterK : 0.8) * clamp(fslip, -0.30, 0.30);
     targetSteer = casterTarget;
     steerRate = STUNE ? STUNE.caster : 1.0;
   }
@@ -2570,16 +2622,57 @@ function OD_step(dt) {
   var camRate = 4.3 + Math.min(2.4, av * 0.09);
   S.camYaw += dyaw * (1 - Math.exp(-dt * camRate));
   if (S.camYaw > Math.PI) { S.camYaw -= 2 * Math.PI; } else if (S.camYaw < -Math.PI) { S.camYaw += 2 * Math.PI; }
-  // lateral grip easing: the travel direction lags quick yaw CHANGES (weighty turn-in / unwind), then settles to zero in a
-  // steady corner so the car never crabs wide; the handbrake adds a slide
-  c.slip += -(yawRate - (c.prevYaw || 0)) * (0.085 + (hand ? 0.16 : 0));
-  c.slip -= c.slip * (1 - Math.exp(-dt * 5.5));
-  if (av < 1.0) { c.slip *= Math.max(0, 1 - dt * 8); }
-  if (c.slip > 0.045) { c.slip = 0.045; } else if (c.slip < -0.045) { c.slip = -0.045; }
+  // round 11: lateral velocity (body frame, +right) with a progressive Pacejka-like tire curve (linear cornering stiffness
+  // that saturates at the grip limit) and a friction-ellipse blend under combined braking + steering.
+  //   d(vl)/dt = a_lat - yawRate * v          (road pulls the body sideways as it yaws)
+  //   a_lat    = -vl * C, saturated at ±a_lat_max   (dry 0.82 g, wet ×0.72)
+  var longUse = brk ? 0.92 : (hand ? 0.55 : (crz && crzErr < -0.2 ? 0.5 : (thr ? 0.22 : 0)));
+  var aLatMax = 9.81 * 0.82 * wetGrip * (hand ? 0.40 : 1.0) * Math.sqrt(Math.max(0.18, 1 - longUse * longUse));
+  var Cgrip = (S.rain ? 5.8 : 8.6) * (offroad ? 0.55 : 1.0);          // cornering stiffness (1/s)
+  var aLat = -(c.vl || 0) * Cgrip;
+  if (aLat > aLatMax) { aLat = aLatMax; } else if (aLat < -aLatMax) { aLat = -aLatMax; }
+  c.vl = (c.vl || 0) + (aLat - yawRate * v) * dt;
+  if (av < 2.0) { c.vl *= Math.max(0, 1 - dt * (4.0 + (2.0 - av) * 4.0)); }
+  c.vl = clamp(c.vl, -4.5, 4.5);
+  c.gripUse = Math.abs(aLat) / Math.max(0.01, aLatMax);   // 1 = at the grip limit (slide feel)
+  c.latAcc = yawRate * v;
+  c.slip = av > 0.6 ? Math.atan2(c.vl, Math.max(av, 0.6)) : 0;       // body slip angle (diagnostics + caster)
   c.prevYaw = yawRate;
-  var travelA = c.a + c.slip;
-  var nx = c.x + Math.sin(travelA) * v * dt, ny = c.y + Math.cos(travelA) * v * dt;
+  // world velocity = forward*v + right*vl  (forward = (sin a, cos a), right = (cos a, -sin a))
+  var cwa = Math.cos(c.a), swa = Math.sin(c.a);
+  var wxv = swa * v + cwa * c.vl, wyv = cwa * v - swa * c.vl;
+  var nx = c.x + wxv * dt, ny = c.y + wyv * dt;
   c.accel += ((v - v0) / dt - c.accel) * Math.min(1, dt * 8);
+
+  // ---- round 11: turn-signal auto-cancel after the turn straightens out ----
+  if (S.sigL || S.sigR) {
+    var sd = S.sigL ? -1 : 1;
+    if (!S.sigArmed && c.steer * sd > 0.05 && av > 1.2) { S.sigArmed = true; S.sigYaw = 0; }
+    if (S.sigArmed) {
+      S.sigYaw += yawRate * dt;
+      if (av > 0.5 && Math.abs(c.steer) < 0.035 && Math.abs(yawRate) < 0.07) {
+        if (S.sigYaw * sd > 0.22) {
+          if (S.sigL) { S.sigL = false; } else { S.sigR = false; }
+          S.blinkT = 0; S.blinkOn = false; notice('깜빡이 자동 해제', 1.3);
+        }
+        S.sigArmed = false; S.sigYaw = 0;
+      }
+    }
+  }
+
+  // ---- round 11: odometer / trip / fuel ----
+  var stepDist = av * dt;                       // metres this step
+  S.odo += stepDist / 1000; S.trip += stepDist / 1000;
+  S._odoSaveT = (S._odoSaveT || 0) + dt;
+  if (S._odoSaveT > 4) { S._odoSaveT = 0; lsSet('onyang3d_odo', S.odo.toFixed(3)); lsSet('onyang3d_trip', S.trip.toFixed(3)); lsSet('onyang3d_fuel', S.fuel.toFixed(3)); }
+  var kmhNow = av * 3.6;
+  var engineLoad = (thr ? (0.55 + 0.45 * clamp(kmhNow / 100, 0, 1)) : 0.06) + Math.max(0, slopeSin) * 1.5 + Math.max(0, c.accel) * 0.06;
+  var lPer100 = 5.6 + 9.5 * engineLoad + 0.016 * kmhNow;               // ~6 L/100km cruising, ~13-16 L/100km uphill at full throttle
+  var flowLph = (fuelEmpty ? 0 : 0.65) + lPer100 * kmhNow / 100;       // litres per hour (idle 0.65 L/h)
+  var prevFuel = S.fuel;
+  S.fuel = Math.max(0, S.fuel - flowLph * dt / 3600);
+  if (prevFuel > 0 && S.fuel <= 0) { notice('연료가 떨어졌습니다 · 주유소에서 정차 후 주유', 2.4); S.fuelEmptyCd = 0; }
+  if (S.fuel / FUEL_TANK < 0.15 && S.fuel > 0 && S.fuelWarnCd <= 0) { notice('연료 부족 (' + Math.round(S.fuel / FUEL_TANK * 100) + '%) · 주유소에서 정차 후 R', 2.4); S.fuelWarnCd = 40; }
 
   // ---- boundaries / water ----
   var bx = M.bbox, ox = M.origin;
@@ -2683,6 +2776,19 @@ function OD_step(dt) {
       S.lastRoad = { x: c.x, y: c.y, a: c.a };
     }
   }
+  // ---- round 11: cabin bump cues — crosswalks, surface / ramp joins, rough off-road (consumed by A3.cabinDyn in the renderer) ----
+  if (S._bumpCd > 0) { S._bumpCd -= dt; }
+  var sKey = (offroad ? 'g' : 'r') + (c.onBridge ? 'b' : '') + Math.round((c.terrainY || 0) * 0.6);
+  if (S._surfKey && sKey !== S._surfKey && Math.abs(v) > 1.5) { S.cabinKick = Math.min(0.4, (S.cabinKick || 0) + 0.07 + Math.min(0.12, Math.abs(v) * 0.008)); }
+  S._surfKey = sKey;
+  if (Math.abs(v) > 2 && S._bumpCd <= 0 && M.crossings && M.crossings.length) {
+    var cg = M.crossings;
+    for (var ci3 = 0; ci3 < cg.length; ci3++) {
+      var ddx = cg[ci3][0] - c.x, ddy = cg[ci3][1] - c.y;
+      if (ddx * ddx + ddy * ddy < 5.3) { S.cabinKick = Math.min(0.4, (S.cabinKick || 0) + 0.05 + Math.min(0.07, Math.abs(v) * 0.005)); S._bumpCd = 0.3; break; }
+    }
+  }
+  if (offroad && Math.abs(v) > 2.5 && S._bumpCd <= 0) { S.cabinKick = Math.min(0.4, (S.cabinKick || 0) + 0.03 + Math.min(0.05, Math.abs(v) * 0.004)); S._bumpCd = 0.18; }
   if (S.mode === 'mission') { updateMission(dt); }
 }
 
@@ -2724,7 +2830,84 @@ function initAudio() {
       nb = { src: ns, f: nf, g: ng };
     }
     audio = { o: osc1, o2: osc2, am: am, lfo: lfo, f: f, g: gn, noise: nb };
+    // round 11: rain ambience (looped band-passed noise), radio chord pad + lo-fi beat, blinker relay click buffers
+    try {
+      var rbuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate);
+      var rd = rbuf.getChannelData(0);
+      for (var rj = 0; rj < rd.length; rj++) { rd[rj] = Math.random() * 2 - 1; }
+      var rsrc = AC.createBufferSource(); rsrc.buffer = rbuf; rsrc.loop = true;
+      var rf = AC.createBiquadFilter(); rf.type = 'bandpass'; rf.frequency.value = 1500; rf.Q.value = 0.45;
+      var rf2 = AC.createBiquadFilter(); rf2.type = 'highpass'; rf2.frequency.value = 500;
+      var rg = AC.createGain(); rg.gain.value = 0;
+      rsrc.connect(rf); rf.connect(rf2); rf2.connect(rg); rg.connect(AC.destination); rsrc.start();
+      audio.rain = { g: rg, f: rf };
+      // radio: 4 detuned triangle voices + sine bass through a low-pass into a master gain (kept very low under the engine)
+      var rLP = AC.createBiquadFilter(); rLP.type = 'lowpass'; rLP.frequency.value = 1050; rLP.Q.value = 0.5;
+      var rGain = AC.createGain(); rGain.gain.value = 0;
+      var rOsc = [], rOG = [];
+      for (var ro = 0; ro < 4; ro++) { var oo = AC.createOscillator(); oo.type = 'triangle'; oo.frequency.value = 220; var og = AC.createGain(); og.gain.value = 0.20; oo.connect(og); og.connect(rLP); oo.start(); rOsc.push(oo); rOG.push(og); }
+      var bassO = AC.createOscillator(); bassO.type = 'sine'; bassO.frequency.value = 87; var bassG = AC.createGain(); bassG.gain.value = 0.34; bassO.connect(bassG); bassG.connect(rLP); bassO.start();
+      rLP.connect(rGain); rGain.connect(AC.destination);
+      audio.radio = { osc: rOsc, og: rOG, bass: bassO, bassG: bassG, g: rGain, lp: rLP, nextBeat: 0, chord: -1, beatN: 0 };
+      // short noise buffers for the relay click and the brushed hat
+      var cbuf = AC.createBuffer(1, Math.floor(AC.sampleRate * 0.05), AC.sampleRate);
+      var cd = cbuf.getChannelData(0);
+      for (var cj = 0; cj < cd.length; cj++) { cd[cj] = (Math.random() * 2 - 1) * (1 - cj / cd.length); }
+      audio.clickBuf = cbuf;
+    } catch (e1) { }
   } catch (e) { audio = null; }
+}
+var RADIO_PROG = [
+  { ch: [53, 57, 60, 64], bass: 41 },   // Fmaj7
+  { ch: [52, 55, 59, 62], bass: 40 },   // Em7
+  { ch: [50, 53, 57, 60], bass: 38 },   // Dm7
+  { ch: [48, 52, 55, 59], bass: 36 }    // Cmaj7
+];
+function playRelayClick(hi) {
+  if (!AC || !audio || !S.sound) { return; }
+  try {
+    var t = AC.currentTime;
+    var o = AC.createOscillator(), g = AC.createGain();
+    o.type = 'square'; o.frequency.setValueAtTime(hi ? 1480 : 1120, t);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.045, t + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.024);
+    o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + 0.03);
+    if (audio.clickBuf) {
+      var ns = AC.createBufferSource(); ns.buffer = audio.clickBuf;
+      var nf = AC.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = hi ? 2600 : 1900; nf.Q.value = 2.4;
+      var ng = AC.createGain(); ng.gain.setValueAtTime(0.07, t); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.018);
+      ns.connect(nf); nf.connect(ng); ng.connect(AC.destination); ns.start(t); ns.stop(t + 0.03);
+    }
+  } catch (e) { }
+}
+function updateRadio(t) {
+  if (!audio || !audio.radio) { return; }
+  var RD = audio.radio;
+  RD.g.gain.setTargetAtTime(S.radio ? 0.040 : 0, t, 0.35);
+  if (!S.radio) { RD.nextBeat = 0; return; }
+  var chordIdx = Math.floor(t / 3.6) % 4;
+  if (chordIdx !== RD.chord) {
+    RD.chord = chordIdx;
+    var pr = RADIO_PROG[chordIdx];
+    for (var i = 0; i < 4; i++) { RD.osc[i].frequency.setTargetAtTime(440 * Math.pow(2, (pr.ch[i] - 69) / 12), t, 0.18); }
+    RD.bass.frequency.setTargetAtTime(440 * Math.pow(2, (pr.bass - 69) / 12), t, 0.16);
+  }
+  // lo-fi beat: soft kick on even pulses, brushed hat on odd (0.42 s pulse ~ 71 bpm half-time feel)
+  if (RD.nextBeat < t - 0.5) { RD.nextBeat = t + 0.04; }
+  while (RD.nextBeat < t + 0.10) {
+    var bt = RD.nextBeat, bn = RD.beatN++;
+    if (bn % 2 === 0) {
+      var ko = AC.createOscillator(), kg = AC.createGain(); ko.type = 'sine';
+      ko.frequency.setValueAtTime(112, bt); ko.frequency.exponentialRampToValueAtTime(46, bt + 0.10);
+      kg.gain.setValueAtTime(0.0001, bt); kg.gain.exponentialRampToValueAtTime(0.055, bt + 0.008); kg.gain.exponentialRampToValueAtTime(0.0001, bt + 0.22);
+      ko.connect(kg); kg.connect(AC.destination); ko.start(bt); ko.stop(bt + 0.24);
+    } else if (audio.clickBuf) {
+      var hs = AC.createBufferSource(); hs.buffer = audio.clickBuf;
+      var hf = AC.createBiquadFilter(); hf.type = 'highpass'; hf.frequency.value = 5200;
+      var hg = AC.createGain(); hg.gain.setValueAtTime(0.010, bt); hg.gain.exponentialRampToValueAtTime(0.0001, bt + 0.045);
+      hs.connect(hf); hf.connect(hg); hg.connect(AC.destination); hs.start(bt); hs.stop(bt + 0.06);
+    }
+    RD.nextBeat += 0.42;
+  }
 }
 function updateAudio() {
   if (!audio || !AC) { return; }
@@ -2732,28 +2915,85 @@ function updateAudio() {
     if (!S.sound) {
       audio.g.gain.setTargetAtTime(0, AC.currentTime, 0.05);
       if (audio.noise) { audio.noise.g.gain.setTargetAtTime(0, AC.currentTime, 0.05); }
+      if (audio.rain) { audio.rain.g.gain.setTargetAtTime(0, AC.currentTime, 0.05); }
+      if (audio.radio) { audio.radio.g.gain.setTargetAtTime(0, AC.currentTime, 0.08); }
       return;
     }
     var v = Math.abs(S.car.v), thr = (S.keys.ArrowUp || S.keys.KeyW) ? 1 : 0;
     var t = AC.currentTime;
-    // 4-step gear feel: within a gear the pitch climbs with speed, and it drops slightly on each upshift
-    var gLo = [0, 7.0, 14.5, 23.5], gHi = [7.0, 14.5, 23.5, 40];
-    var gi = 0; while (gi < 3 && v > gHi[gi]) { gi++; }
-    var inGear = clamp((v - gLo[gi]) / (gHi[gi] - gLo[gi]), 0, 1);
-    var rev = 0.32 + inGear * 0.68;
-    var rpmN = clamp(gi * 0.16 + rev * 0.30, 0, 1);
-    var baseFreq = 38 + rpmN * 78 + thr * 5;
-    audio.o.frequency.setTargetAtTime(baseFreq, t, 0.06);
-    audio.o2.frequency.setTargetAtTime(baseFreq * 1.011, t, 0.06);
+    // round 11: 6-speed automatic + flywheel — the pitch follows the smoothed engine rpm (c.rpmN) and drops on each upshift
+    var rpmNUse = (S.car.rpmN !== undefined ? S.car.rpmN : 0.3);
+    var baseFreq = 36 + rpmNUse * 100 + thr * 6 - (S.car.gear < 0 ? 8 : 0);
+    audio.o.frequency.setTargetAtTime(baseFreq, t, 0.05);
+    audio.o2.frequency.setTargetAtTime(baseFreq * 1.011, t, 0.05);
     audio.lfo.frequency.setTargetAtTime(Math.max(20, baseFreq * 0.5), t, 0.07);
-    audio.f.frequency.setTargetAtTime(300 + rpmN * 620 + thr * 260, t, 0.08);
+    audio.f.frequency.setTargetAtTime(300 + rpmNUse * 620 + thr * 260, t, 0.08);
     var vol = S.state === 'drive' ? (0.016 + thr * 0.022 + Math.min(0.026, v * 0.0016)) : 0;
     audio.g.gain.setTargetAtTime(vol, t, 0.09);
     if (audio.noise) {
-      audio.noise.f.frequency.setTargetAtTime(60 + rpmN * 90 + thr * 30, t, 0.08);
+      audio.noise.f.frequency.setTargetAtTime(60 + rpmNUse * 90 + thr * 30, t, 0.08);
       audio.noise.g.gain.setTargetAtTime(S.state === 'drive' ? (0.004 + thr * 0.012 + Math.min(0.014, v * 0.0006)) : 0, t, 0.10);
     }
+    // round 11: rain ambience mixed gently under the engine; cozy radio pad; relay tick-tock on each blink edge
+    if (audio.rain) { audio.rain.g.gain.setTargetAtTime(S.rain ? (S.state === 'drive' ? 0.030 : 0.014) : 0, t, 0.25); }
+    updateRadio(t);
+    if (S.blinkOn !== S._blinkPrevAudio) {
+      S._blinkPrevAudio = S.blinkOn;
+      if (S.sigL || S.sigR || S.haz) { playRelayClick(S.blinkOn); }
+    }
   } catch (e) { }
+}
+
+/* ---- round 11: 6-speed automatic gearbox tables + cabin convenience systems (signals, hazards, cruise, weather, radio, fuel) ---- */
+var GEAR_UP = [0, 6.5, 12.2, 17.8, 23.4, 29.0, 99];   // road speed (m/s) to upshift FROM gear i
+var GEAR_DN = [0, 0, 4.8, 9.8, 14.8, 19.8, 24.8];     // road speed (m/s) to downshift from gear i to i-1
+var GEAR_LO = [0, 0, 5.2, 10.8, 16.2, 21.8, 27.4];    // rpm-band lower bound per gear (for the in-gear rpm sweep)
+var GEAR_HI = [0, 7.0, 12.8, 18.4, 24.0, 29.6, 40.0]; // rpm-band upper bound per gear
+var FUEL_TANK = 58;                                    // litres
+var FUEL_STATIONS = null;
+function setSignal(dir) {
+  if (dir === 'L') { if (S.sigL && !S.haz) { S.sigL = false; } else { S.sigL = true; S.sigR = false; S.haz = false; } }
+  else if (dir === 'R') { if (S.sigR && !S.haz) { S.sigR = false; } else { S.sigR = true; S.sigL = false; S.haz = false; } }
+  S.sigArmed = false; S.sigYaw = 0; S.blinkT = 0;
+}
+function toggleHazard() {
+  S.haz = !S.haz; if (S.haz) { S.sigL = false; S.sigR = false; }
+  S.sigArmed = false; S.sigYaw = 0; S.blinkT = 0;
+}
+function cancelSignals() { S.sigL = false; S.sigR = false; S.haz = false; S.blinkOn = false; S.blinkT = 0; S.sigArmed = false; S.sigYaw = 0; }
+function toggleCruise() {
+  if (!S.cruise) { S.cruise = { on: false, target: 0 }; }
+  if (S.cruise.on) { S.cruise.on = false; notice('크루즈 컨트롤 해제', 1.6); return false; }
+  var kmh = Math.abs(S.car.v) * 3.6;
+  if (kmh < 20) { notice('크루즈: 20 km/h 이상에서 켜기', 1.8); return false; }
+  S.cruise.on = true; S.cruise.target = Math.max(20, Math.round(kmh));
+  notice('크루즈 ' + S.cruise.target + ' km/h', 1.6);
+  return true;
+}
+function cruiseAdjust(d) {
+  if (!S.cruise || !S.cruise.on) { return; }
+  S.cruise.target = clamp(S.cruise.target + d, 20, 120);
+  notice('크루즈 ' + S.cruise.target + ' km/h', 1.2);
+}
+function cancelCruise(msg) { if (S.cruise && S.cruise.on) { S.cruise.on = false; if (msg) { notice(msg, 1.6); } } }
+function setRain(on) {
+  S.rain = !!on; lsSet('onyang3d_rain', S.rain ? '1' : '0');
+  if (typeof applySky === 'function') { applySky(); }
+  if (typeof syncUI === 'function') { syncUI(); }
+}
+function toggleRain() { setRain(!S.rain); notice(S.rain ? '날씨: 비 · 노면 미끄럼' : '날씨: 맑음', 1.8); }
+function toggleRadio() { S.radio = !S.radio; lsSet('onyang3d_radio', S.radio ? '1' : '0'); notice(S.radio ? '라디오 켜짐' : '라디오 꺼짐', 1.4); if (typeof syncUI === 'function') { syncUI(); } }
+function fuelPct() { return clamp(S.fuel / FUEL_TANK, 0, 1); }
+function fuelStationNear() {
+  if (!FUEL_STATIONS) { var ps = M.pois || []; FUEL_STATIONS = []; for (var i = 0; i < ps.length; i++) { if (ps[i].k === 'fuel') { FUEL_STATIONS.push(ps[i]); } } }
+  var best = null, bd = 34;
+  for (var j = 0; j < FUEL_STATIONS.length; j++) { var d = Math.hypot(FUEL_STATIONS[j].x - S.car.x, FUEL_STATIONS[j].y - S.car.y); if (d < bd) { bd = d; best = FUEL_STATIONS[j]; } }
+  return best;
+}
+function refuelFuel() {
+  if (S.fuel >= FUEL_TANK - 0.05) { notice('연료가 이미 가득 찼습니다', 1.6); return false; }
+  S.fuel = FUEL_TANK; lsSet('onyang3d_fuel', S.fuel.toFixed(3));
+  notice('주유 완료 · 가득 참', 1.8); return true;
 }
 
 /* ---- keys & prefs ---- */
@@ -2780,13 +3020,26 @@ function toggleSound() { S.sound = !S.sound; lsSet('onyang3d_sound', S.sound ? '
 function toggleFill() { S.fillOn = !S.fillOn; lsSet('onyang_fill', S.fillOn ? '1' : '0'); syncUI(); }
 function OD_setKey(code, down) {
   if (down) {
-    if (S.keys[code] && (code === 'KeyC' || code === 'KeyM' || code === 'KeyN' || code === 'KeyR' || code === 'KeyP' || code === 'Escape' || code === 'KeyB' || code === 'KeyV')) { return; }
+    if (S.keys[code] && (code === 'KeyC' || code === 'KeyM' || code === 'KeyN' || code === 'KeyR' || code === 'KeyP' || code === 'Escape' || code === 'KeyB' || code === 'KeyV' || code === 'KeyQ' || code === 'KeyE' || code === 'KeyF' || code === 'KeyU' || code === 'KeyT' || code === 'KeyG' || code === 'BracketLeft' || code === 'BracketRight')) { return; }
     if (code === 'KeyV') { toggleCarType(); }
     else if (code === 'KeyC' && S.state === 'drive') { cycleView(); }
     else if (code === 'KeyM') { S.minimap = !S.minimap; }
     else if (code === 'KeyN') { toggleNight(); }
     else if (code === 'KeyB') { toggleSound(); }
-    else if (code === 'KeyR' && S.state === 'drive') { resetCar('도로로 복귀했습니다'); }
+    else if (code === 'KeyQ' && S.state === 'drive') { setSignal('L'); }
+    else if (code === 'KeyE' && S.state === 'drive') { setSignal('R'); }
+    else if (code === 'KeyF' && S.state === 'drive') { toggleHazard(); }
+    else if (code === 'KeyU' && S.state === 'drive') { toggleCruise(); }
+    else if (code === 'BracketRight' && S.state === 'drive') { cruiseAdjust(5); }
+    else if (code === 'BracketLeft' && S.state === 'drive') { cruiseAdjust(-5); }
+    else if (code === 'KeyT') { toggleRain(); }
+    else if (code === 'KeyG') { toggleRadio(); }
+    else if (code === 'KeyR' && S.state === 'drive') {
+      var stn = fuelStationNear();
+      if (stn && Math.abs(S.car.v) < 2.0) { refuelFuel(); }
+      else if (stn) { notice(stn.n + ' · 정차 후 R 로 주유', 1.8); }
+      else { resetCar('도로로 복귀했습니다'); }
+    }
     else if ((code === 'KeyP' || code === 'Escape') && (S.state === 'drive' || S.state === 'paused')) { togglePause(); }
   }
   S.keys[code] = !!down;

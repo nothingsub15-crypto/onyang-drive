@@ -45,6 +45,7 @@ function initRenderer3D(cv) {
   buildTrain(scene);
   buildLampGlow(scene);
   buildSignGlow(scene);
+  buildRain(scene);
 
   // cameras
   var cam = new THREE.PerspectiveCamera(60, 1280 / 720, 0.18, 1700);
@@ -191,10 +192,24 @@ function applySky() {
     r.toneMappingExposure = 1.0;
     RND.bloomStrength = 0.22; RND.bloomThreshold = 0.92;
   }
+  // round 11: rain weather — overcast light, thick grey haze, dimmed sun; laid on top of the time-of-day phase
+  var rain = !!S.rain;
+  if (rain) {
+    fogHex = phase === 2 ? 0x1d2630 : (phase === 1 ? 0x87817f : 0x8f9aa4);
+    scene.fog.color.setHex(fogHex); scene.fog.near = phase === 2 ? 45 : 50; scene.fog.far = phase === 2 ? 300 : 380;
+    scene.backgroundIntensity = phase === 2 ? 0.45 : 0.52; scene.environmentIntensity *= 0.45;
+    if (scene.background && scene.background.isTexture && 'backgroundBlurriness' in scene) { scene.backgroundBlurriness = 0.55; }
+    A3.sun.intensity *= 0.22;
+    A3.hemi.intensity *= 0.78; A3.hemi.color.setHex(phase === 1 ? 0xb4b0ae : 0xa6b2c0);
+    r.toneMappingExposure = phase === 2 ? 0.92 : 0.90;
+    RND.bloomStrength = phase === 2 ? 0.55 : 0.16;
+  } else if (scene && 'backgroundBlurriness' in scene) { scene.backgroundBlurriness = 0; }
   // soft per-phase colour grade on the canvas (cheap film look; the bloom composite handles tone mapping)
   if (RND.canvas && RND.canvas.style) {
-    RND.canvas.style.filter = phase === 2 ? 'saturate(1.05) contrast(1.06) brightness(1.01)'
+    var grade = phase === 2 ? 'saturate(1.05) contrast(1.06) brightness(1.01)'
       : (phase === 1 ? 'saturate(1.16) contrast(1.06) brightness(1.01)' : 'saturate(1.10) contrast(1.035) brightness(1.005)');
+    if (rain) { grade = phase === 2 ? 'saturate(0.55) contrast(1.06) brightness(0.92)' : (phase === 1 ? 'saturate(0.6) contrast(1.05) brightness(0.90)' : 'saturate(0.55) contrast(1.04) brightness(0.90)'); }
+    RND.canvas.style.filter = grade;
   }
   // window / sign emissives (all facade variants)
   var wallEmi = phase === 2 ? 1.0 : (phase === 1 ? 0.50 : 0);
@@ -263,6 +278,79 @@ function applySky() {
   RND.renderer.shadowMap.enabled = RND.shadowOn;
   A3.sun.castShadow = RND.shadowOn;
   if (A3.sunRays) { A3.sunRays.visible = false; }
+  RND.rainApplied = rain;
+  applyWeather();
+}
+
+/* round 11: weather layer — swaps the wet asphalt material in/out, darkens the wet pavement, shows/hides the rain streaks */
+function applyWeather() {
+  if (!R3.scene) { return; }
+  var rain = !!S.rain;
+  if (W3.roadMesh && W3.mats.roadWet && W3.mats.road) { W3.roadMesh.material = rain ? W3.mats.roadWet : W3.mats.road; }
+  if (W3.mats.sidewalk) { W3.mats.sidewalk.color.setScalar(rain ? 0.78 : 1.0); }
+  if (W3.mats.road) { W3.mats.road.color.setScalar(rain ? 0.80 : 1.0); }
+  if (W3.mats.roadWet) { W3.mats.roadWet.color.setScalar(rain ? 1.0 : 1.0); }
+  if (A3.rainMesh) { A3.rainMesh.visible = rain; }
+}
+
+/* round 11: falling rain streaks — one LineSegments draw call, positions computed in the vertex shader relative to the
+   moving camera and the car's velocity (so at speed the streaks slant and rush backwards past the windows) */
+function buildRain(scene) {
+  var N = 2200;
+  var seed = new Float32Array(N * 2 * 3), tip = new Float32Array(N * 2), pos = new Float32Array(N * 2 * 3);
+  for (var i = 0; i < N; i++) {
+    var sx = Math.random(), sy = Math.random(), sz = Math.random();
+    for (var j = 0; j < 2; j++) {
+      var k = i * 2 + j;
+      seed[k * 3] = sx; seed[k * 3 + 1] = sy; seed[k * 3 + 2] = sz; tip[k] = j;
+    }
+  }
+  var g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 3));
+  g.setAttribute('aTip', new THREE.BufferAttribute(tip, 1));
+  var mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 }, uCam: { value: new THREE.Vector3() }, uVel: { value: new THREE.Vector3() },
+      uBox: { value: new THREE.Vector3(70, 22, 70) }, uFall: { value: 17.0 }, uLen: { value: 1.15 },
+      uColor: { value: new THREE.Color(0xdde8f3) }
+    },
+    vertexShader: [
+      'uniform float uTime; uniform vec3 uCam; uniform vec3 uVel; uniform vec3 uBox; uniform float uFall; uniform float uLen;',
+      'attribute vec3 aSeed; attribute float aTip; varying float vA;',
+      'void main() {',
+      '  float sp = 0.70 + 0.60 * aSeed.x;',
+      '  vec3 vrel = vec3(-uVel.x, -uFall * sp, -uVel.z);',
+      '  vec3 base = mod(aSeed * uBox + vrel * uTime, uBox);',
+      '  vec3 w = base + vec3(uCam.x - uBox.x * 0.5, uCam.y - 3.0, uCam.z - uBox.z * 0.5);',
+      '  w += normalize(vrel) * (aTip * uLen * (0.65 + 0.75 * aSeed.z));',
+      '  vec4 mv = viewMatrix * vec4(w, 1.0);',
+      '  float dist = length(mv.xyz);',
+      '  vA = (0.20 + 0.42 * aSeed.y) * smoothstep(80.0, 8.0, dist) * smoothstep(0.45, 2.0, dist);',
+      '  gl_Position = projectionMatrix * mv;',
+      '}'
+    ].join('\n'),
+    fragmentShader: 'uniform vec3 uColor; varying float vA; void main() { gl_FragColor = vec4(uColor, vA); }',
+    transparent: true, depthWrite: false, depthTest: true, fog: false
+  });
+  var mesh = new THREE.LineSegments(g, mat);
+  mesh.frustumCulled = false; mesh.renderOrder = 12; mesh.visible = false;
+  scene.add(mesh);
+  A3.rainMesh = mesh;
+  RND.rainT = 0;
+}
+function updateRainVisual(dt) {
+  var m = A3.rainMesh;
+  if (!m || !m.material) { return; }
+  if (!m.visible) { return; }
+  RND.rainT = (RND.rainT || 0) + dt;
+  var u = m.material.uniforms;
+  u.uTime.value = RND.rainT;
+  if (RND.cam) { u.uCam.value.copy(RND.cam.position); }
+  var c = S.car;
+  var vx = Math.sin(c.a) * c.v + Math.cos(c.a) * (c.vl || 0);
+  var vy = Math.cos(c.a) * c.v - Math.sin(c.a) * (c.vl || 0);
+  u.uVel.value.set(vx, 0, -vy);
 }
 
 function applyFillVisibility() {
@@ -327,6 +415,13 @@ function setupCameraForView() {
   // round 8: body-mounted views (hood / cockpit) get a very subtle roll lean from the suspension roll (max ~1.2 deg)
   if (view !== 1 && !RND.freeCam && S.state === 'drive' && A3.carDyn && A3.carDyn.r) {
     cam.rotateZ(clamp(A3.carDyn.r * 0.45, -0.022, 0.022));
+    // round 11: decoupled cabin suspension — softer nod (pitch) + sway (roll) from A3.cabinDyn, plus the spring bump offset
+    var cab = A3.cabinDyn;
+    if (cab) {
+      cam.rotateX(clamp(cab.p * 0.85, -0.045, 0.030));
+      cam.rotateZ(clamp((cab.r - A3.carDyn.r) * 0.55 + cab.r * 0.35, -0.030, 0.030));
+      cam.position.y += clamp(cab.y || 0, -0.05, 0.05);
+    }
   }
 }
 
@@ -389,12 +484,13 @@ function updateSunAndShadow() {
 /* ---------- one frame of 3D ---------- */
 function render3D(dt) {
   if (!RND.ready) { return; }
-  if (RND.nightApplied !== !!S.night || RND.duskApplied !== !!S.dusk) { applySky(); }
+  if (RND.nightApplied !== !!S.night || RND.duskApplied !== !!S.dusk || RND.rainApplied !== !!S.rain) { applySky(); }
   var r = RND.renderer, scene = R3.scene;
   RND.frameNo++;
   var hideExt = (S.view === 2 && S.state === 'drive');
   if (A3.carExt) { for (var ei = 0; ei < A3.carExt.length; ei++) { A3.carExt[ei].visible = !hideExt; } }
   updatePlayerCarVisual(dt);
+  updateRainVisual(dt);
   updateTrafficVisual();
   updateTrainVisual();
   updateSignals(S.t);

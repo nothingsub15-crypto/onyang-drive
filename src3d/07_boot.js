@@ -15,6 +15,12 @@ function init(opts) {
   S.dusk = !S.night && lsGet('onyang3d_dusk') === '1';
   S.sound = lsGet('onyang3d_sound') !== '0';
   S.carType = lsGet('onyang3d_car') === 'sedan' ? 'sedan' : 'suv';   // round 10: SUV (default) / sedan
+  // round 11: weather, radio, odometer / trip / fuel prefs
+  S.rain = lsGet('onyang3d_rain') === '1';
+  S.radio = lsGet('onyang3d_radio') === '1';
+  var so = parseFloat(lsGet('onyang3d_odo')); S.odo = isNaN(so) ? 12458.0 : Math.max(0, so);
+  var stp = parseFloat(lsGet('onyang3d_trip')); S.trip = isNaN(stp) ? 0 : Math.max(0, stp);
+  var sfl = parseFloat(lsGet('onyang3d_fuel')); S.fuel = isNaN(sfl) ? FUEL_TANK : clamp(sfl, 0, FUEL_TANK);
   S.fillOn = lsGet('onyang_fill') !== '0';
   RND.shadowOn = lsGet('onyang3d_shadow') !== '0';
   RND.volOn = lsGet('onyang3d_vol') !== '0';
@@ -38,6 +44,8 @@ function OD_teleport(key) {
   var ang = Math.atan2(L[0] - rx, L[1] - ry);
   S.car.x = rx; S.car.y = ry; S.car.a = ang; S.camYaw = ang;
   S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
+  S.car.vl = 0; S.car.gear = 1; S.car.shiftT = 0; S.car.rpmN = 0.22; S.car.latAcc = 0;
+  cancelSignals(); if (S.cruise) { S.cruise.on = false; }
   S.car.carY = TER(rx, ry); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(rx, ry, ang, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.lastRoad = { x: rx, y: ry, a: ang };
   var nb = nearestSeg(rx, ry, 1);
@@ -58,10 +66,33 @@ var OD = window.OD = {
   cycleView: cycleView, setView: setView, resetCar: resetCar, toggleFill: toggleFill,
   toggleShadow: toggleShadow, toggleVol: toggleVol, setTimePhase: setTimePhase, toggleSound: toggleSound,
   toggleCar: toggleCarType, setCar: applyCarType,
+  // round 11 API (cabin systems)
+  setRain: setRain, toggleRain: toggleRain, toggleRadio: toggleRadio,
+  setSignal: setSignal, toggleHazard: toggleHazard, cancelSignals: cancelSignals,
+  toggleCruise: toggleCruise, cruiseAdjust: cruiseAdjust, cancelCruise: cancelCruise,
+  refuel: refuelFuel, fuelStationNear: fuelStationNear, fuelPct: fuelPct, fuelTank: FUEL_TANK,
+  r11Info: function () {
+    var c = S.car;
+    return {
+      gear: c.gear, gearLabel: (typeof gearLabel === 'function' && DOM3.built) ? gearLabel(c) : null, shiftT: Math.round((c.shiftT || 0) * 100) / 100,
+      rpmN: Math.round((c.rpmN || 0) * 1000) / 1000, vl: Math.round((c.vl || 0) * 1000) / 1000, slip: Math.round((c.slip || 0) * 10000) / 10000,
+      gripUse: Math.round((c.gripUse || 0) * 100) / 100, latAcc: Math.round((c.latAcc || 0) * 100) / 100,
+      shifts: S.shiftCount || 0, shiftDowns: S.shiftDownCount || 0, lastShift: S.lastShift || 0,
+      sigL: !!S.sigL, sigR: !!S.sigR, haz: !!S.haz, blinkOn: !!S.blinkOn, blinkT: Math.round((S.blinkT || 0) * 100) / 100,
+      cruise: { on: !!(S.cruise && S.cruise.on), target: S.cruise ? S.cruise.target : 0 },
+      rain: !!S.rain, radio: !!S.radio, wiperPhase: S.wiperPhase || 0, wiperU: (typeof DOM3 !== 'undefined' ? DOM3.wiperU : undefined), wiperAngL: (typeof DOM3 !== 'undefined' ? DOM3.wiperAngL : undefined),
+      odo: Math.round(S.odo * 1000) / 1000, trip: Math.round(S.trip * 1000) / 1000, fuel: Math.round(S.fuel * 100) / 100, fuelPct: Math.round(fuelPct() * 1000) / 10,
+      wetMat: !!(W3.roadMesh && W3.mats.roadWet && W3.roadMesh.material === W3.mats.roadWet), rainMesh: !!(A3.rainMesh && A3.rainMesh.visible),
+      amberL: (A3.carMats && A3.carMats.amberL) ? Math.round(A3.carMats.amberL.emissiveIntensity * 100) / 100 : null,
+      amberR: (A3.carMats && A3.carMats.amberR) ? Math.round(A3.carMats.amberR.emissiveIntensity * 100) / 100 : null,
+      audio: { rain: !!(audio && audio.rain), radio: !!(audio && audio.radio), click: !!(audio && audio.clickBuf) },
+      cabin: A3.cabinDyn ? { p: Math.round(A3.cabinDyn.p * 1000) / 1000, r: Math.round(A3.cabinDyn.r * 1000) / 1000, y: Math.round(A3.cabinDyn.y * 1000) / 1000 } : null
+    };
+  },
   ter: TER,
   syncCarVisual: function () { if (typeof updatePlayerCarVisual === 'function') { updatePlayerCarVisual(0); } },
   signIndex: function () { return W3.signIndex || []; },
-  placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0; S.car.carY = TER(x, y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(x, y, a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch); S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
+  placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0; S.car.vl = 0; S.car.gear = 1; S.car.shiftT = 0; S.car.rpmN = 0.22; S.car.latAcc = 0; S.car.gripUse = 0; S.car.carY = TER(x, y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(x, y, a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch); S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
   moveCar: function (x, y, a) { S.car.x = x; S.car.y = y; if (a !== undefined) { S.car.a = a; S.camYaw = a; } S.car.carY = TER(x, y); },
   specs: function () { return { carLen: CAR_HL * 2, carWid: CAR_HW * 2, carH: CAR_H, floorH: FLOOR_H, winW: WIN_W, winH: WIN_H, winSill: WIN_SILL, eyeHood: 1.44, eyeCockpit: 1.235, pedHMin: 1.60, pedHMax: 1.75, laneW: 3.2 }; },
   onRoad: function (x, y) { return !!roadAt(x, y); },
@@ -266,6 +297,8 @@ function boot() {
         OD_startGame('free');
       }
       else if (c === 'KeyV') { toggleCarType(); }
+      else if (c === 'KeyT') { toggleRain(); }
+      else if (c === 'KeyG') { toggleRadio(); }
       else if (c.indexOf('Digit') === 0) {
         var dgi = parseInt(c.slice(5), 10);
         if (dgi >= 1 && dgi <= LM_SPOTS.length) { OD_teleport(LM_SPOTS[dgi - 1][0]); }
@@ -308,6 +341,12 @@ function boot() {
   bind('btn-sound', function () { toggleSound(); });
   bind('btn-sound2', function () { toggleSound(); });
   bind('btn-car', function () { toggleCarType(); });
+  bind('btn-rain', function () { toggleRain(); });
+  bind('btn-radio', function () { toggleRadio(); });
+  function saveTripState() { lsSet('onyang3d_odo', S.odo.toFixed(3)); lsSet('onyang3d_trip', S.trip.toFixed(3)); lsSet('onyang3d_fuel', S.fuel.toFixed(3)); }
+  window.addEventListener('pagehide', saveTripState);
+  window.addEventListener('beforeunload', saveTripState);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) { saveTripState(); } });
   document.addEventListener('pointerdown', function () { if (AC === null) { initAudio(); } }, true);
   syncUI();
 

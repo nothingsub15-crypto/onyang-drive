@@ -27,10 +27,35 @@ function buildHudDOM() {
   DOM3.el.offroad.textContent = '도로 밖 · 서행';
   DOM3.el.notice = elC('div', 'notice hidden', hud);
   var sb = elC('div', 'speedBox', hud);
+  DOM3.el.sigHL = elC('span', 'sigArrow sigHL', sb); DOM3.el.sigHL.textContent = '◀';
+  DOM3.el.sigHR = elC('span', 'sigArrow sigHR', sb); DOM3.el.sigHR.textContent = '▶';
   DOM3.el.speedNum = elC('b', '', sb); DOM3.el.speedNum.textContent = '0';
-  var su = elC('small', '', sb); su.textContent = 'km/h';
+  var su = elC('small', 'kmh', sb); su.textContent = 'km/h';
+  DOM3.el.gearBox = elC('span', 'gearBox', sb); DOM3.el.gearBox.textContent = 'P';
   DOM3.el.speedLim = elC('small', 'speedLim', sb);
+  DOM3.el.fuelPct = elC('span', 'fuelPct', sb); DOM3.el.fuelPct.textContent = '연료 100%';
+  var fb = elC('div', 'fuelBar', sb); DOM3.el.fuelFill = elC('i', '', fb);
+  DOM3.el.tripLine = elC('div', 'tripLine', sb); DOM3.el.tripLine.textContent = '트립 0.0 km';
   DOM3.el.speedBox = sb;
+  // round 11: cruise badge + clickable drive pills (blinkers / hazard / cruise) + refuel prompt at gas stations
+  DOM3.el.cruise = elC('div', 'cruiseBadge hidden', hud); DOM3.el.cruise.textContent = 'CRUISE'; DOM3.el.cruise.style.pointerEvents = 'auto';
+  DOM3.el.cruise.addEventListener('click', function () { if (S.state === 'drive') { toggleCruise(); } });
+  var pills = elC('div', 'drivePills', hud); DOM3.el.pills = pills;
+  DOM3.el.pillL = elC('button', 'dPill', pills); DOM3.el.pillL.textContent = '◀ Q';
+  DOM3.el.pillR = elC('button', 'dPill', pills); DOM3.el.pillR.textContent = 'E ▶';
+  DOM3.el.pillH = elC('button', 'dPill', pills); DOM3.el.pillH.textContent = '비상등 F';
+  DOM3.el.pillC = elC('button', 'dPill', pills); DOM3.el.pillC.textContent = '크루즈 U';
+  DOM3.el.pillL.addEventListener('click', function () { if (S.state === 'drive') { setSignal('L'); } });
+  DOM3.el.pillR.addEventListener('click', function () { if (S.state === 'drive') { setSignal('R'); } });
+  DOM3.el.pillH.addEventListener('click', function () { if (S.state === 'drive') { toggleHazard(); } });
+  DOM3.el.pillC.addEventListener('click', function () { if (S.state === 'drive') { toggleCruise(); } });
+  DOM3.el.refuel = elC('button', 'refuelBtn hidden', hud); DOM3.el.refuel.textContent = '⛽ 주유 (R)';
+  DOM3.el.refuel.addEventListener('click', function () {
+    if (S.state !== 'drive') { return; }
+    var stn = fuelStationNear();
+    if (!stn) { return; }
+    if (Math.abs(S.car.v) < 2.0) { refuelFuel(); } else { notice('정차 후 주유하세요', 1.6); }
+  });
   DOM3.el.hint = elC('div', 'hintLine', hud);
   var mw = elC('div', 'miniWrap', hud);
   DOM3.mini = elC('canvas', 'miniCanvas', mw);
@@ -145,6 +170,27 @@ function buildHudDOM() {
     '<rect x="584" y="520" width="12" height="7" rx="2" fill="#7e8895"/>';
   cp.appendChild(svg);
   DOM3.el.cabinSvg = svg;
+  // round 11: animated windshield wipers over the cockpit windshield (arm + perpendicular blade, sweeping up from the cowl)
+  var wsv = document.createElementNS(svgNS, 'svg');
+  wsv.setAttribute('class', 'wiperSvg'); wsv.setAttribute('viewBox', '0 0 1000 562'); wsv.setAttribute('preserveAspectRatio', 'none');
+  function wiperArm(id, px, py) {
+    return '<g id="' + id + '" transform="translate(' + px + ',' + py + ')">' +
+      '<line id="' + id + 'Arm" x1="0" y1="0" x2="0" y2="-54" stroke="#0b0d10" stroke-width="6" stroke-linecap="round"/>' +
+      '<g id="' + id + 'Blade" transform="translate(0,-54)">' +
+      '<rect x="-175" y="-5.5" width="350" height="11" rx="4" fill="#0b0d10"/>' +
+      '<rect x="-168" y="5.5" width="336" height="3.4" rx="1.6" fill="#1d2229"/>' +
+      '<rect x="-17" y="-11" width="34" height="21" rx="4" fill="#171a1f" stroke="#30363f" stroke-width="1.5"/>' +
+      '</g>' +
+      '<circle cx="0" cy="0" r="7" fill="#15181c" stroke="#2c333d" stroke-width="2"/>' +
+      '</g>';
+  }
+  wsv.innerHTML = wiperArm('wpL', 330, 356) + wiperArm('wpR', 668, 354);
+  cp.appendChild(wsv);
+  DOM3.el.wiperSvg = wsv;
+  DOM3.el.wpL = wsv.querySelector('#wpL'); DOM3.el.wpR = wsv.querySelector('#wpR');
+  DOM3.el.wpLArm = wsv.querySelector('#wpLArm'); DOM3.el.wpRArm = wsv.querySelector('#wpRArm');
+  DOM3.el.wpLBlade = wsv.querySelector('#wpLBlade'); DOM3.el.wpRBlade = wsv.querySelector('#wpRBlade');
+  DOM3.wpL = [330, 356]; DOM3.wpR = [668, 354];
 
   // rear-view mirror bezel (transparent centre shows the scissored WebGL render behind it)
   var mf = elC('div', 'mirrorFrame', cp);
@@ -163,14 +209,21 @@ function buildHudDOM() {
     '<circle cx="130" cy="72" r="24" fill="#0a0d11" stroke="#26303c" stroke-width="1.5"/>' +
     '</svg>' +
     '<div class="clSpeed"><b id="clSpeed">0</b><small>km/h</small></div>' +
+    '<div class="clSig clSigL" id="clSigL">◀</div>' +
+    '<div class="clSig clSigR" id="clSigR">▶</div>' +
+    '<div class="clCruise hidden" id="clCruise">CRUISE</div>' +
     '<div class="clGear" id="clGear">P</div>' +
     '<div class="clOdo" id="clOdo">12,458 km</div>' +
+    '<div class="clFuel" id="clFuel">연료 100%</div>' +
     '<div class="clLimit" id="clLimit"></div>';
   DOM3.el.cluster = cl;
   DOM3.el.clLimit = cl.querySelector('#clLimit');
   DOM3.el.clSpeed = cl.querySelector('#clSpeed');
   DOM3.el.clGear = cl.querySelector('#clGear');
   DOM3.el.clOdo = cl.querySelector('#clOdo');
+  DOM3.el.clFuel = cl.querySelector('#clFuel');
+  DOM3.el.clSigL = cl.querySelector('#clSigL'); DOM3.el.clSigR = cl.querySelector('#clSigR');
+  DOM3.el.clCruise = cl.querySelector('#clCruise');
   DOM3.el.clRpm = cl.querySelector('#clRpm');
   DOM3.el.clSpd = cl.querySelector('#clSpd');
 
@@ -220,6 +273,11 @@ function buildHudDOM() {
     '</svg>';
   DOM3.el.wheel = ww;
   DOM3.el.wheelSvg = ww.querySelector('svg');
+  // round 11: hood-view wiper bars (only shown in the bonnet camera while it rains)
+  var hw = elC('div', '', body, 'hoodWipers'); hw.style.display = 'none';
+  DOM3.el.hwL = elC('div', 'hw', hw); DOM3.el.hwL.style.left = '31%';
+  DOM3.el.hwR = elC('div', 'hw', hw); DOM3.el.hwR.style.left = '58%';
+  DOM3.el.hoodWipers = hw;
   DOM3.built = true;
 }
 
@@ -483,6 +541,28 @@ function updateHud(dt) {
   DOM3.el.speedBox.style.top = ''; DOM3.el.speedBox.style.bottom = '';
   DOM3.el.speedNum.textContent = String(kmh);
   if (DOM3.el.speedLim) { DOM3.el.speedLim.textContent = c.limit ? ('제한 ' + c.limit + ' km/h') : ''; }
+  // round 11: gear (P / R / D1-D6), blinkers, hazard, cruise badge, fuel gauge, trip meter
+  DOM3.el.gearBox.textContent = gearLabel(c);
+  var anySig = S.sigL || S.sigR || S.haz;
+  var sigLOn = !!(anySig && S.blinkOn && (S.sigL || S.haz)), sigROn = !!(anySig && S.blinkOn && (S.sigR || S.haz));
+  DOM3.el.sigHL.classList.toggle('on', sigLOn); DOM3.el.sigHR.classList.toggle('on', sigROn);
+  var crzOn = !!(S.cruise && S.cruise.on);
+  var showHudCruise = crzOn && !(S.view === 2 && driving) && S.state !== 'start';
+  DOM3.el.cruise.classList.toggle('hidden', !showHudCruise);
+  if (crzOn) { DOM3.el.cruise.textContent = 'CRUISE ' + Math.round(S.cruise.target); }
+  var fp = fuelPct();
+  DOM3.el.fuelPct.textContent = '연료 ' + Math.round(fp * 100) + '%';
+  DOM3.el.fuelFill.style.width = (fp * 100).toFixed(0) + '%';
+  DOM3.el.fuelFill.style.background = fp < 0.15 ? '#ff5a4a' : (fp < 0.35 ? '#ffb703' : 'linear-gradient(90deg,#ffb703,#7fe08a)');
+  DOM3.el.tripLine.textContent = '트립 ' + S.trip.toFixed(1) + ' km';
+  DOM3.el.pillL.classList.toggle('on', !!S.sigL);
+  DOM3.el.pillR.classList.toggle('on', !!S.sigR);
+  DOM3.el.pillH.classList.toggle('on', !!S.haz);
+  DOM3.el.pillC.classList.toggle('crOn', crzOn);
+  DOM3.el.pills.style.display = (driving && S.view !== 2) ? '' : 'none';
+  var stnNear = driving ? fuelStationNear() : null;
+  if (stnNear) { DOM3.el.refuel.classList.remove('hidden'); DOM3.el.refuel.textContent = '⛽ ' + stnNear.n + ' · 주유 (R)'; }
+  else { DOM3.el.refuel.classList.add('hidden'); }
   // offroad
   if (!c.onRoad && driving) { DOM3.el.offroad.classList.remove('hidden'); } else { DOM3.el.offroad.classList.add('hidden'); }
   // landmark approach banner
@@ -512,7 +592,7 @@ function updateHud(dt) {
     DOM3.el.notice.style.opacity = String(clamp(S.noticeT / 0.6, 0, 1));
   } else { DOM3.el.notice.classList.add('hidden'); }
   // hint line
-  if (driving && !narrow && !DOM3.short && S.view !== 2) { DOM3.el.hint.textContent = 'C 시점 · M 미니맵 · R 복귀 · N 시간대(' + (S.night ? '밤' : (S.dusk ? '저녁' : '낮')) + ') · P 일시정지'; DOM3.el.hint.style.display = ''; }
+  if (driving && !narrow && !DOM3.short && S.view !== 2) { DOM3.el.hint.textContent = 'C 시점 · Q/E 깜빡이 · F 비상등 · U 크루즈 · T 비 · G 라디오 · M 미니맵 · N 시간대(' + (S.night ? '밤' : (S.dusk ? '저녁' : '낮')) + ') · P 일시정지'; DOM3.el.hint.style.display = ''; }
   else { DOM3.el.hint.style.display = 'none'; }
   // minimap (round 6: redraw only when the car moved/turned or the map state changed; throttled)
   var cpOn0 = (S.view === 2 && S.state === 'drive');
@@ -534,19 +614,14 @@ function updateHud(dt) {
   if (!cpOn) { DOM3._navKey = ''; }
   if (cpOn) {
     DOM3.el.clSpeed.textContent = kmh + '';
-    var gear = 'P';
-    if (c.v < -0.3) { gear = 'R'; }
-    else if (Math.abs(c.v) > 0.25) { gear = c.v < 7 ? 'D1' : (c.v < 14.5 ? 'D2' : (c.v < 23.5 ? 'D3' : 'D4')); }
-    DOM3.el.clGear.textContent = gear;
-    var odo = 12458 + S.t * 0.012;
-    DOM3.el.clOdo.textContent = odo.toFixed(1).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' km';
-    // rpm arc: 4-step gear feel, arc length 226
-    var v = Math.abs(c.v), gLo = [0, 7.0, 14.5, 23.5], gHi = [7.0, 14.5, 23.5, 40], gi = 0;
-    while (gi < 3 && v > gHi[gi]) { gi++; }
-    var inGear = clamp((v - gLo[gi]) / (gHi[gi] - gLo[gi]), 0, 1);
-    var thr = (S.keys.ArrowUp || S.keys.KeyW) ? 0.12 : 0;
-    var frac = clamp(0.12 + inGear * 0.72 + thr, 0, 1);
-    DOM3.el.clRpm.setAttribute('stroke-dasharray', (frac * 168).toFixed(0) + ' 400');
+    DOM3.el.clGear.textContent = gearLabel(c);
+    DOM3.el.clOdo.textContent = S.odo.toFixed(1).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' km';
+    if (DOM3.el.clFuel) { DOM3.el.clFuel.textContent = '연료 ' + Math.round(fuelPct() * 100) + '%'; DOM3.el.clFuel.style.color = fuelPct() < 0.15 ? '#ff6b5e' : '#8ea3b8'; }
+    if (DOM3.el.clSigL) { DOM3.el.clSigL.classList.toggle('on', sigLOn); DOM3.el.clSigR.classList.toggle('on', sigROn); }
+    if (DOM3.el.clCruise) { DOM3.el.clCruise.classList.toggle('hidden', !crzOn); if (crzOn) { DOM3.el.clCruise.textContent = 'CRUISE ' + Math.round(S.cruise.target); } }
+    // round 11: rpm arc follows the flywheel rpm (6-speed auto), speed arc unchanged
+    var rpmFrac = clamp(0.10 + (c.rpmN !== undefined ? c.rpmN : 0.25) * 0.86, 0, 1);
+    DOM3.el.clRpm.setAttribute('stroke-dasharray', (rpmFrac * 168).toFixed(0) + ' 400');
     if (DOM3.el.clSpd) { DOM3.el.clSpd.setAttribute('stroke-dasharray', (clamp(kmh / 110, 0.02, 1) * 168).toFixed(0) + ' 400'); }
     // round 8: cockpit steering wheel is driven straight from S.car.steer — the same smoothed angle as the physics
     // (yaw curvature), the 3D front wheels and the body roll. Right turn (steer > 0) -> clockwise (+deg), left -> CCW.
@@ -572,6 +647,44 @@ function updateHud(dt) {
       DOM3.statsNavDraws = (DOM3.statsNavDraws || 0) + 1;
     }
   }
+  updateWipers(dt);
+}
+
+/* round 11: gear label for the HUD + cluster (P at rest, R reversing, D1..D6 forward) */
+function gearLabel(c) {
+  if (c.gear < 0 || c.v < -0.3) { return 'R'; }
+  if (Math.abs(c.v) < 0.06 && !(S.keys && (S.keys.ArrowUp || S.keys.KeyW))) { return 'P'; }
+  return 'D' + clamp(c.gear || 1, 1, 6);
+}
+
+/* round 11: animated wipers — cockpit SVG arms (view 2) + hood-view bars (view 0), only while it rains */
+function updateWipers(dt) {
+  if (!DOM3.built) { return; }
+  var driving = S.state === 'drive';
+  var cpOn = driving && S.view === 2;
+  var hoodOn = driving && S.view === 0;
+  var rainOn = !!S.rain && driving;
+  if (rainOn) { S.wiperPhase = (S.wiperPhase + dt * 1.05) % 1; }
+  var u = rainOn ? (0.5 - 0.5 * Math.cos(S.wiperPhase * Math.PI * 2)) : 0;
+  var u2 = rainOn ? (0.5 - 0.5 * Math.cos((S.wiperPhase + 0.07) * Math.PI * 2)) : 0;
+  // arm swings outward from vertical (0°) up to ±64° while its 2D reach grows from the parked pose (54) to full arm (262)
+  var phiL = -64 * u, phiR = 64 * u2;
+  var rL = 54 + 208 * Math.pow(u, 0.85), rR = 54 + 208 * Math.pow(u2, 0.85);
+  if (DOM3.el.wpL) { DOM3.el.wpL.setAttribute('transform', 'translate(330,356) rotate(' + phiL.toFixed(1) + ')'); }
+  if (DOM3.el.wpR) { DOM3.el.wpR.setAttribute('transform', 'translate(668,354) rotate(' + phiR.toFixed(1) + ')'); }
+  if (DOM3.el.wpLArm) { DOM3.el.wpLArm.setAttribute('y2', (-rL).toFixed(1)); }
+  if (DOM3.el.wpRArm) { DOM3.el.wpRArm.setAttribute('y2', (-rR).toFixed(1)); }
+  if (DOM3.el.wpLBlade) { DOM3.el.wpLBlade.setAttribute('transform', 'translate(0,' + (-rL).toFixed(1) + ')'); }
+  if (DOM3.el.wpRBlade) { DOM3.el.wpRBlade.setAttribute('transform', 'translate(0,' + (-rR).toFixed(1) + ')'); }
+  if (DOM3.el.wiperSvg) { DOM3.el.wiperSvg.style.display = (cpOn && rainOn) ? '' : 'none'; }
+  if (DOM3.el.hoodWipers) {
+    DOM3.el.hoodWipers.style.display = (hoodOn && rainOn) ? '' : 'none';
+    if (hoodOn && rainOn) {
+      if (DOM3.el.hwL) { DOM3.el.hwL.style.transform = 'rotate(' + (-72 + 62 * u).toFixed(1) + 'deg)'; }
+      if (DOM3.el.hwR) { DOM3.el.hwR.style.transform = 'rotate(' + (-72 + 60 * u2).toFixed(1) + 'deg)'; }
+    }
+  }
+  DOM3.wiperU = u; DOM3.wiperAngL = phiL; DOM3.wiperReach = rL;
 }
 
 /* ---------- overlays sync (start / pause / result) ---------- */
@@ -587,6 +700,8 @@ function syncUI() {
   }
   el = document.getElementById('best-line'); if (el) { el.textContent = S.best > 0 ? ('최고 점수 ' + S.best + '점') : ''; }
   el = document.getElementById('btn-car'); if (el) { el.textContent = '차량: ' + ((S.carType === 'sedan') ? '세단' : 'SUV') + ' (V)'; el.setAttribute('aria-pressed', S.carType === 'sedan' ? 'true' : 'false'); }
+  el = document.getElementById('btn-rain'); if (el) { el.textContent = '날씨: ' + (S.rain ? '비' : '맑음') + ' (T)'; el.setAttribute('aria-pressed', S.rain ? 'true' : 'false'); }
+  el = document.getElementById('btn-radio'); if (el) { el.textContent = '라디오: ' + (S.radio ? '켜짐' : '꺼짐') + ' (G)'; el.setAttribute('aria-pressed', S.radio ? 'true' : 'false'); }
   el = document.getElementById('btn-night'); if (el) { var tl = S.night ? '밤' : (S.dusk ? '저녁' : '낮'); el.textContent = '시간대: ' + tl + ' (N)'; el.setAttribute('aria-pressed', (S.night || S.dusk) ? 'true' : 'false'); }
   el = document.getElementById('btn-sound'); if (el) { el.textContent = '소리: ' + (S.sound ? '켜짐' : '꺼짐'); el.setAttribute('aria-pressed', S.sound ? 'true' : 'false'); }
   el = document.getElementById('btn-sound2'); if (el) { el.textContent = '소리: ' + (S.sound ? '켜짐' : '꺼짐'); el.setAttribute('aria-pressed', S.sound ? 'true' : 'false'); }
