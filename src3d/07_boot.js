@@ -27,15 +27,36 @@ function init(opts) {
 function toggleShadow() { RND.shadowOn = !RND.shadowOn; lsSet('onyang3d_shadow', RND.shadowOn ? '1' : '0'); applySky(); syncUI(); }
 function toggleVol() { RND.volOn = !RND.volOn; lsSet('onyang3d_vol', RND.volOn ? '1' : '0'); applySky(); syncUI(); }
 
+var LM_SPOTS = [['station', '온양온천역'], ['cgv', 'CGV'], ['chungmu', '아산충무병원'], ['gokgyo', '곡교천·은행나무길'], ['geumgok', '금곡초등학교']];
+/* round 9: quick jump — start free driving at the road-side reach point of a real landmark, facing it */
+function OD_teleport(key) {
+  var L = M.landmarks[key];
+  if (!L) { return false; }
+  if (S.state !== 'start') { OD_startGame('free'); }
+  var rx = L.length > 3 ? L[3] : L[0], ry = L.length > 4 ? L[4] : L[1];
+  var ang = Math.atan2(L[0] - rx, L[1] - ry);
+  S.car.x = rx; S.car.y = ry; S.car.a = ang; S.camYaw = ang;
+  S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
+  S.car.carY = 0; S.car.onBridge = false;
+  S.lastRoad = { x: rx, y: ry, a: ang };
+  var nb = nearestSeg(rx, ry, 1);
+  S.car.onRoad = true; S.car.road = (nb && nb.s.n) ? nb.s.n : '';
+  S.notice = L[2] + ' 앞 · 자유 주행'; S.noticeT = 2.2;
+  syncUI();
+  if (RND.ready) { forceMapRedraw(); }
+  return true;
+}
+
 var OD = window.OD = {
   S: S, M: M, init: init,
+  teleport: OD_teleport, lmSpots: LM_SPOTS,
   startGame: function (mode) { OD_startGame(mode); },
   step: OD_step,
   setKey: OD_setKey,
   toggleNight: toggleNight, togglePause: togglePause, blur: OD_blur,
   cycleView: cycleView, setView: setView, resetCar: resetCar, toggleFill: toggleFill,
   toggleShadow: toggleShadow, toggleVol: toggleVol, setTimePhase: setTimePhase, toggleSound: toggleSound,
-  placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0; S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
+  placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0; S.car.carY = 0; S.car.onBridge = false; S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
   moveCar: function (x, y, a) { S.car.x = x; S.car.y = y; if (a !== undefined) { S.car.a = a; S.camYaw = a; } },
   specs: function () { return { carLen: CAR_HL * 2, carWid: CAR_HW * 2, carH: CAR_H, floorH: FLOOR_H, winW: WIN_W, winH: WIN_H, winSill: WIN_SILL, eyeHood: 1.44, eyeCockpit: 1.235, pedHMin: 1.60, pedHMax: 1.75, laneW: 3.2 }; },
   onRoad: function (x, y) { return !!roadAt(x, y); },
@@ -72,7 +93,7 @@ var OD = window.OD = {
   mapDataInfo: function () { return { blds: miniBlds.length, areas: miniAreas.length, segs: miniSegs.length, named: miniSegs.filter(function (s) { return !!s.n; }).length, rk: miniSegs.filter(function (s) { return !!s.rk; }).length, hwRoads: miniSegs.filter(function (s) { return s.c === 'primary' || s.c === 'secondary'; }).length }; },
   yieldLocs: function () { return yieldLocs; },
   counts: function () { return { roads: roads.length, buildings: buildings.length, realBuildings: buildings.filter(function (b) { return !b.f; }).length, fillBuildings: buildings.filter(function (b) { return b.f; }).length, areas: areas.length, streams: streams.length, pois: pois.length, trees: trees.length, poles: poles.length, wires: wires.length, signals: sigF.length, bus: busF.length, parked: parked.length, lamps: lampsF.length, pedestrians: pedestrians.length, traffic: traffic.length, arches: arches.length, roadSigns: roadSigns.length, speedSigns: speedSigns.length, landmarkSigns: landmarkSigns.length, walls: walls.length, onewaySigns: onewaySigns.length, noEntrySigns: noEntrySigns.length, yieldSigns: yieldSigns.length, rbSigns: rbSigns.length, roundabouts: (M.roundabouts || []).length, tunnels: roads.filter(function (r) { return r.tn; }).length, parkingAisles: roads.filter(function (r) { return r.pk; }).length, alleys: roads.filter(function (r) { return r.al; }).length }; },
-  trainInfo: function () { return { active: train.active, s: train.s, total: train.total, timer: train.timer, hasPath: !!train.run }; },
+  trainInfo: function () { return { active: train.active, s: train.s, total: train.total, timer: train.timer, hasPath: !!train.run, stationS: train.stationS || 0, dir: train.dir }; },
   roadGaps: function (ri) { return roadGaps(roads[ri]); },
   plazaInfo: function () {
     var out = [];
@@ -164,6 +185,20 @@ var OD = window.OD = {
     };
   },
   stats: function () { return { calls: RND.stats.calls, tris: RND.stats.tris, frame: RND.frameNo, cameraPos: RND.cam ? [RND.cam.position.x, RND.cam.position.y, RND.cam.position.z] : null, camFov: RND.cam ? RND.cam.fov : 0 }; },
+  r9Info: function () {
+    return {
+      bbox: M.bbox,
+      overpassRoads: ovRoads.length,
+      overpassList: ovRoads.map(function (r) { return { n: r.n, c: r.c, ly: r.ly, bh: r.ov.bh, heff: Math.round(r.ov.heff * 10) / 10, L: Math.round(r.ov.L) }; }),
+      carY: S.car.carY || 0, onBridge: !!S.car.onBridge,
+      landmarks: { station: M.landmarks.station, cgv: M.landmarks.cgv, chungmu: M.landmarks.chungmu, gokgyo: M.landmarks.gokgyo, geumgok: M.landmarks.geumgok },
+      stationSign: W3.stats.stationSign || null, stationElevY: W3.stats.stationElevY || null,
+      viaduct: W3.stats.viaduct || null, overpassStats: W3.stats.overpasses || null,
+      r9Landmarks: W3.stats.r9Landmarks || null, schoolZoneDecals: W3.stats.schoolZoneDecals || 0,
+      trainCars: A3.trainG ? A3.trainG.children.length : 0, trainY: (typeof TRAIN_Y !== 'undefined') ? TRAIN_Y : null,
+      traffic: traffic.length, parked: parked.length, steerMaxLow: 0.56
+    };
+  },
   RND: RND, A3: A3, W3: W3, DOM3: DOM3, R3: R3
 };
 
@@ -199,7 +234,11 @@ function boot() {
         if (ae && ae.tagName === 'BUTTON' && ae.closest && ae.closest('#start')) { return; }
         OD_startGame('free');
       }
-      else if (c === 'Digit2') { OD_startGame('mission'); }
+      else if (c.indexOf('Digit') === 0) {
+        var dgi = parseInt(c.slice(5), 10);
+        if (dgi >= 1 && dgi <= LM_SPOTS.length) { OD_teleport(LM_SPOTS[dgi - 1][0]); }
+        else if (dgi === 6) { OD_startGame('mission'); }
+      }
       else if (MOVEK.indexOf(c) >= 0 || c === 'KeyW' || c === 'KeyA' || c === 'KeyS' || c === 'KeyD') { kbdHold[c] = true; S.keys[c] = true; }
       return;
     }
@@ -221,6 +260,9 @@ function boot() {
   function bind(id, fn) { var el = document.getElementById(id); if (el) { el.addEventListener('click', function (ev) { ev.preventDefault(); fn(); }); } }
   bind('btn-free', function () { OD_startGame('free'); });
   bind('btn-mission', function () { OD_startGame('mission'); });
+  for (var lmi = 0; lmi < LM_SPOTS.length; lmi++) {
+    (function (key) { bind('lm-' + key, function () { OD_teleport(key); }); })(LM_SPOTS[lmi][0]);
+  }
   bind('btn-resume', function () { togglePause(); });
   bind('btn-restart', function () { OD_startGame(S.mode); });
   bind('btn-quit', function () { S.state = 'start'; S.keys = {}; touchPtrs = {}; kbdHold = {}; placeCarAtStart(); syncUI(); });

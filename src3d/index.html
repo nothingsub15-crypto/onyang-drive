@@ -139,6 +139,11 @@ html[data-short="1"]:not([data-narrow="1"]) .lmBanner { top: 48px; }
 .speedLim { display: block; font-size: 12px; font-weight: 700; color: #ffd76a; line-height: 1.1; min-height: 13px; }
 .clLimit { position: absolute; left: 14px; top: 8px; font-size: 11px; font-weight: 700; color: #ffd76a; }
 
+/* round 9: landmark quick-jump row on the start screen */
+.lmRow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 4px; }
+.lmRow .lmHint { font-size: 12px; opacity: 0.72; margin-right: 2px; }
+.lmRow .lmBtn { font-size: 12.5px; padding: 6px 10px; }
+
 </style>
 </head>
 <body>
@@ -157,11 +162,19 @@ html[data-short="1"]:not([data-narrow="1"]) .lmBanner { top: 48px; }
       <button id="btn-mission" class="big"><span class="m-name">배달 미션</span><span class="m-desc">실제 장소 5곳을 시간 안에 차례로 방문</span></button>
     </div>
     <div id="best-line" class="best"></div>
+    <div class="lmRow" id="lmRow">
+      <span class="lmHint">바로 이동 (1–5)</span>
+      <button id="lm-station" class="small lmBtn">1 · 온양온천역</button>
+      <button id="lm-cgv" class="small lmBtn">2 · CGV</button>
+      <button id="lm-chungmu" class="small lmBtn">3 · 아산충무병원</button>
+      <button id="lm-gokgyo" class="small lmBtn">4 · 곡교천·은행나무길</button>
+      <button id="lm-geumgok" class="small lmBtn">5 · 금곡초등학교</button>
+    </div>
     <div class="controls">
       <div><b>↑ W</b> 가속</div><div><b>↓ S</b> 브레이크·후진</div><div><b>← → A D</b> 조향</div>
       <div><b>Space</b> 핸드브레이크</div><div><b>C</b> 시점 전환</div><div><b>M</b> 미니맵</div>
       <div><b>R</b> 도로 복귀</div><div><b>N</b> 낮·저녁·밤</div><div><b>P · Esc</b> 일시정지</div>
-      <div class="view-note">시점 3가지 (C): 후드(보닛) → 콕핏(운전석) → 추격(3인칭)</div>
+      <div class="view-note">시점 3가지 (C): 후드(보닛) → 콕핏(운전석) → 추격(3인칭) · 1~5: 명소 바로 가기 · 6: 배달 미션</div>
     </div>
     <div class="opts">
       <button id="btn-night" class="small">시간대: 낮</button>

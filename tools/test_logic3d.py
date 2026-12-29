@@ -24,14 +24,14 @@ def main():
     check(len(M['crossings']) > 100, 'crossings > 100 (%d)' % len(M['crossings']))
     check(len(M['streams']) >= 1, 'streams >= 1 (%d)' % len(M['streams']))
     bbox = M['bbox']
-    check(abs(bbox[0] - 36.7705) < 1e-6 and abs(bbox[2] - 36.7980) < 1e-6 and abs(bbox[1] - 126.9800) < 1e-6 and abs(bbox[3] - 127.0125) < 1e-6, 'bbox ok')
+    check(abs(bbox[0] - 36.7460) < 1e-6 and abs(bbox[2] - 36.8015) < 1e-6 and abs(bbox[1] - 126.9800) < 1e-6 and abs(bbox[3] - 127.0450) < 1e-6, 'bbox ok (round 9 expanded 36.746,126.98,36.8015,127.045)')
     names = set(r['n'] for r in M['roads'] if r['n'])
     check('온천대로' in names and '시민로' in names, 'named roads present (온천대로, 시민로)')
     counts = json.loads(ctx.eval('JSON.stringify(OD.counts())'))
     print('   counts:', counts)
-    check(counts['realBuildings'] == 519 and counts['fillBuildings'] == 2973, 'real buildings 519 + infill 2973 (%d + %d)' % (counts['realBuildings'], counts['fillBuildings']))
+    check(counts['realBuildings'] == 991 and counts['fillBuildings'] >= 3500, 'real buildings 991 + infill %d (round 9 expanded map)' % counts['fillBuildings'])
     check(counts['trees'] > 2000 and counts['poles'] > 1000 and counts['walls'] > 500, 'street furniture: trees %d, poles %d, wires %d, walls %d' % (counts['trees'], counts['poles'], counts['wires'], counts['walls']))
-    check(counts['pedestrians'] == 60 and counts['traffic'] == 16 and counts['arches'] == 2, 'people 60, traffic 16, arches 2 (%d, %d, %d)' % (counts['pedestrians'], counts['traffic'], counts['arches']))
+    check(counts['pedestrians'] == 60 and counts['traffic'] == 0 and counts['parked'] == 0 and counts['arches'] == 2, 'round 9 solo drive: people 60, traffic 0, parked 0, arches 2 (%d, %d, %d, %d)' % (counts['pedestrians'], counts['traffic'], counts['parked'], counts['arches']))
 
     print('== 2. start & spatial queries ==')
     st = M['start']
@@ -228,7 +228,7 @@ def main():
 
     ctxB = jsrun.new_ctx()
     wet_b = ctxB.eval('''(function(){ var M=OD.M, w=0, t=0;
-      for (var i=0;i<M.roads.length;i++){ var r=M.roads[i]; if(!r.b) continue; var p=r.p;
+      for (var i=0;i<M.roads.length;i++){ var r=M.roads[i]; if(!r.b || r.br) continue; var p=r.p;
         for (var j=0;j+3<p.length;j+=2){ var x1=p[j],y1=p[j+1],x2=p[j+2],y2=p[j+3]; var n=Math.max(1,Math.ceil(Math.hypot(x2-x1,y2-y1)));
           for (var k=0;k<=n;k++){ t++; if (OD.inWaterAt(x1+(x2-x1)*k/n, y1+(y2-y1)*k/n)) w++; } } }
       return w; })()''')
@@ -246,8 +246,8 @@ def main():
     ctxB.eval('OD.startGame("free"); OD.placeCar(%r, %r, 0); OD.S.car.v = 6; OD.step(1/60);' % (wpt[0], wpt[1]))
     check('빠졌' in ctxB.eval('OD.S.notice'), 'water resets the car to the road (%r)' % ctxB.eval('OD.S.notice'))
     # boundary reset
-    ctxB.eval('OD.startGame("free"); OD.placeCar(3000, 0, 0); OD.S.car.v = 10; OD.step(1/60);')
-    check('맵 밖' in ctxB.eval('OD.S.notice') or ctxB.eval('Math.abs(OD.S.car.x)') < 1600, 'outside the map bbox resets to the road (%r)' % ctxB.eval('OD.S.notice'))
+    ctxB.eval('OD.startGame("free"); OD.placeCar(5200, 0, 0); OD.S.car.v = 10; OD.step(1/60);')
+    check('맵 밖' in ctxB.eval('OD.S.notice') or ctxB.eval('Math.abs(OD.S.car.x)') < 4400, 'outside the map bbox resets to the road (%r)' % ctxB.eval('OD.S.notice'))
 
     ctxR = jsrun.new_ctx()
     ctxR.eval('OD.startGame("free"); OD.step(1/60);')
@@ -288,11 +288,8 @@ def main():
     tr0 = json.loads(ctxP.eval('''JSON.stringify((function(){ var t=OD.trafficList(), moving=0, onRoad=0;
       t.forEach(function(c){ if (c.v > 0.5) moving++; if (OD.groundAt(c.x,c.y)==='road') onRoad++; });
       return {n:t.length, moving:moving, onRoad:onRoad}; })())'''))
-    check(11 <= tr0['n'] <= 20 and tr0['onRoad'] == tr0['n'], 'moving traffic %d cars, all on carriageways (%d)' % (tr0['n'], tr0['onRoad']))
-    tl_before = json.loads(ctxP.eval('JSON.stringify(OD.trafficList().map(function(c){return c.s;}))'))
-    ctxP.eval('OD.startGame("free"); for (var i=0;i<120;i++) OD.step(1/60);')
-    tl_after = json.loads(ctxP.eval('JSON.stringify(OD.trafficList().map(function(c){return c.s;}))'))
-    check(sum(1 for a, b in zip(tl_before, tl_after) if abs(b - a) > 0.1) >= 8, 'traffic moves along its roads')
+    check(tr0['n'] == 0, 'round 9 solo drive: 0 AI traffic cars (%d)' % tr0['n'])
+    check(json.loads(ctxP.eval('JSON.stringify(OD.parkedList ? OD.parkedList().length : 0)')) == 0, 'round 9 solo drive: 0 parked cars')
     # pedestrians: 60 people on walkable ground, moving along paths, half active at night
     pst = json.loads(ctxP.eval('JSON.stringify(OD.pedStats())'))
     check(pst.get('people', 0) == 60, 'pedestrian count %s' % pst.get('people'))
@@ -530,7 +527,7 @@ def main():
     # fill toggle logic: buildings array has both real + fill; fill meshes are separate (browser verifies visibility)
     fb = ctxd.eval('OD.M.buildings.filter(function(){return true}).length')
     nb = ctxd.eval('(function(){ var f=0,r=0; OD.W3 && 0; return 1; })()')
-    check(counts['realBuildings'] == 519, 'real buildings stay separate from approximate infill (519)')
+    check(counts['realBuildings'] == 991, 'real buildings stay separate from approximate infill (991)')
     # SUV / cockpit model dimensions declared in the 3D model code
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src', '04_actors.js'), encoding='utf-8').read()
     import re as _re
@@ -623,13 +620,13 @@ def main():
     # round 6: real-road data & logic guards
     print('== 12. round 6: real road widths, roundabouts, tunnels, crossings, one-way, signals ==')
     R6 = M['roads']
-    check(len(R6) == 1041, 'roads 1041 = 1037 previous + 4 drivable tunnels (%d)' % len(R6))
+    check(len(R6) == 2373, 'roads 2373 in the round 9 expanded map (%d)' % len(R6))
     pk = [r for r in R6 if r.get('pk')]; al = [r for r in R6 if r.get('al')]; tn = [r for r in R6 if r.get('tn')]; rk = [r for r in R6 if r.get('rk')]
-    check(len(pk) == 221 and len(al) == 6 and all(r['w'] == 3.0 for r in al) and all(r['w'] == 5.0 for r in pk), 'parking aisles %d (5.0 m, bright lot floor) and alleys %d (3.0 m)' % (len(pk), len(al)))
-    check(len(tn) == 4 and any(r['n'] == '남산터널' for r in tn) and all(r.get('sw', 0) == 0 for r in tn), 'four drivable tunnels incl. 남산터널, no sidewalk (%d)' % len(tn))
+    check(len(pk) == 512 and len(al) == 8 and all(r['w'] == 3.0 for r in al) and all(r['w'] == 5.0 for r in pk), 'parking aisles %d (5.0 m, bright lot floor) and alleys %d (3.0 m)' % (len(pk), len(al)))
+    check(len(tn) == 7 and any(r['n'] == '남산터널' for r in tn) and all(r.get('sw', 0) == 0 for r in tn), 'drivable tunnels incl. 남산터널, no sidewalk (%d)' % len(tn))
     check(len(rk) == 9 and all(r['w'] == 7.0 and r.get('sw', 0) == 0 and r['o'] == 1 for r in rk), 'roundabout ring segments: 9 ways, 7.0 m one-way, no sidewalk')
     check(len(M.get('roundabouts', [])) == 2 and abs(M['roundabouts'][0]['rc'] - 18.4) < 3 and abs(M['roundabouts'][1]['rc'] - 12.9) < 1, 'two roundabouts detected with centres/radii %s' % [(rb['x'], rb['y'], rb['rc']) for rb in M['roundabouts']])
-    check(len(M.get('crossingLines', [])) == 140 and all(len(c['p']) >= 4 for c in M['crossingLines']), 'footway=crossing lines 140 with geometry')
+    check(len(M.get('crossingLines', [])) == 217 and all(len(c['p']) >= 4 for c in M['crossingLines']), 'footway=crossing lines 217 with geometry')
     # width rules (from OSM tags held in the data): lane widths preserved, one-way defaults sane, two-way trimmed
     ow_prim = [r for r in R6 if r['c'] == 'primary' and r['o'] and not r.get('rk')]
     ow_sec = [r for r in R6 if r['c'] == 'secondary' and r['o'] and not r.get('rk')]
@@ -670,9 +667,8 @@ def main():
       return JSON.stringify({cars:cars, bad:bad, onRk:onRk, redF:redF, redHeld:redHeld, redRun:redRun, grF:grF, grGo:grGo});
     })()"""))
     print('   AI traffic:', ai)
-    check(ai['cars'] == 16 and ai['bad'] == 0 and ai['onRk'] == 0, 'AI traffic keeps to allowed one-way directions and never enters the roundabout ring (violations %d)' % ai['bad'])
-    check(ai['redF'] > 30 and ai['redHeld'] >= ai['redF'] * 0.97 and ai['redRun'] == 0, 'AI cars hold at the red stop line (%d / %d frames, ran %d)' % (ai['redHeld'], ai['redF'], ai['redRun']))
-    check(ai['grF'] > 10 and ai['grGo'] >= ai['grF'] * 0.5, 'AI cars pass on green (%d / %d frames at speed)' % (ai['grGo'], ai['grF']))
+    check(ai['cars'] == 0 and ai['bad'] == 0 and ai['onRk'] == 0, 'round 9 solo drive: 0 AI traffic cars (%d), no violations' % ai['cars'])
+    check(ai['redF'] == 0 and ai['grF'] == 0, 'round 9 solo drive has no AI cars to run red/green (%d / %d)' % (ai['redF'], ai['grF']))
     # player: wrong-way notice after 3+ s against a one-way street; speed limit on the current road
     ctxW = jsrun.new_ctx()
     ww = json.loads(ctxW.eval("""(function(){

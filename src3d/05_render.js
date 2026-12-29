@@ -22,6 +22,7 @@ function initRenderer3D(cv) {
   buildGround();
   buildAreas();
   buildRoads();
+  buildOverpasses();
   buildRoadDetails(W3.texAsphalt);
   buildMarkings();
   buildRoundabouts();
@@ -34,6 +35,8 @@ function initRenderer3D(cv) {
   buildWallsFences();
   buildPlazaLife();
   buildRail();
+  buildStation();
+  buildLandmarksR9();
   buildDistantHills();
   buildPlayerCar(scene);
   buildTraffic(scene);
@@ -203,6 +206,12 @@ function applySky() {
     else { sm2.emissive.setHex(0xffffff); sm2.emissiveIntensity = phase === 2 ? 1.0 : 0; }
   }
   if (W3.mats.signs) { W3.mats.signs.emissiveIntensity = phase === 2 ? 0.30 : (phase === 1 ? 0.16 : 0); }
+  // round 9: landmark sign faces (station facade, CGV, 충무병원, 응급의료센터, 금곡초) glow softly at night
+  var r9m = ['stationFacade', 'cgvSign', 'chungmuSign', 'emerSign', 'geumgokSign'];
+  for (var r9i = 0; r9i < r9m.length; r9i++) {
+    var r9mat = W3.mats[r9m[r9i]];
+    if (r9mat) { r9mat.emissiveIntensity = phase === 2 ? 0.50 : (phase === 1 ? 0.26 : 0); }
+  }
   if (W3.mats.signs2) { W3.mats.signs2.emissiveIntensity = phase === 2 ? 0.22 : (phase === 1 ? 0.12 : 0); }
   if (W3.mats.arch) { for (var a = 0; a < W3.mats.arch.length; a++) { W3.mats.arch[a].emissiveIntensity = phase === 2 ? 0.72 : (phase === 1 ? 0.40 : 0); } }
   if (W3.mats.signShop) {
@@ -276,12 +285,15 @@ function setupCameraForView() {
   }
   var p = carLocal(c.x, c.y, camYaw, px, py, pz), t = carLocal(c.x, c.y, lookYaw, tx, ty, tz);
   if (S.state === 'start') { p = carLocal(c.x, c.y, c.a, 1.9, 2.3, 5.2); t = carLocal(c.x, c.y, c.a, -0.4, 1.0, -2); }
+  // round 9: elevated road overpass — camera and look target ride up with the car (carY)
+  var cYv = c.carY || 0;
+  p[1] += cYv; t[1] += cYv;
   // shake (driving only)
   if (S.shake > 0 && S.state === 'drive') {
     var sh = S.shake * 0.06;
     p[1] += Math.sin(S.t * 61) * sh; p[0] += Math.cos(S.t * 47) * sh * 0.6;
   }
-  if (RND.freeCam) { p = RND.freeCam.p; t = RND.freeCam.t; cam.fov = RND.freeCam.fov || 40; cam.updateProjectionMatrix(); }
+  if (RND.freeCam) { p = RND.freeCam.p; t = RND.freeCam.t; cam.fov = RND.freeCam.fov || 40; if (RND.freeCam.far) { cam.far = RND.freeCam.far; } cam.updateProjectionMatrix(); }
   cam.position.set(p[0], p[1], p[2]);
   cam.lookAt(t[0], t[1], t[2]);
   // round 8: body-mounted views (hood / cockpit) get a very subtle roll lean from the suspension roll (max ~1.2 deg)
@@ -304,7 +316,7 @@ function updateSunAndShadow() {
   var fwdX = Math.sin(c.a), fwdZ = -Math.cos(c.a);
   var tx2 = cx + fwdX * 45, tz2 = cz + fwdZ * 45;
   A3.sun.position.set(tx2 + dir.x * 300, dir.y * 300, tz2 + dir.z * 300);
-  A3.sun.target.position.set(tx2, 0, tz2);
+  A3.sun.target.position.set(tx2, c.carY || 0, tz2);
   A3.sun.target.updateMatrixWorld();
   A3.sun.shadow.needsUpdate = true;
 
@@ -360,6 +372,7 @@ function render3D(dt) {
   updateSignals(S.t);
   setupCameraForView();
   var cx = S.car.x, cz = -S.car.y;
+  if (RND.freeCam && RND.freeCam.noFog) { scene.fog.near = 1e5; scene.fog.far = 2e5; } else if (scene.fog && scene.fog.far > 1e5) { applySky(); }   // round 9: overview shot camera
   updatePedestrianVisual(RND.cam.position.x, RND.cam.position.z);
   updateLampGlow(cx, cz, S.night ? 2 : (S.dusk ? 1 : 0), RND.volOn);
   updateSunAndShadow();

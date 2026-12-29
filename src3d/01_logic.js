@@ -26,7 +26,7 @@ var DEG = Math.PI / 180;
 var S = {
   state: 'start', mode: 'free', view: 0, night: false, dusk: false, sound: true, minimap: true, touch: false,
   t: 0, shake: 0, notice: '', noticeT: 0, collCd: 0,
-  car: { x: 0, y: 0, a: 0, v: 0, steer: 0, steerMax: 0.55, slip: 0, prevYaw: 0, accel: 0, yawRate: 0, onRoad: true, offroad: false, road: '' },
+  car: { x: 0, y: 0, a: 0, v: 0, steer: 0, steerMax: 0.55, slip: 0, prevYaw: 0, accel: 0, yawRate: 0, onRoad: true, offroad: false, road: '', carY: 0, onBridge: false },
   lastRoad: { x: 0, y: 0, a: 0 }, keys: {},
   best: 0, mission: null, score: 0, touchBtns: [], resultTime: 0, fillOn: true, camYaw: 0, camLag: 0,
   noticeQ: [], newBest: false
@@ -36,7 +36,8 @@ var cam = { x: 0, y: 0, z: 1.5, yaw: 0, pitch: 0.03, fov: 70 * DEG, f: 385, rx: 
 var NEAR = 0.28, W_ = 960, H_ = 540;
 
 /* ================= world data ================= */
-var roads = [], buildings = [], areas = [], streams = [], pois = [], platfs = [], rails = [];
+var roads = [], buildings = [], areas = [], streams = [], pois = [], platfs = [], rails = [], ovRoads = [];
+var OV_MAX_Y = 9.5;
 var bldGrid = {}, segGrid = {}, areaGrid = {}, miniSegs = [], miniGrid = {}, miniBlds = [], miniAreas = [];
 var onewaySigns = [], noEntrySigns = [], yieldSigns = [], rbSigns = [], yieldLocs = [];
 var trees = [], poles = [], wires = [], lampsF = [], sigF = [], parked = [], busF = [], guards = [], sleepers = [], ripples = [], roadLabels = [], railRuns = [];
@@ -149,6 +150,7 @@ function initWorld() {
     var rd = {
       n: r.n, c: r.c, w: r.w, o: r.o, b: r.b, sw: r.sw, pts: pts, minx: minx, maxx: maxx, miny: miny, maxy: maxy,
       cx: cx, cy: cy, rad: rad, seed: hsh(i, 3, 1), i: i, ln: r.ln || 0, rk: r.rk || 0, ms: r.ms || 0, pk: r.pk || 0, al: r.al || 0, tn: r.tn || 0,
+      br: r.br || 0, ly: r.ly || 0, bh: r.bh || 0, ov: null,
       roadPoly: makeStrip(pts, r.w / 2, -r.w / 2),
       swPolyL: r.sw > 0.05 ? makeStrip(pts, r.w / 2 + r.sw, r.w / 2) : null,
       swPolyR: r.sw > 0.05 ? makeStrip(pts, -r.w / 2, -r.w / 2 - r.sw) : null,
@@ -164,6 +166,14 @@ function initWorld() {
       // wheel-track wear bands (slightly polished asphalt where tyres run)
       rd.wearL = makeStrip(pts, -r.w * 0.13, -r.w * 0.27);
       rd.wearR = makeStrip(pts, r.w * 0.13, r.w * 0.27);
+    }
+    // round 9: elevated road overpass profile — smooth ramps (smoothstep) at both ends, flat deck in between
+    if (r.br) {
+      var Lv = 0; for (j = 0; j < n - 1; j++) { Lv += Math.hypot(pts[2 * j + 2] - pts[2 * j], pts[2 * j + 3] - pts[2 * j + 1]); }
+      var bhv = r.bh || 6.4;
+      var rmp = Math.min(Math.max(40, bhv * 10), Math.max(8, Lv * 0.42));
+      rd.ov = { bh: bhv, L: Lv, ramp: Math.max(1, rmp), heff: Math.min(bhv, rmp * 0.11) };
+      ovRoads.push(rd);
     }
     rd.patches = [];
     for (j = 0; j < n - 1; j++) {
@@ -184,10 +194,12 @@ function initWorld() {
     }
     roads.push(rd);
     // segments + grids
+    var sAcc = 0;
     for (j = 0; j < n - 1; j++) {
       var x1 = pts[2 * j], y1 = pts[2 * j + 1], x2 = pts[2 * j + 2], y2 = pts[2 * j + 3];
       var seg = { x1: x1, y1: y1, x2: x2, y2: y2, w: r.w, sw: r.sw, o: r.o, b: r.b, ri: i, n: r.n, c: r.c, len: Math.hypot(x2 - x1, y2 - y1),
-        ln: r.ln || 0, rk: r.rk || 0, ms: r.ms || 0, pk: r.pk || 0, al: r.al || 0, tn: r.tn || 0 };
+        ln: r.ln || 0, rk: r.rk || 0, ms: r.ms || 0, pk: r.pk || 0, al: r.al || 0, tn: r.tn || 0, br: r.br || 0, ov: rd.ov || null, s0: sAcc };
+      sAcc += seg.len;
       var ix0 = Math.floor((Math.min(x1, x2) - r.w - 2) / CELL), ix1 = Math.floor((Math.max(x1, x2) + r.w + 2) / CELL);
       var iy0 = Math.floor((Math.min(y1, y2) - r.w - 2) / CELL), iy1 = Math.floor((Math.max(y1, y2) + r.w + 2) / CELL);
       if ((ix1 - ix0) * (iy1 - iy0) > 400) continue;
@@ -294,8 +306,11 @@ function initWorld() {
   }
   /* ---- coarse ground cells: deterministic patchwork of muted lawn greens (town) and farm earth (rural edge) ---- */
   var GC = 64;
-  for (var gcx = -1520; gcx < 1520; gcx += GC) {
-    for (var gcy = -1560; gcy < 1560; gcy += GC) {
+  var bxG = M.bbox, oxG = M.origin, kxG = 111320 * Math.cos(oxG[0] * Math.PI / 180), kyG = 110540;
+  var gcx0 = Math.floor(((bxG[1] - oxG[1]) * kxG) / GC) * GC - GC, gcx1 = Math.ceil(((bxG[3] - oxG[1]) * kxG) / GC) * GC + GC;
+  var gcy0 = Math.floor(((bxG[0] - oxG[0]) * kyG) / GC) * GC - GC, gcy1 = Math.ceil(((bxG[2] - oxG[0]) * kyG) / GC) * GC + GC;
+  for (var gcx = gcx0; gcx < gcx1; gcx += GC) {
+    for (var gcy = gcy0; gcy < gcy1; gcy += GC) {
       var gh = hsh(gcx * 0.013, gcy * 0.017, 223);
       var dc = Math.hypot(gcx + GC / 2 - 560, gcy + GC / 2 + 100);
       var rural = clamp((dc - 780) / 220, 0, 1);
@@ -507,6 +522,7 @@ function initWorld() {
   for (i = 0; i < M.rails.length; i++) {
     var rr = M.rails[i];
     railRuns.push(rr);
+    rr.L = 0; for (j = 0; j < rr.p.length / 2 - 1; j++) { rr.L += Math.hypot(rr.p[2 * j + 2] - rr.p[2 * j], rr.p[2 * j + 3] - rr.p[2 * j + 1]); }
     // sleepers every 2.6m (quads, per rail run)
     var p3 = rr.p, tot3 = 0, slp = [];
     for (j = 0; j < p3.length / 2 - 1; j++) {
@@ -562,20 +578,76 @@ function trainAt(s) {
   }
   return [pts[0], pts[1], 0, 0, 1];
 }
+function trainDirAt(p, atEnd) {
+  var n = p.length;
+  var i0, i1;
+  if (atEnd) { i0 = n >= 8 ? n - 8 : 0; i1 = n - 2; } else { i0 = 0; i1 = n >= 8 ? 6 : n - 2; }
+  var dx = p[i1] - p[i0], dy = p[i1 + 1] - p[i0 + 1], l = Math.hypot(dx, dy) || 1;
+  return [dx / l, dy / l];
+}
 function initTrainPath() {
-  var best = null, bestL = 0, cum = [];
-  for (var i = 0; i < railRuns.length; i++) {
-    var c2 = [], L = pathLen(railRuns[i].p, c2);
-    if (L > bestL) { bestL = L; best = railRuns[i].p; cum = c2.slice(); }
+  // round 9: chain main-line rail runs into one continuous track; a join needs BOTH a close endpoint (< 16 m)
+  // AND matching travel direction (dot > 0.8) so the two parallel tracks (A/B, 4-8 m apart) are never spliced together.
+  var runs = [], i, j;
+  for (i = 0; i < railRuns.length; i++) { if (!railRuns[i].sd) { runs.push(railRuns[i]); } }
+  var used = [], bestChain = null, bestL = 0;
+  function revP(arr) { var o = []; for (var z = arr.length - 2; z >= 0; z -= 2) { o.push(arr[z], arr[z + 1]); } return o; }
+  for (i = 0; i < runs.length; i++) {
+    if (used[i]) { continue; }
+    var chain = [{ p: runs[i].p, L: runs[i].L || 0 }]; used[i] = 1;
+    var changed = true;
+    while (changed) {
+      changed = false;
+      var a0 = chain[0].p, a1 = chain[chain.length - 1].p;
+      var s0x = a0[0], s0y = a0[1], e1x = a1[a1.length - 2], e1y = a1[a1.length - 1];
+      var dEnd = trainDirAt(a1, true), dStart = trainDirAt(a0, false);
+      for (var k = 0; k < runs.length && !changed; k++) {
+        if (used[k]) { continue; }
+        var q = runs[k].p, qsx = q[0], qsy = q[1], qex = q[q.length - 2], qey = q[q.length - 1];
+        var qdS = trainDirAt(q, false), qdE = trainDirAt(q, true);
+        var dotS = qdS[0] * dEnd[0] + qdS[1] * dEnd[1];
+        var dotE = qdE[0] * dEnd[0] + qdE[1] * dEnd[1];
+        var dotQS = qdE[0] * dStart[0] + qdE[1] * dStart[1];          // q forward arrives at chain start
+        var dotQE = qdS[0] * dStart[0] + qdS[1] * dStart[1];          // reversed q arrives at chain start
+        if (Math.hypot(e1x - qsx, e1y - qsy) < 16 && dotS > 0.8) { chain.push({ p: q, L: runs[k].L || 0 }); used[k] = 1; changed = true; }
+        else if (Math.hypot(e1x - qex, e1y - qey) < 16 && dotE < -0.8) { chain.push({ p: revP(q), L: runs[k].L || 0 }); used[k] = 1; changed = true; }
+        else if (Math.hypot(s0x - qex, s0y - qey) < 16 && dotQS > 0.8) { chain.unshift({ p: q, L: runs[k].L || 0 }); used[k] = 1; changed = true; }
+        else if (Math.hypot(s0x - qsx, s0y - qsy) < 16 && dotQE < -0.8) { chain.unshift({ p: revP(q), L: runs[k].L || 0 }); used[k] = 1; changed = true; }
+      }
+    }
+    var Lsum = 0; for (j = 0; j < chain.length; j++) { Lsum += chain[j].L || 0; }
+    if (Lsum > bestL) { bestL = Lsum; bestChain = chain; }
   }
-  if (!best || bestL < 120) { train.active = false; return; }
-  train.run = best; train.cum = cum; train.total = bestL;
+  if (!bestChain || bestL < 120) { train.active = false; return; }
+  var merged = [];
+  for (i = 0; i < bestChain.length; i++) {
+    var p = bestChain[i].p;
+    for (j = (i === 0 ? 0 : 2); j < p.length; j += 2) { merged.push(p[j], p[j + 1]); }
+  }
+  var c2 = [];
+  train.total = pathLen(merged, c2);
+  train.run = merged; train.cum = c2;
+  // S coordinate of the station along the chain: the train spawns ~520 m before it so it passes 온양온천역 soon
+  var stx = M.landmarks.station ? M.landmarks.station[0] : 615.7, sty = M.landmarks.station ? M.landmarks.station[1] : -408.7;
+  var bd = 1e9, bs = 0;
+  for (i = 0; i < merged.length / 2 - 1; i++) {
+    var ax = merged[2 * i], ay = merged[2 * i + 1], bx2 = merged[2 * i + 2], by2 = merged[2 * i + 3];
+    var ddx = bx2 - ax, ddy = by2 - ay, l2 = ddx * ddx + ddy * ddy;
+    var tt = l2 > 1e-9 ? clamp(((stx - ax) * ddx + (sty - ay) * ddy) / l2, 0, 1) : 0;
+    var dd = Math.hypot(stx - (ax + ddx * tt), sty - (ay + ddy * tt));
+    if (dd < bd) { bd = dd; bs = c2[i] + Math.sqrt(l2) * tt; }
+  }
+  train.stationS = bs;
 }
 function updateTrain(dt) {
   if (!train.run) { return; }
   if (!train.active) {
     train.timer -= dt;
-    if (train.timer <= 0) { train.active = true; train.s = train.dir > 0 ? 0 : train.total; }
+    if (train.timer <= 0) {
+      train.active = true;
+      var ss = train.stationS !== undefined ? train.stationS : (train.dir > 0 ? 0 : train.total);
+      train.s = clamp(ss - train.dir * 520, 0, train.total);
+    }
     return;
   }
   train.s += train.speed * dt * train.dir;
@@ -665,6 +737,52 @@ function onRoadSurface(x, y, pad) {
   var nb = nearestSeg(x, y, 1);
   return !!(nb && nb.d < nb.s.w / 2 + (pad || 0.3));
 }
+/* ---- round 9: elevated road overpass height ----
+   ovElevS: smoothstep ramps (length ov.ramp) at both ends, flat deck (ov.heff) in between.
+   ovElevAtPoint: height of the elevated deck under (x, y) when the car is travelling along that overpass road;
+   a car on the ground road crossing underneath has a perpendicular heading (align check) and stays at y = 0. */
+function ovElevS(ov, s) {
+  var t;
+  if (s <= 0 || s >= ov.L) { return 0; }
+  if (s < ov.ramp) { t = s / ov.ramp; }
+  else if (s > ov.L - ov.ramp) { t = (ov.L - s) / ov.ramp; }
+  else { t = 1; }
+  if (t <= 0) { return 0; }
+  if (t >= 1) { return ov.heff; }
+  return ov.heff * (t * t * (3 - 2 * t));
+}
+function ovElevAtPoint(x, y, heading, wasOn) {
+  var res = { y: 0, h: 0, ri: -1, align: 0 };
+  if (!ovRoads.length) { return res; }
+  var ci = Math.floor(x / CELL), cj = Math.floor(y / CELL);
+  var best = 0;
+  var hx = Math.sin(heading), hy = Math.cos(heading);
+  for (var gx = ci - 1; gx <= ci + 1; gx++) {
+    for (var gy = cj - 1; gy <= cj + 1; gy++) {
+      var arr = getGrid(segGrid, gx, gy); if (!arr) { continue; }
+      for (var i = 0; i < arr.length; i++) {
+        var s = arr[i]; if (!s.ov) { continue; }
+        var dx = s.x2 - s.x1, dy = s.y2 - s.y1, l2 = dx * dx + dy * dy; if (l2 < 1e-6) { continue; }
+        var t = clamp(((x - s.x1) * dx + (y - s.y1) * dy) / l2, 0, 1);
+        var qx = s.x1 + dx * t, qy = s.y1 + dy * t;
+        if (Math.hypot(x - qx, y - qy) > s.w / 2 + 0.35) { continue; }
+        var l = Math.sqrt(l2);
+        var align = Math.abs((hx * dx + hy * dy) / l);
+        if (!wasOn && align < 0.68) { continue; }
+        var e = ovElevS(s.ov, s.s0 + l * t);
+        if (e > best) { best = e; res.y = e; res.h = s.ov.bh; res.ri = s.ri; res.align = align; }
+      }
+    }
+  }
+  return res;
+}
+/* round 9: street-feature density (1.0 = the round 1-8 downtown core, lower in the newly added outer districts) */
+function densAt(x, y) {
+  if (x >= -1470 && x <= 1480 && y >= -1540 && y <= 1550) { return 1.0; }
+  var ks = ['cgv', 'chungmu', 'gokgyo', 'geumgok'];
+  for (var i = 0; i < ks.length; i++) { var L = M.landmarks[ks[i]]; if (L && Math.hypot(x - L[0], y - L[1]) < 900) { return 0.28; } }
+  return 0.11;
+}
 function strictGround(x, y, pad) {
   // true only when the point is off every road's drivable zone (same threshold as OD.groundAt)
   var ci = Math.floor(x / CELL), cj = Math.floor(y / CELL), p0 = pad || 0;
@@ -747,16 +865,17 @@ function initFeatures() {
   /* trees along roads */
   for (i = 0; i < roads.length; i++) {
     var r = roads[i];
-    if (!r.n || r.tn || r.pk || r.al || r.rk) { continue; }
+    if (!r.n || r.tn || r.pk || r.al || r.rk || r.br) { continue; }
     var isMain = (r.c === 'primary' || r.c === 'secondary' || r.c === 'tertiary' || r.c === 'primary_link' || r.c === 'secondary_link' || r.c === 'tertiary_link');
     var isSub = (r.c === 'residential' || r.c === 'unclassified' || r.c === 'living_street');
     if (!isMain && !(isSub && r.seed < 0.45)) { continue; }
-    var step = isMain ? 17 : 30;
+    var step = (isMain ? 17 : 30) / Math.max(0.45, Math.sqrt(densAt(r.cx, r.cy)));
     var side = r.seed < 0.5 ? 1 : -1;
     walkPolyline(r.pts, step, (function (rr, sd, isM) {
       return function (x, y, tx, ty) {
         var off = rr.w / 2 + rr.sw + (isM ? 1.25 : 1.0);
         var px = x - ty * off * sd, py = y + tx * off * sd;
+        if (hsh(px, py, 27) > densAt(px, py)) { return; }
         if (bldAt(px, py, 0.3).length) { return; }
         if (inWater(px, py) || onRoadSurface(px, py, 0.4)) { return; }
         var h = hsh(px, py, 21), h2 = hsh(px, py, 23);
@@ -770,8 +889,9 @@ function initFeatures() {
     var a = areas[i];
     if (a.t !== 'park' && a.t !== 'wood' && a.t !== 'green' && a.t !== 'pitch') { continue; }
     if (a.a < 200) { continue; }
-    var sp = a.t === 'pitch' ? 30 : 16;
-    var cnt = 0, maxc = a.t === 'pitch' ? 3 : 36;
+    var da = densAt(a.x, a.y);
+    var sp = (a.t === 'pitch' ? 30 : 16) / Math.max(0.45, Math.sqrt(da));
+    var cnt = 0, maxc = Math.round((a.t === 'pitch' ? 3 : 36) * da);
     for (var yy = a.miny + 4; yy < a.maxy && cnt < maxc; yy += sp) {
       for (var xx = a.minx + 4; xx < a.maxx && cnt < maxc; xx += sp) {
         var jx = xx + (hsh(xx, yy, 31) - 0.5) * sp * 0.7, jy = yy + (hsh(xx, yy, 33) - 0.5) * sp * 0.7;
@@ -783,6 +903,24 @@ function initFeatures() {
       }
     }
   }
+  /* round 9: 은행나무길 ginkgo avenue along the Gokgyocheon bank (pedestrian promenade + the road of the same name) */
+  for (i = 0; i < roads.length; i++) {
+    var rgk = roads[i];
+    if (rgk.n !== '은행나무길' || !(rgk.c === 'pedestrian' || rgk.c === 'tertiary')) { continue; }
+    walkPolyline(rgk.pts, rgk.c === 'pedestrian' ? 11 : 15, (function (rr) {
+      return function (x, y, tx, ty) {
+        for (var sd2 = -1; sd2 <= 1; sd2 += 2) {
+          var off2 = rr.c === 'pedestrian' ? (rr.w / 2 + 0.9) : (rr.w / 2 + rr.sw + 2.4);
+          var px2 = x - ty * off2 * sd2, py2 = y + tx * off2 * sd2;
+          if (bldAt(px2, py2, 0.4).length || inWater(px2, py2) || onRoadSurface(px2, py2, 0.5)) { continue; }
+          if (hsh(px2, py2, 29) < 0.22) { continue; }
+          addTree(px2, py2, 8.4 + hsh(px2, py2, 21) * 2.4, 1.5 + hsh(px2, py2, 23) * 0.5, hsh(px2, py2, 25));
+          trees[trees.length - 1].gk = 1;
+        }
+        return true;
+      };
+    })(rgk));
+  }
   /* utility poles + wires + street lamps */
   for (i = 0; i < roads.length; i++) {
     var rd = roads[i];
@@ -793,10 +931,12 @@ function initFeatures() {
     if (!isMain && !isSub2) { continue; }
     var sideP = rd.seed < 0.5 ? -1 : 1;
     var lastPole = null;
-    walkPolyline(rd.pts, 36, (function (rr, sd, isM) {
+    var pStep = 36 / Math.max(0.5, densAt(rd.cx, rd.cy));
+    walkPolyline(rd.pts, pStep, (function (rr, sd, isM) {
       return function (x, y, tx, ty) {
         var off = rr.w / 2 + rr.sw + 0.35;
         var px = x - ty * off * sd, py = y + tx * off * sd;
+        if (hsh(px, py, 45) > densAt(px, py)) { lastPole = null; return; }
         if (bldAt(px, py, 0.2).length || onRoadSurface(px, py, 0.2)) { lastPole = null; return; }
         var pole = { x: px, y: py, h: 8.8 + hsh(px, py, 41) * 0.8, tx: tx, ty: ty, arm: 1.5, main: isM ? 1 : 0, seed: hsh(px, py, 43) };
         poles.push(pole);
@@ -808,7 +948,7 @@ function initFeatures() {
         if (isM) {
           var off2 = rr.w / 2 + rr.sw + 0.3;
           var lx = x + ty * off2 * sd, ly = y - tx * off2 * sd;
-          if (!bldAt(lx, ly, 0.2).length && !onRoadSurface(lx, ly, 0.2)) { lampsF.push({ x: lx, y: ly, tx: tx, ty: ty, side: sd, h: 8.2 }); }
+          if (hsh(lx, ly, 47) < densAt(lx, ly) && !bldAt(lx, ly, 0.2).length && !onRoadSurface(lx, ly, 0.2)) { lampsF.push({ x: lx, y: ly, tx: tx, ty: ty, side: sd, h: 8.2 }); }
         }
         return true;
       };
@@ -882,27 +1022,8 @@ function initFeatures() {
     }
     busF.push({ x: bs[0], y: bs[1], n: bs[2] || '', a: nbs ? Math.atan2(nbs.tx, nbs.ty) : 0, seed: hsh(bs[0], bs[1], 141) });
   }
-  /* parked cars along narrow side streets */
-  for (i = 0; i < roads.length; i++) {
-    var rp = roads[i];
-    if (!(rp.c === 'residential' || rp.c === 'unclassified' || rp.c === 'living_street') || rp.tn || rp.pk || rp.al) { continue; }
-    if (rp.w > 7.2) { continue; }
-    if (rp.n === '온천대로' || rp.n === '충무로' || rp.n === '번영로' || rp.n === '문화로' || rp.n === '시민로') { continue; }
-    walkPolyline(rp.pts, 34, function (x, y, tx, ty) {
-      var h0 = hsh(x * 0.71, y * 0.37, 61);
-      if (h0 > 0.46) { return true; }
-      var sd = hsh(x, y, 63) < 0.5 ? 1 : -1;
-      var off = rp.w / 2 - 0.85;
-      var px = x - ty * off * sd, py = y + tx * off * sd;
-      if (bldAt(px, py, 1.4).length || inWater(px, py)) { return true; }
-      // keep clear of junctions with other roads
-      var nb0 = nearestSeg(px, py, 1);
-      if (nb0 && nb0.s.ri !== rp.i && nb0.d < 7) { return true; }
-      var ang = Math.atan2(tx * sd, ty * sd) + (hsh(x, y, 65) < 0.5 ? 0 : Math.PI);
-      parked.push({ x: px, y: py, a: ang, c: Math.floor(hsh(x, y, 67) * CARC.length) });
-      return true;
-    });
-  }
+  /* parked cars along narrow side streets — round 9 SOLO DRIVE: none (only the player's white SUV) */
+  /* (the old parked-car loop is intentionally removed; parked stays empty) */
   /* guardrails along bridge roads */
   for (i = 0; i < roads.length; i++) {
     var rb = roads[i];
@@ -964,7 +1085,7 @@ function initFeatures() {
     if (rsp.b || !rsp.n || rsp.tn || rsp.pk || rsp.al || rsp.rk) { continue; }
     var spLim = roadLimit(rsp);
     if (!spLim) { continue; }
-    var stepSp = spLim === 30 ? 260 : 190;
+    var stepSp = (spLim === 30 ? 260 : 190) / Math.max(0.45, densAt(rsp.cx, rsp.cy));
     walkPolyline(rsp.pts, stepSp, (function (rr, lim) {
       return function (x, y, tx, ty) {
         for (var sside2 = 1; sside2 >= -1; sside2 -= 2) {
@@ -1082,6 +1203,7 @@ function initFeatures() {
     if (rdg.b || rdg.c === 'service' || rdg.c === 'track' || rdg.c === 'pedestrian' || rdg.w < 5.6 || rdg.tn || rdg.pk || rdg.al || rdg.rk) { continue; }
     walkPolyline(rdg.pts, 21, (function (rr) {
       return function (x, y, tx, ty) {
+        if (hsh(x, y, 89) > densAt(x, y)) { return true; }
         var sdg = hsh(x, y, 87) < 0.5 ? 1 : -1;
         var offg = rr.w / 2 - 0.32;
         drains.push({ x: x - ty * offg * sdg, y: y + tx * offg * sdg, tx: tx, ty: ty });
@@ -1096,6 +1218,7 @@ function initFeatures() {
   for (i = 0; i < buildings.length; i++) {
     var hb = buildings[i];
     if (!hb.house || hb.area > 360) { continue; }
+    if (hsh(hb.x, hb.y, 241) > densAt(hb.cx, hb.cy)) { continue; }
     var nbw = nearestSeg(hb.cx, hb.cy, 1);
     if (!nbw) { continue; }
     var rwf2 = nbw.s;
@@ -1358,7 +1481,8 @@ function initLandmarks() {
   for (i = 0; i < buildings.length; i++) { if (buildings[i].k === 'train_station') { station = buildings[i]; break; } }
   if (station) {
     stationB = station;
-    station.sign = '온양온천역'; station.signCol = '#2f6fbf'; station.station = 1;
+    station.sign = '온양온천역'; station.signCol = '#2f6fbf'; station.station = 2;   // round 9: elevated viaduct station (custom 3D builder in 03_world)
+    station.h = 7.15 + 6.4;   // top of the elevated station hall (the rooftop name board sits at station.h + 0.30)
     for (i = 0; i < platfs.length; i++) {
       var pp = platfs[i], n = pp.length >> 1;
       if (n < 3) { continue; }
@@ -1368,7 +1492,8 @@ function initLandmarks() {
       if (L < 1) { dx = pp[4] - pp[2]; dy = pp[5] - pp[3]; L = Math.hypot(dx, dy); }
       if (L < 4) { continue; }
       // platform canopies stand on the platform axis, above the station roof line so they read from the street
-      landmarkStructs.push({ type: 'canopy', x: cxs, y: cys, a: Math.atan2(dx / L, dy / L), hl: L * 0.40, hw: Math.max(1.5, Math.min(w, 9) * 0.38), z0: station.h + 0.25, z1: station.h + 0.85 });
+      // (round 9: the elevated station builder draws its own platform canopies on the viaduct)
+      if (station.station !== 2) { landmarkStructs.push({ type: 'canopy', x: cxs, y: cys, a: Math.atan2(dx / L, dy / L), hl: L * 0.40, hw: Math.max(1.5, Math.min(w, 9) * 0.38), z0: station.h + 0.25, z1: station.h + 0.85 }); }
     }
     var pl = null; for (i = 0; i < areas.length; i++) { if (areas[i].t === 'ped') { pl = areas[i]; break; } }
     var px0 = pl ? pl.x : station.cx, py0 = pl ? pl.y : station.cy - 40;
@@ -1378,7 +1503,7 @@ function initLandmarks() {
       var dd2 = Math.hypot(mx2 - px0, my2 - py0);
       if (dd2 < bD) { bD = dd2; bE = i; }
     }
-    if (bE >= 0) {
+    if (bE >= 0 && station.station !== 2) {
       k = (bE + 1) % sn;
       var ax2 = sp2[2 * bE], ay2 = sp2[2 * bE + 1], bx2 = sp2[2 * k], by2 = sp2[2 * k + 1];
       var el2 = Math.hypot(bx2 - ax2, by2 - ay2) || 1, ex2 = (bx2 - ax2) / el2, ey2 = (by2 - ay2) / el2;
@@ -1420,7 +1545,7 @@ function initLandmarks() {
   }
 }
 /* ================= moving traffic (round 3): simple cars on primary / secondary roads, right-hand lanes ================= */
-var traffic = [], trafficSeed = 20261228, trafficTotal = 16;
+var traffic = [], trafficSeed = 20261228, trafficTotal = 0;   // round 9 SOLO DRIVE: 0 AI traffic cars
 function trRand() { trafficSeed = (trafficSeed * 1664525 + 1013904223) >>> 0; return trafficSeed / 4294967296; }
 function laneOff(r) {
   // round 6: centre of the right-most lane of the travel direction, from the real lane count
@@ -2051,7 +2176,8 @@ function pedClassify(x, y) {
 var LANDMARKS = [
   ['station', '온양온천역'], ['pocha', '포장마차골목'], ['eouijeong', '어의정'], ['museum', '온양민속박물관'],
   ['cityhall', '아산시청'], ['oncheonjang', '온양온천장'], ['hyeondae', '현대병원'], ['jeil', '온양제일호텔'],
-  ['market', '온양온천시장'], ['d2', '온양2동 행정복지센터']
+  ['market', '온양온천시장'], ['d2', '온양2동 행정복지센터'],
+  ['cgv', 'CGV'], ['chungmu', '아산충무병원'], ['gokgyo', '곡교천·은행나무길'], ['geumgok', '금곡초등학교']
 ];
 function notice(msg, dur) {
   dur = dur || 2.2;
@@ -2067,6 +2193,7 @@ function notice(msg, dur) {
 function placeCarAtStart() {
   var st = M.start;
   S.car.x = st.x; S.car.y = st.y; S.car.a = st.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
+  S.car.carY = 0; S.car.onBridge = false;
   S.camYaw = st.a;
   S.lastRoad = { x: st.x, y: st.y, a: st.a };
   S.shake = 0;
@@ -2132,6 +2259,7 @@ function updateMission(dt) {
 function resetCar(msg) {
   var lr = S.lastRoad;
   S.car.x = lr.x; S.car.y = lr.y; S.car.a = lr.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
+  S.car.carY = 0; S.car.onBridge = false;
   S.camYaw = lr.a;
   S.shake = 0;
   notice(msg || '도로로 복귀했습니다', 2.0);
@@ -2321,6 +2449,9 @@ function OD_step(dt) {
   }
 
   c.x = nx; c.y = ny; c.v = v;
+  // round 9: elevated road overpasses — the car rides up the ramp onto the deck, or stays at y=0 on the road crossing below
+  var elv = ovElevAtPoint(nx, ny, c.a, !!c.onBridge);
+  c.carY = elv.y; c.onBridge = elv.y > 0.08; c.bridgeH = elv.h;
   if (offroad) { S.shake = Math.max(S.shake, Math.min(0.35, Math.abs(v) / 30)); }
   if (!offroad && nb) {
     var lr = S.lastRoad;

@@ -848,6 +848,65 @@ function texStationSign() {
   g.font = '700 44px ' + FONT_KR; g.fillStyle = '#dbe8fb'; g.fillText('ONYANG STATION', 512, 208);
   return cvTex(k.c, true, false);
 }
+/* ---------- round 9: landmark sign faces (real Onyang places, text only) ---------- */
+function texCgvSign() {
+  // bright red cinema sign, white bold CGV letters
+  var k = mkCv(1024, 256), g = k.g;
+  g.fillStyle = '#d61f2c'; g.fillRect(0, 0, 1024, 256);
+  g.strokeStyle = 'rgba(255,255,255,0.85)'; g.lineWidth = 8; g.strokeRect(14, 14, 996, 228);
+  g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = '900 150px Arial, Helvetica, sans-serif';
+  g.fillText('CGV', 512, 118);
+  g.font = '700 34px ' + FONT_KR; g.fillStyle = '#ffe9e9';
+  g.fillText('아산 · 온천대로', 512, 218);
+  return cvTex(k.c, true, false);
+}
+function texChungmuSign() {
+  // 아산충무병원 name board: clean white panel, navy Hangul + blue accent bar
+  var k = mkCv(1024, 224), g = k.g;
+  g.fillStyle = '#f5f7fa'; g.fillRect(0, 0, 1024, 224);
+  g.fillStyle = '#1c5aa6'; g.fillRect(0, 0, 26, 224); g.fillRect(998, 0, 26, 224);
+  g.fillStyle = '#123c78'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = '800 108px ' + FONT_KR_B; g.fillText('아산충무병원', 512, 92);
+  g.font = '700 30px ' + FONT_KR; g.fillStyle = '#3a6ea8';
+  g.fillText('ASAN CHUNGMU HOSPITAL', 512, 178);
+  return cvTex(k.c, true, false);
+}
+function texChungmuEmergency() {
+  // red emergency-bay canopy fascia: white cross + 응급의료센터
+  var k = mkCv(1024, 192), g = k.g;
+  g.fillStyle = '#c62828'; g.fillRect(0, 0, 1024, 192);
+  g.fillStyle = '#ffffff';
+  g.fillRect(84, 36, 36, 120); g.fillRect(42, 78, 120, 36);
+  g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.font = '800 92px ' + FONT_KR_B; g.fillText('응급의료센터', 190, 84);
+  g.font = '700 26px ' + FONT_KR; g.fillStyle = '#ffdede'; g.fillText('EMERGENCY · 24H', 192, 152);
+  return cvTex(k.c, true, false);
+}
+function texGeumgokSign() {
+  // 금곡초등학교 name board: school-green panel, white Hangul
+  var k = mkCv(1024, 256), g = k.g;
+  g.fillStyle = '#1f6a4a'; g.fillRect(0, 0, 1024, 256);
+  g.strokeStyle = '#ffffff'; g.lineWidth = 9; g.strokeRect(12, 12, 1000, 232);
+  g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = '800 124px ' + FONT_KR_B; g.fillText('금곡초등학교', 512, 104);
+  g.font = '700 34px ' + FONT_KR; g.fillStyle = '#d5f0e0';
+  g.fillText('GEUMGOK ELEMENTARY SCHOOL', 512, 208);
+  return cvTex(k.c, true, false);
+}
+function texSchoolZone() {
+  // red-tinted children-protection-zone road paint decal: "어린이보호구역" + 30
+  var k = mkCv(1024, 384), g = k.g;
+  g.clearRect(0, 0, 1024, 384);
+  g.fillStyle = 'rgba(176,52,46,0.80)'; g.fillRect(0, 0, 1024, 384);
+  g.strokeStyle = 'rgba(255,255,255,0.92)'; g.lineWidth = 12; g.strokeRect(14, 14, 996, 356);
+  g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = '800 150px ' + FONT_KR_B; g.fillText('어린이보호구역', 430, 140);
+  g.font = '700 62px ' + FONT_KR; g.fillText('SCHOOL ZONE', 430, 290);
+  g.beginPath(); g.arc(880, 192, 105, 0, 6.2832); g.fillStyle = '#ffffff'; g.fill();
+  g.fillStyle = '#c62828'; g.font = '800 120px Arial, Helvetica, sans-serif'; g.fillText('30', 880, 198);
+  return cvTex(k.c, true, false);
+}
 function texBeam() {
   // one soft sun shaft: u (x) runs along the beam from the sun (bright, u=0) fading out; v (y) is across the beam, soft edges
   var k = mkCv(128, 64), g = k.g;
@@ -1038,11 +1097,12 @@ Atlas.prototype.add = function (key, w, h, fn) {
 Atlas.prototype.done = function () { this.tex = cvTex(this.k.c, true, false); return this.tex; };
 
 var ATLAS = null;          // road / traffic signs
-var ATLAS2 = null;         // shop signs & bus stop plates
+var ATLAS2 = null;         // bus stop plates
+var ATLAS3 = null;         // round 9: shop sign faces (the expanded map has 200+ named shops)
 function buildSignAtlases() {
   if (ATLAS) { return; }
-  ATLAS = new Atlas(2048); ATLAS2 = new Atlas(2048);
-  var A = ATLAS, A2 = ATLAS2;
+  ATLAS = new Atlas(2048); ATLAS2 = new Atlas(2048); ATLAS3 = new Atlas(2048);
+  var A = ATLAS, A2 = ATLAS2, A3t = ATLAS3;
   // road name plates (blue with white border and name)
   var names = {}, i;
   for (i = 0; i < roadSigns.length; i++) { names[roadSigns[i].n] = 1; }
@@ -1199,14 +1259,14 @@ function buildSignAtlases() {
     if (shopTiles[key]) { continue; }
     shopTiles[key] = 1;
     (function (name, col, isReal) {
-      A2.add('shop:' + name + '|' + col, 256, 72, function (g, w, h) {
+      A3t.add('shop:' + name + '|' + col, 232, 66, function (g, w, h) {
         g.fillStyle = col; g.fillRect(0, 0, w, h);
         var c = hexToRgb(col), lum = (c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1);
         g.fillStyle = lum > 165 ? '#22262c' : '#ffffff';
         g.textAlign = 'center'; g.textBaseline = 'middle';
-        var fs = name.length > 7 ? 29 : (name.length > 5 ? 35 : 42);
+        var fs = name.length > 9 ? 21 : (name.length > 7 ? 24 : (name.length > 5 ? 28 : 34));
         g.font = '700 ' + fs + 'px ' + FONT_KR_B;
-        g.fillText(name, w / 2, h / 2 + 3, w - 20);
+        g.fillText(name, w / 2, h / 2 + 3, w - 18);
       });
     })(txt, b.signCol, !!b.sign);
   }
@@ -1216,7 +1276,7 @@ function buildSignAtlases() {
     g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.font = '800 84px ' + FONT_KR_B; g.fillText('온양온천역', w / 2, h / 2 + 4);
   });
-  ATLAS.done(); ATLAS2.done();
+  ATLAS.done(); ATLAS2.done(); ATLAS3.done();
 }
 
 /* ---------- pedestrian sprites: 12 variants x 3 walk poses ---------- */

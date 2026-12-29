@@ -131,3 +131,8 @@ html[data-short="1"]:not([data-narrow="1"]) .lmBanner { top: 48px; }
 /* round 6: speed-limit readout beside the speedometer / in the cluster */
 .speedLim { display: block; font-size: 12px; font-weight: 700; color: #ffd76a; line-height: 1.1; min-height: 13px; }
 .clLimit { position: absolute; left: 14px; top: 8px; font-size: 11px; font-weight: 700; color: #ffd76a; }
+
+/* round 9: landmark quick-jump row on the start screen */
+.lmRow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 4px; }
+.lmRow .lmHint { font-size: 12px; opacity: 0.72; margin-right: 2px; }
+.lmRow .lmBtn { font-size: 12.5px; padding: 6px 10px; }

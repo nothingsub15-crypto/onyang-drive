@@ -822,7 +822,7 @@ function buildPlayerCar(scene) {
 }
 function updatePlayerCarVisual(dt) {
   var c = S.car;
-  A3.carG.position.set(c.x, 0, -c.y);
+  A3.carG.position.set(c.x, c.carY || 0, -c.y);   // round 9: rides up overpass ramps (carY from ovElevAtPoint)
   A3.carG.rotation.y = -c.a;
   // wheels: roll and steer (front wheels turn with the same smoothed c.steer that drives the physics)
   var roll = -(c.v * dt) / 0.36;
@@ -867,9 +867,10 @@ function taperBoxGeo(g, kx, kz) {
   return g;
 }
 
-/* ---------- traffic (16 moving cars, instanced): extruded beveled body + glass cabin + wheels + lamps ---------- */
+/* ---------- traffic (round 9 SOLO DRIVE: no other cars are spawned; buildTraffic leaves A3.traf null) ---------- */
 function buildTraffic(scene) {
   var n = traffic.length;
+  if (!n) { A3.traf = null; return; }
   var underG = new THREE.BoxGeometry(1.62, 0.26, 3.9);
   var bodyG = extrudeProfile([[-2.16, 0.30], [-2.20, 0.52], [-2.16, 0.70], [-2.06, 0.82], [-1.50, 0.90], [-0.50, 0.94], [1.30, 0.94], [1.90, 0.91], [2.12, 0.82], [2.20, 0.66], [2.20, 0.46], [2.12, 0.31], [1.86, 0.22], [-1.86, 0.22]], 1.80, 0.05);
   taperX(bodyG, 0.80, 0.94, 0.06);
@@ -1105,18 +1106,32 @@ function updatePedestrianVisual(camX, camZ) {
   if (sm) { A3.pedShadow.instanceMatrix.needsUpdate = true; }
 }
 
-/* ---------- commuter train (appears every ~95 s) ---------- */
+/* ---------- commuter train (appears every ~95 s) — round 9: 3-car Line 1 blue/white EMU on the elevated Janghang viaduct ---------- */
+var TRAIN_Y = 7.30;    // deck top (7.15) + ballast/sleeper + rail clearance
 function buildTrain(scene) {
   var g = new THREE.Group(); g.visible = false;
-  var matBody = new THREE.MeshStandardMaterial({ color: 0xc9ced6, metalness: 0.4, roughness: 0.35, envMapIntensity: 1.0 });
+  var matBody = new THREE.MeshStandardMaterial({ color: 0xeef1f4, metalness: 0.35, roughness: 0.32, envMapIntensity: 1.0 });
   var matWin = new THREE.MeshStandardMaterial({ color: 0x1d2733, metalness: 0.8, roughness: 0.1, envMapIntensity: 1.3 });
-  var matStripe = new THREE.MeshStandardMaterial({ color: 0x2a63b8, roughness: 0.5 });
-  for (var i = 0; i < 4; i++) {
+  var matStripe = new THREE.MeshStandardMaterial({ color: 0x1f5fae, roughness: 0.45 });
+  var matDoor = new THREE.MeshStandardMaterial({ color: 0x2a6fc4, roughness: 0.45 });
+  var matRoof = new THREE.MeshLambertMaterial({ color: 0xb9bfc7 });
+  var matUnder = new THREE.MeshLambertMaterial({ color: 0x1b1d21 });
+  for (var i = 0; i < 3; i++) {
     var car = new THREE.Group();
-    var b = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.7, 18.8), matBody); b.position.y = 1.75; b.castShadow = true; car.add(b);
-    var w = new THREE.Mesh(new THREE.BoxGeometry(2.84, 0.85, 16.6), matWin); w.position.y = 2.25; car.add(w);
-    var st = new THREE.Mesh(new THREE.BoxGeometry(2.86, 0.28, 18.8), matStripe); st.position.y = 1.15; car.add(st);
-    var un = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.5, 17.5), new THREE.MeshLambertMaterial({ color: 0x1b1d21 })); un.position.y = 0.3; car.add(un);
+    var b = new THREE.Mesh(new THREE.BoxGeometry(2.86, 2.72, 19.2), matBody); b.position.y = 1.78; b.castShadow = true; car.add(b);
+    var rf = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.26, 18.6), matRoof); rf.position.y = 3.22; car.add(rf);
+    var wN = new THREE.Mesh(new THREE.BoxGeometry(2.89, 0.82, 15.6), matWin); wN.position.set(0, 2.36, 0.0); car.add(wN);
+    var st = new THREE.Mesh(new THREE.BoxGeometry(2.90, 0.30, 19.2), matStripe); st.position.y = 1.12; car.add(st);
+    var st2 = new THREE.Mesh(new THREE.BoxGeometry(2.90, 0.12, 19.2), matStripe); st2.position.y = 2.94; car.add(st2);
+    for (var dr = -1; dr <= 1; dr += 2) {
+      for (var di = -1; di <= 1; di++) {
+        var d = new THREE.Mesh(new THREE.BoxGeometry(2.91, 1.95, 1.25), matDoor); d.position.set(0, 1.95, di * 6.4 + (i === 1 ? 0.02 * dr : 0)); car.add(d);
+      }
+    }
+    // cab front (dark windscreen) at the leading end
+    var cab = new THREE.Mesh(new THREE.BoxGeometry(2.55, 1.05, 0.14), matWin); cab.position.set(0, 2.25, i === 0 ? -9.58 : 9.58); car.add(cab);
+    var hl = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.22, 20.0), matWin); hl.position.y = 2.9; hl.visible = false; car.add(hl);
+    var un = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.5, 17.6), matUnder); un.position.y = 0.28; car.add(un);
     g.add(car);
   }
   scene.add(g);
@@ -1126,13 +1141,13 @@ function updateTrainVisual() {
   var g = A3.trainG; if (!g) { return; }
   if (!train.active || !train.run) { g.visible = false; return; }
   g.visible = true;
-  for (var i = 0; i < 4; i++) {
-    var s = train.s - i * 19.6 * train.dir;
+  for (var i = 0; i < 3; i++) {
+    var s = train.s - i * 20.0 * train.dir;
     var car = g.children[i];
-    if (s < -10 || s > train.total + 10) { car.visible = false; continue; }
+    if (s < -12 || s > train.total + 12) { car.visible = false; continue; }
     car.visible = true;
     var q = trainAt(s);
-    car.position.set(q[0], 0, -q[1]);
+    car.position.set(q[0], TRAIN_Y, -q[1]);
     car.rotation.y = -q[2];
   }
 }

@@ -298,11 +298,17 @@ function buildAreas() {
   // streams
   var gs = new Geo();
   var swMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.10, metalness: 0.35, envMapIntensity: 1.4, side: THREE.DoubleSide });
+  var gBank = new Geo();
   for (var s = 0; s < streams.length; s++) {
     var st = streams[s];
     ribbon(gs, st.pts, st.w / 2, -st.w / 2, 0.05, 1, 1, C3('#2e4d63'));
+    if (st.w >= 20) {         // round 9: wide rivers get a pale stone embankment band along both banks
+      ribbon(gBank, st.pts, st.w / 2 + 3.0, st.w / 2, 0.085, 1 / 4, 1 / 4, C3('#b6b0a2'));
+      ribbon(gBank, st.pts, -st.w / 2, -st.w / 2 - 3.0, 0.085, 1 / 4, 1 / 4, C3('#b6b0a2'));
+    }
   }
   addToScene(gs.toMesh(swMat, false, true));
+  if (gBank.nv) { addToScene(gBank.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), false, true)); }
 }
 
 /* =========================================================================================
@@ -338,6 +344,7 @@ function buildRoads() {
   var g = new Geo();
   for (var i = 0; i < roads.length; i++) {
     var r = roads[i];
+    if (r.br) { continue; }        // round 9: elevated overpass roads are built by buildOverpasses()
     var rpts = r.rk ? r.pts : trimRbPts(r);   // round 7: entry ribbons stop at the ring's outer edge
     ribbon(g, rpts, r.w / 2, -r.w / 2, roadY(r), 1 / 6, 1 / 6, C3(roadBaseColor(r)));
   }
@@ -352,6 +359,7 @@ function buildRoads() {
   var rbsW = M.roundabouts || [];
   for (var j = 0; j < roads.length; j++) {
     var rd = roads[j];
+    if (rd.br) { continue; }
     if (!(rd.sw > 0.05)) { continue; }
     var y = 0.145;
     var col = tint3('#d6d1c6', 0.94 + (rd.seed || 0) * 0.1);
@@ -394,7 +402,9 @@ function buildRoads() {
     ribbon(gs, rd.pts, rd.w / 2 + rd.sw, rd.w / 2, y, 1 / 2, 1 / 2, col, sk);
     ribbon(gs, rd.pts, -rd.w / 2, -rd.w / 2 - rd.sw, y, 1 / 2, 1 / 2, col, sk);
     var yk0 = roadY(rd), kerbCol = C3('#a9a49a');
+    var doKerb = densAt(rd.cx, rd.cy) >= 0.5;      // round 9: kerb faces only in the dense downtown core (triangle budget)
     for (var sideK = -1; sideK <= 1; sideK += 2) {
+      if (!doKerb) { break; }
       var offK = sideK * rd.w / 2;
       for (var i3 = 0; i3 < nS - 1; i3++) {
         if (blocked && blocked[i3]) { continue; }
@@ -443,6 +453,7 @@ function buildRoadDetails(texA) {
   for (var i = 0; i < roads.length; i++) {
     var r = roads[i];
     if (r.b || r.pk || r.al || r.c === 'service' || r.c === 'track' || r.c === 'pedestrian' || r.w < 5.5) { continue; }
+    if (densAt(r.cx, r.cy) < 0.5 && !(r.c === 'primary' || r.c === 'secondary' || r.c === 'tertiary' || r.c === 'trunk' || r.c === 'motorway')) { continue; }
     var y0 = roadY(r);
     var base = C3(roadBaseColor(r));
     var pts = r.rk ? r.pts : trimRbPts(r);   // round 7: no wheel wear / patches bleeding across a roundabout ring
@@ -620,7 +631,8 @@ function buildMarkings() {
       }
     }
     // centre / lane lines
-    if (r.w >= 5.6 && r.c !== 'pedestrian' && r.c !== 'service' && r.c !== 'track' && !r.b) {
+    var isMajM = (r.c === 'primary' || r.c === 'secondary' || r.c === 'tertiary' || r.c === 'primary_link' || r.c === 'secondary_link' || r.c === 'tertiary_link' || r.c === 'trunk' || r.c === 'motorway');
+    if (r.w >= 5.6 && r.c !== 'pedestrian' && r.c !== 'service' && r.c !== 'track' && !r.b && (isMajM || densAt(r.cx, r.cy) >= 0.5)) {
       var lanes = r.ln || Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
       var gaps = roadGaps(r);
       var perDir = r.o ? lanes : Math.max(1, Math.floor(lanes / 2));
@@ -838,6 +850,7 @@ function buildMarkings() {
   for (i = 0; i < roads.length; i++) {
     var rpk = roads[i];
     if (!rpk.pk) { continue; }
+    if (densAt(rpk.cx, rpk.cy) < 0.5 && rpk.cy < -1540) { continue; }   // round 9: outer parking-aisle stall paint skipped (budget)
     var pp = rpk.pts, np = pp.length >> 1, acc = 0;
     for (j = 0; j < np - 1; j++) {
       var axp = pp[2 * j], ayp = pp[2 * j + 1], bxp = pp[2 * j + 2], byp = pp[2 * j + 3];
@@ -1126,6 +1139,7 @@ function buildBuildings() {
   for (i = 0; i < buildings.length; i++) {
     var b = buildings[i];
     var fill = !!b.f;
+    if (b.k === 'train_station') { continue; }   // round 9: the elevated 온양온천역 is built by buildStation()
     var pts = b.pts, n = pts.length >> 1;
     if (n < 3) { continue; }
     var area = flatPolyArea(pts);
@@ -1279,7 +1293,7 @@ function buildBuildings() {
       }
     }
     // ground-floor entrance (steps + glass door + canopy on posts) on shops, apartments and public buildings
-    if (!b.house && h >= 4.2 && Math.abs(area) >= 24) { entranceFor(b, pts, n, wallC, vUp); }
+    if (!b.house && h >= 4.2 && Math.abs(area) >= 24 && densAt(b.cx, b.cy) >= 0.5) { entranceFor(b, pts, n, wallC, vUp); }
     // apartment balconies: stacked slab + glass rail strips along BOTH long facades (Korean slab apartments)
     if (vUp === 'apt' && b.floors >= 3) {
       var obA = obb2D(pts);
@@ -1289,6 +1303,7 @@ function buildBuildings() {
         var gBl = fill ? balcFill : balcReal;
         var slabC = tint3Arr(wallC, 1.10), railC = C3('#8ea2b4');
         var maxFl = Math.min(b.floors, 25);
+        if (densAt(b.cx, b.cy) < 1) { maxFl = Math.min(maxFl, 4); }   // round 9: outer towers keep only the lower balcony strips
         for (var sdB = -1; sdB <= 1; sdB += 2) {
           // outward normal of this long side = sdB * v; heading a gives right = outward
           var aB = sdB > 0 ? Math.atan2(-uxA, -uyA) : Math.atan2(uxA, uyA);
@@ -1360,7 +1375,7 @@ function buildBuildings() {
       var s = signQuads[q];
       sg.quad(s.a, s.b, s.c, s.d, s.uv, [1, 1, 1], s.nrm);
     }
-    var matSign = new THREE.MeshBasicMaterial({ map: ATLAS2.tex, side: THREE.FrontSide });
+    var matSign = new THREE.MeshBasicMaterial({ map: ATLAS3.tex, side: THREE.FrontSide });
     matSign.toneMapped = false;
     matSign.color = new THREE.Color(0.92, 0.92, 0.92);
     var sm = sg.toMesh(matSign, false, false);
@@ -1371,6 +1386,7 @@ function buildBuildings() {
   var tanks = [], boxes = [], acs = [];
   for (i = 0; i < buildings.length; i++) {
     var bb = buildings[i];
+    if (bb.k === 'train_station') { continue; }
     if (bb.house || bb.h < 7 || bb.area < 40) { continue; }
     var seed = hsh(bb.x, bb.y, 411);
     var tall = bb.h >= 11 && bb.area >= 70;
@@ -1484,7 +1500,7 @@ function buildTrees() {
   // canopies: rounded, jittered blobs (6x4 sphere = 36 tris each) with smooth normals and top-lit vertex colours;
   // 3 blobs per leafy tree (+ a small crown blob on the larger ones). Per-tree colour, size and rotation vary.
   var gc = new Geo();
-  var blobGeo = new THREE.SphereGeometry(1, 6, 4);
+  var blobGeo = new THREE.SphereGeometry(1, 5, 3);   // round 9: 20-tri blob (was 6x4 = 36-tri)
   var bp = blobGeo.attributes.position.array;
   var buv = blobGeo.attributes.uv.array;
   var bi = blobGeo.index ? blobGeo.index.array : null;
@@ -1552,6 +1568,7 @@ function buildTrees() {
   // Each card is slightly off the shell and tilted off the radial axis, with its own size, brightness and (optionally)
   // leaf colour, so the crown reads as a pile of leaf clumps instead of a smooth blob with a few cards on top.
   function cardsAround(cx2, cy2, cz2, rx2, ry2, rz2, nC2, sz0, sz1, colBase, seed, mixWhite, whiteCol, altCols) {
+    nC2 = Math.max(3, Math.round(nC2 * CARD_SCALE));   // round 9: sparser leaf cards for outer-district trees (triangle budget)
     for (var k2 = 0; k2 < nC2; k2++) {
       var se = -0.58 + 1.54 * ((k2 + 0.5) / nC2);
       var ce = Math.sqrt(Math.max(0, 1 - se * se));
@@ -1579,6 +1596,8 @@ function buildTrees() {
   var pinkCols = ['#efc3d2', '#f5d8e2', '#f9e6eb', '#ecc0d0', '#f1cfda', '#e8b3c5'];
   var pineCols = ['#33503a', '#3c5a40', '#2e4936', '#415f46'];
   var tallCols = ['#476540', '#527347', '#3d5a3e', '#597a49'];
+  var ginkgoCols = ['#d9b23a', '#cf9f2c', '#e5c455', '#c9922a', '#d6b84a', '#a9a43c'];   // 은행나무길 golden ginkgo row
+  var CARD_SCALE = 1;
   var cherryZones = [];
   function addZone(key, r) { var L = M.landmarks[key]; if (L) { cherryZones.push([L[0], L[1], r]); if (L[3] !== undefined) { cherryZones.push([L[3], L[4], r]); } } }
   addZone('station', 98); addZone('plaza', 86); addZone('oncheonjang', 72); addZone('eouijeong', 68);
@@ -1608,6 +1627,7 @@ function buildTrees() {
     }
     var leafPal = [];
     for (var lp = 0; lp < leafCols.length; lp++) { leafPal.push(C3(leafCols[lp])); }
+    CARD_SCALE = densAt(t2.x, t2.y) >= 1 ? 1 : 0.28;
     if (cherry) {
       nCherry++;
       if (cherryList.length < 60) { cherryList.push([t2.x, t2.y, t2.h, t2.r]); }
@@ -1632,7 +1652,7 @@ function buildTrees() {
         gb.quad([bsx, bsy - 0.06, bsz], [bsx, bsy + 0.06, bsz], [bex, bey + 0.03, bez], [bex, bey - 0.03, bez], null, C3('#58443a'));
       }
       var wcol = mixC3(pinkCols[Math.floor(hx * 6) % 6], '#fdf4f6', 0.42);
-      cardsAround(t2.x, t2.h * 0.64, -t2.y + 0.08, r * 1.04, r * 0.66, r * 1.04, 66, r * 0.26, r * 0.46, pc, sd, 0.40, wcol, pinkPal);
+      cardsAround(t2.x, t2.h * 0.64, -t2.y + 0.08, r * 1.04, r * 0.66, r * 1.04, 42, r * 0.28, r * 0.48, pc, sd, 0.40, wcol, pinkPal);
     } else if (hx < 0.20) {
       // pine: stacked flattened dark-green tiers + small needle clumps
       nPine++;
@@ -1643,24 +1663,25 @@ function buildTrees() {
       var pinePal = []; for (var pnk = 0; pnk < pineCols.length; pnk++) { pinePal.push(C3(pineCols[pnk])); }
       blob(t2.x, t2.h * 0.50, -t2.y, r * 1.10 * BSC, r * 0.46 * BSC, r * 1.10 * BSC, pineCore, sd, t2.s * 6.0);
       blob(t2.x, t2.h * 0.74, -t2.y, r * 0.70 * BSC, r * 0.42 * BSC, r * 0.70 * BSC, tint3Arr(pineCore, 1.12), sd + 3.3, t2.s * 4.4 + 1.0);
-      cardsAround(t2.x, t2.h * 0.62, -t2.y, r * 1.00, r * 0.52, r * 1.00, 11, r * 0.44, r * 0.68, tint3Arr(pgc, 1.02), sd, 0, null, pinePal);
-    } else if (hx < 0.46) {
-      // tall oval street tree (poplar / ginkgo-like)
+      cardsAround(t2.x, t2.h * 0.62, -t2.y, r * 1.00, r * 0.52, r * 1.00, 8, r * 0.44, r * 0.68, tint3Arr(pgc, 1.02), sd, 0, null, pinePal);
+    } else if (hx < 0.46 || t2.gk) {
+      // tall oval street tree (poplar / ginkgo-like); round 9: 은행나무길 ginkgo trees use golden autumn colours
       nTall++;
-      var tc = C3(tallCols[Math.floor(rnd1(t2.s * 61.7 + i * 1.31) * tallCols.length) % tallCols.length]);
+      var tpal = t2.gk ? ginkgoCols : tallCols;
+      var tc = C3(tpal[Math.floor(rnd1(t2.s * 61.7 + i * 1.31) * tpal.length) % tpal.length]);
       var tbr = 0.84 + (t2.s || 0) * 0.28;
       tc = [tc[0] * tbr, tc[1] * tbr, tc[2] * tbr];
       var tCore = coreTint(tc);
-      var tallPal = []; for (var tnk = 0; tnk < tallCols.length; tnk++) { tallPal.push(C3(tallCols[tnk])); }
+      var tallPal = []; for (var tnk = 0; tnk < tpal.length; tnk++) { tallPal.push(C3(tpal[tnk])); }
       blob(t2.x, t2.h * 0.62, -t2.y + 0.06, r * 0.80 * BSC, r * 1.05 * BSC, r * 0.80 * BSC, tCore, sd, t2.s * 6.0);
       blob(t2.x + r * 0.12 * Math.cos(sd), t2.h * 0.80, -t2.y - r * 0.10, r * 0.56 * BSC, r * 0.78 * BSC, r * 0.56 * BSC, tint3Arr(tCore, 1.12), sd + 3.1, t2.s * 4.0 + 1.0);
-      cardsAround(t2.x, t2.h * 0.64, -t2.y + 0.06, r * 0.82, r * 1.05, r * 0.82, 13, r * 0.40, r * 0.64, tc, sd, 0, null, tallPal);
+      cardsAround(t2.x, t2.h * 0.64, -t2.y + 0.06, r * 0.82, r * 1.05, r * 0.82, 10, r * 0.40, r * 0.64, tc, sd, 0, null, tallPal);
     } else {
       if (roundList.length < 40) { roundList.push([t2.x, t2.y, t2.h, t2.r]); }
       var rCore = coreTint(col);
       blob(t2.x, t2.h * 0.64, -t2.y + 0.08, r * 1.02 * BSC, r * 0.80 * BSC, r * 1.02 * BSC, rCore, sd, t2.s * 6.0);
       blob(t2.x + r * 0.12 * Math.cos(sd), t2.h * 0.78, -t2.y - r * 0.08, r * 0.62 * BSC, r * 0.54 * BSC, r * 0.62 * BSC, tint3Arr(rCore, 1.12), sd + 3.1, t2.s * 4.0 + 1.0);
-      var nRc = r > 2.3 ? 17 : 15;
+      var nRc = r > 2.3 ? 13 : 11;
       cardsAround(t2.x, t2.h * 0.64, -t2.y + 0.08, r * 1.00, r * 0.82, r * 1.00, nRc, r * 0.40, r * 0.66, col, sd, 0, null, leafPal);
     }
   }
@@ -1877,7 +1898,7 @@ function updateSignals(t) {
    SIGNS, BUS STOPS, ARCHES, WALLS, FENCES, BOLLARDS, PLAZA PROPS, RAIL, PLATFORMS
    ========================================================================================= */
 function signAtlasTile(key) { return ATLAS.items[key] || null; }
-function signAtlasTile2(text, col) { return ATLAS2.items['shop:' + text + '|' + col] || null; }
+function signAtlasTile2(text, col) { return ATLAS3.items['shop:' + text + '|' + col] || null; }
 
 var SIGN_BACK_COL = [0.50, 0.52, 0.55];
 function addSignQuad(g, x, y, z, tx, ty, w, h, uv, y0, gb) {
@@ -2016,7 +2037,7 @@ function buildSigns() {
     W3.mats.arch = W3.mats.arch || []; W3.mats.arch.push(am);
   }
   // big '온양온천역' rooftop name board on the station wall facing the avenue / forecourt (readable from the start point)
-  if (stationB && stationB.pts && stationB.pts.length >= 6) {
+  if (stationB && stationB.pts && stationB.pts.length >= 6 && stationB.station !== 2) {
     var spt = stationB.pts, sn = spt.length >> 1;
     if (flatPolyArea(spt) < 0) { var srev = []; for (var sq = sn - 1; sq >= 0; sq--) { srev.push(spt[2 * sq], spt[2 * sq + 1]); } spt = srev; }
     // reference point: the avenue start point, blended with the nearest pedestrian square centroid (station forecourt)
@@ -2107,12 +2128,15 @@ function buildWallsFences() {
       wallG.quad(a, b, c, d, [[tu1, 0], [tu0, 0], [tu0, vtw], [tu1, vtw]], [tint3Arr(wcol, 0.70), tint3Arr(wcol, 0.70), wcol, wcol], [-nx, 0, ny]);
       wallG.quad(f, e, h, g, [[tu0, 0], [tu1, 0], [tu1, vtw], [tu0, vtw]], [tint3Arr(wcol, 0.62), tint3Arr(wcol, 0.62), tint3Arr(wcol, 0.90), tint3Arr(wcol, 0.90)], [nx, 0, -ny]);
       var capC = isBrick ? C3('#cfc8bb') : C3('#b6b1a5');
-      obbBox(gp, (w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2, yt, Math.atan2(tx, ty), l / 2 + 0.03, th + 0.06, 0, 0.085, tint3Arr(capC, 0.86), tint3Arr(capC, 1.10));
+      if (densAt(w.x1, w.y1) >= 0.5) { obbBox(gp, (w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2, yt, Math.atan2(tx, ty), l / 2 + 0.03, th + 0.06, 0, 0.085, tint3Arr(capC, 0.86), tint3Arr(capC, 1.10)); }
     }
-    // ground-contact AO strips on both faces (u = 0 at the wall, alpha fades to 0 outward)
+    // ground-contact AO strips on both faces (u = 0 at the wall, alpha fades to 0 outward) — round 9: core only
+    var aoOn = densAt(w.x1, w.y1) >= 0.5;
     var aoW = 0.62, aoy = 0.152;
-    gao.quad([w.x1 - nx * th, aoy, -(w.y1 - ny * th)], [w.x2 - nx * th, aoy, -(w.y2 - ny * th)], [w.x2 - nx * (th + aoW), aoy, -(w.y2 - ny * (th + aoW))], [w.x1 - nx * (th + aoW), aoy, -(w.y1 - ny * (th + aoW))], [[0, 0], [0, 1], [1, 1], [1, 0]], [1, 1, 1], [0, 1, 0]);
-    gao.quad([w.x2 + nx * th, aoy, -(w.y2 + ny * th)], [w.x1 + nx * th, aoy, -(w.y1 + ny * th)], [w.x1 + nx * (th + aoW), aoy, -(w.y1 + ny * (th + aoW))], [w.x2 + nx * (th + aoW), aoy, -(w.y2 + ny * (th + aoW))], [[0, 0], [0, 1], [1, 1], [1, 0]], [1, 1, 1], [0, 1, 0]);
+    if (aoOn) {
+      gao.quad([w.x1 - nx * th, aoy, -(w.y1 - ny * th)], [w.x2 - nx * th, aoy, -(w.y2 - ny * th)], [w.x2 - nx * (th + aoW), aoy, -(w.y2 - ny * (th + aoW))], [w.x1 - nx * (th + aoW), aoy, -(w.y1 - ny * (th + aoW))], [[0, 0], [0, 1], [1, 1], [1, 0]], [1, 1, 1], [0, 1, 0]);
+      gao.quad([w.x2 + nx * th, aoy, -(w.y2 + ny * th)], [w.x1 + nx * th, aoy, -(w.y1 + ny * th)], [w.x1 + nx * (th + aoW), aoy, -(w.y1 + ny * (th + aoW))], [w.x2 + nx * (th + aoW), aoy, -(w.y2 + ny * (th + aoW))], [[0, 0], [0, 1], [1, 1], [1, 0]], [1, 1, 1], [0, 1, 0]);
+    }
   }
   var stoneMat = new THREE.MeshLambertMaterial({ map: texStone(), vertexColors: true, side: THREE.DoubleSide });
   addToScene(gs.toMesh(stoneMat, true, true));
@@ -2464,37 +2488,641 @@ function onPlazaInside(qz, x, y, pad) {
   return true;
 }
 
+/* =========================================================================================
+   ROUND 9 — ELEVATED ROAD OVERPASSES (고가도로)
+   ========================================================================================= */
+function ovOtherRoadGap(px, py, selfRi) {
+  // distance from (px,py) to the nearest GROUND road carriageway+sidewalk edge (1e9 when clear)
+  var ci = Math.floor(px / CELL), cj = Math.floor(py / CELL), best = 1e9;
+  for (var gx = ci - 1; gx <= ci + 1; gx++) {
+    for (var gy = cj - 1; gy <= cj + 1; gy++) {
+      var arr = getGrid(segGrid, gx, gy); if (!arr) { continue; }
+      for (var i = 0; i < arr.length; i++) {
+        var s = arr[i]; if (s.ri === selfRi || s.ov || s.c === 'track' || s.c === 'pedestrian') { continue; }
+        var dx = s.x2 - s.x1, dy = s.y2 - s.y1, l2 = dx * dx + dy * dy;
+        var t = l2 > 1e-6 ? clamp(((px - s.x1) * dx + (py - s.y1) * dy) / l2, 0, 1) : 0;
+        var d = Math.hypot(px - (s.x1 + dx * t), py - (s.y1 + dy * t)) - s.w / 2 - s.sw;
+        if (d < best) { best = d; }
+      }
+    }
+  }
+  return best;
+}
+function ovStationPoly(rd, step) {
+  // resample a road polyline into stations (x, y, s, smoothed tangent tx/ty, deck elevation e)
+  var pts = rd.pts, n = pts.length >> 1, out = [], s = 0;
+  out.push({ x: pts[0], y: pts[1], s: 0 });
+  for (var i = 0; i < n - 1; i++) {
+    var x1 = pts[2 * i], y1 = pts[2 * i + 1], x2 = pts[2 * i + 2], y2 = pts[2 * i + 3];
+    var dl = Math.hypot(x2 - x1, y2 - y1); if (dl < 0.05) { continue; }
+    var k = Math.max(1, Math.ceil(dl / step));
+    for (var j = 1; j <= k; j++) { out.push({ x: x1 + (x2 - x1) * j / k, y: y1 + (y2 - y1) * j / k, s: s + dl * j / k }); }
+    s += dl;
+  }
+  var m = out.length;
+  for (var q = 0; q < m; q++) {
+    var q0 = q > 0 ? q - 1 : 0, q1 = q < m - 1 ? q + 1 : m - 1;
+    var tx = out[q1].x - out[q0].x, ty = out[q1].y - out[q0].y, tl = Math.hypot(tx, ty) || 1;
+    out[q].tx = tx / tl; out[q].ty = ty / tl;
+    out[q].e = rd.ov ? ovElevS(rd.ov, Math.min(rd.ov.L, out[q].s)) : 0;
+  }
+  return out;
+}
+function ribbonStation(g, st, offA, offB, yOff, uScale, vScale, col) {
+  // horizontal ribbon along resampled stations: every station uses its own deck elevation e + yOff
+  var n = st.length; if (n < 2) { return; }
+  var w = Math.abs(offA - offB);
+  for (var j = 1; j < n; j++) {
+    var s0 = st[j - 1], s1 = st[j];
+    var a0x = s0.x - s0.ty * offA, a0y = s0.y + s0.tx * offA, b0x = s0.x - s0.ty * offB, b0y = s0.y + s0.tx * offB;
+    var a1x = s1.x - s1.ty * offA, a1y = s1.y + s1.tx * offA, b1x = s1.x - s1.ty * offB, b1y = s1.y + s1.tx * offB;
+    var y0 = s0.e + yOff, y1 = s1.e + yOff;
+    if (Math.abs(y1 - y0) < 1e-4 && y0 < 0.001 && yOff < 0) { continue; }
+    g.quad([a0x, y0, -a0y], [b0x, y0, -b0y], [b1x, y1, -b1y], [a1x, y1, -a1y],
+      [[0, s0.s * vScale], [w * uScale, s0.s * vScale], [w * uScale, s1.s * vScale], [0, s1.s * vScale]], col);
+  }
+}
+function wallStation(g, st, off, yA, yB, col) {
+  // vertical face along stations at lateral offset `off` (left-normal positive), from e+yA to e+yB, normal facing away from the centre line
+  var sgn = off >= 0 ? 1 : -1;
+  for (var j = 1; j < st.length; j++) {
+    var s0 = st[j - 1], s1 = st[j];
+    var tx = s0.tx + s1.tx, ty = s0.ty + s1.ty, tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+    var nx = -ty * sgn, ny = tx * sgn;
+    var ax = s0.x - s0.ty * off, ay = s0.y + s0.tx * off, bx = s1.x - s1.ty * off, by = s1.y + s1.tx * off;
+    g.quad([ax, s0.e + yA, -ay], [bx, s1.e + yA, -by], [bx, s1.e + yB, -by], [ax, s0.e + yB, -ay], null, col, [nx, 0, -ny]);
+  }
+}
+function ovStationAt(st, s) {
+  for (var j = 1; j < st.length; j++) {
+    if (s <= st[j].s || j === st.length - 1) {
+      var s0 = st[j - 1], s1 = st[j], seg = (s1.s - s0.s) || 1, t = clamp((s - s0.s) / seg, 0, 1);
+      return { x: s0.x + (s1.x - s0.x) * t, y: s0.y + (s1.y - s0.y) * t, tx: s1.tx, ty: s1.ty, e: s0.e + (s1.e - s0.e) * t };
+    }
+  }
+  var sl = st[st.length - 1];
+  return { x: sl.x, y: sl.y, tx: sl.tx, ty: sl.ty, e: sl.e };
+}
+function buildOverpasses() {
+  var gDeck = new Geo(), gStruct = new Geo(), gMark = new Geo();
+  var colDeck = C3('#95938c'), colSide = C3('#8b8882'), colPar = C3('#b6b2a8'), colParTop = C3('#c8c4ba'), colParIn = C3('#a6a298');
+  var colPier = C3('#a3a09a'), colPierTop = C3('#8f8c86'), colCap = C3('#98958e'), colPierBase = C3('#8a8781');
+  var colW = C3('#c8c5bb'), colY = C3('#dcb73a');
+  var pierPos = [], nPier = 0, nRoad = 0;
+  for (var i = 0; i < roads.length; i++) {
+    var rd = roads[i];
+    if (!rd.br || !rd.ov) { continue; }
+    nRoad++;
+    var ov = rd.ov, hw = rd.w / 2, W = hw + 0.52, PW = 0.32;    // W = deck half-width, PW = parapet thickness
+    var st = ovStationPoly(rd, 5);
+    // deck slab top (concrete shoulders), asphalt carriageway on top, slab underside (down-facing), slab sides
+    ribbonStation(gStruct, st, W, -W, 0.02, 1 / 3, 1 / 3, colDeck);
+    ribbonStation(gDeck, st, hw, -hw, 0.075, 1 / 6, 1 / 6, C3('#7c7e84'));
+    ribbonStation(gStruct, st, -W, W, -0.55, 1 / 3, 1 / 3, colSide);
+    wallStation(gStruct, st, W, -0.55, 0.02, colSide);
+    wallStation(gStruct, st, -W, -0.55, 0.02, colSide);
+    // parapet walls: outer face (from slab side up), top cap, inner face
+    for (var sgn = -1; sgn <= 1; sgn += 2) {
+      wallStation(gStruct, st, sgn * W, 0.02, 0.92, colPar);
+      ribbonStation(gStruct, st, sgn * W, sgn * (W - PW), 0.92, 1 / 3, 1 / 3, colParTop);
+      wallStation(gStruct, st, sgn * (W - PW), 0.02, 0.92, colParIn);
+    }
+    // deck markings: white edge lines + yellow centre line(s)
+    ribbonStation(gMark, st, hw - 0.34, hw - 0.20, 0.10, 1 / 6, 1 / 6, colW);
+    ribbonStation(gMark, st, -(hw - 0.20), -(hw - 0.34), 0.10, 1 / 6, 1 / 6, colW);
+    if (rd.o === 0) {
+      ribbonStation(gMark, st, 0.22, 0.09, 0.10, 1 / 6, 1 / 6, colY);
+      ribbonStation(gMark, st, -0.09, -0.22, 0.10, 1 / 6, 1 / 6, colY);
+    } else {
+      ribbonStation(gMark, st, 0.06, -0.06, 0.10, 1 / 6, 1 / 6, colY);
+    }
+    // concrete piers + cap beams under the deck (every ~24 m; skipped where a crossing road runs below)
+    var sStart = Math.max(ov.ramp * 0.5, 12), sEnd = ov.L - sStart;
+    for (var ps = sStart; ps <= sEnd; ps += 24) {
+      var e = ovElevS(ov, ps);
+      if (e < 1.6) { continue; }
+      var qp = ovStationAt(st, ps);
+      var px = qp.x, py = qp.y, a = Math.atan2(qp.tx, qp.ty);
+      var okP = false;
+      for (var sh = 0; sh <= 12 && !okP; sh += 6) {
+        var sx = px + (sh === 0 ? 0 : (Math.round(sh / 6) % 2 ? 1 : -1) * Math.ceil(sh / 12) * 12), sy = py;
+        var xx = px + qp.tx * (sh === 0 ? 0 : Math.ceil(sh / 12) * 6);
+        if (sh === 0) { sx = px; sy = py; } else { sx = px + qp.tx * ((sh % 12 === 6) ? sh : -sh); sy = py + qp.ty * ((sh % 12 === 6) ? sh : -sh); }
+        if (ovOtherRoadGap(sx, sy, rd.i) < 1.2) { continue; }
+        var dup = false;
+        for (var k = 0; k < pierPos.length; k++) { if (Math.hypot(pierPos[k][0] - sx, pierPos[k][1] - sy) < 5.5) { dup = true; break; } }
+        if (dup) { okP = true; break; }
+        var colH = e - 0.55 - 0.50;
+        if (colH < 0.9) { okP = true; break; }
+        obbBox(gStruct, sx, sy, 0, a, 1.35, 0.85, 0, colH, colPier, colPierTop);
+        obbBox(gStruct, sx, sy, 0, a, 1.75, 1.15, 0, 0.35, colPierBase);
+        obbBox(gStruct, sx, sy, colH, a, 1.95, W * 0.85, 0, 0.50, colCap, colPierTop);
+        pierPos.push([sx, sy]);
+        nPier++;
+        okP = true;
+      }
+    }
+  }
+  if (gDeck.nv) addToScene(gDeck.toMesh(new THREE.MeshLambertMaterial({ map: W3.texAsphalt, vertexColors: true, side: THREE.DoubleSide }), false, true));
+  if (gStruct.nv) addToScene(gStruct.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, true));
+  if (gMark.nv) addToScene(gMark.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide }), false, true));
+  W3.stats.overpasses = { roads: nRoad, piers: nPier };
+  W3.stats.r9OverpassRoads = nRoad;
+}
+
+/* =========================================================================================
+   ROUND 9 — ELEVATED JANGHANG LINE VIADUCT (장항선 고가) + 온양온천역
+   ========================================================================================= */
+var RAIL_DECK_Y = 7.15, RAIL_TOP_Y = 7.31, RAIL_PLAT_Y = 8.0;
+function railSideHasTrack(rr, idx, sgn) {
+  // true when another rail track runs parallel on that side of this run (no parapet between the twin tracks)
+  var p = rr.p, n = p.length >> 1;
+  var i = Math.floor((n - 1) / 2);
+  var tx = p[2 * (i + 1)] - p[2 * i], ty = p[2 * (i + 1) + 1] - p[2 * i + 1], l = Math.hypot(tx, ty) || 1;
+  var nx = -ty / l * sgn, ny = tx / l * sgn;
+  var mx = (p[2 * i] + p[2 * (i + 1)]) / 2 + nx * 4.6, my = (p[2 * i + 1] + p[2 * (i + 1) + 1]) / 2 + ny * 4.6;
+  for (var k = 0; k < railRuns.length; k++) {
+    if (k === idx) { continue; }
+    var q = railRuns[k].p;
+    for (var j = 0; j + 3 < q.length; j += 2) {
+      var dx = q[j + 2] - q[j], dy = q[j + 3] - q[j + 1], l2 = dx * dx + dy * dy;
+      var t = l2 > 1e-9 ? clamp(((mx - q[j]) * dx + (my - q[j + 1]) * dy) / l2, 0, 1) : 0;
+      if (Math.hypot(mx - (q[j] + dx * t), my - (q[j + 1] + dy * t)) < 3.2) { return true; }
+    }
+  }
+  return false;
+}
 function buildRail() {
   var i, j;
   var gbal = new Geo(), gsl = new Geo(), grail = new Geo(), gplat = new Geo();
+  var gDeck = new Geo(), gUnder = new Geo(), gPar = new Geo(), gPier = new Geo(), gCat = new Geo();
+  var colDeck = C3('#93918b'), colUnder = C3('#83817b'), colPar = C3('#b4b0a6'), colParTop = C3('#c7c3b9');
+  var colPier = C3('#a29f98'), colPierTop = C3('#8e8b85'), colCap = C3('#97948d'), colMast = C3('#6d7378'), colArm = C3('#7d8388');
+  var pierPos = [], mastPos = [], nPier = 0, nMast = 0;
+  var wirePos = [];
   for (i = 0; i < railRuns.length; i++) {
     var rr = railRuns[i];
-    ribbon(gbal, rr.p, 1.9, -1.9, 0.04, 1, 1, C3('#6e675e'));
+    var p = rr.p, n = p.length >> 1;
+    var HW = 2.7;
+    // deck slab (top + underside), slab side faces
+    ribbon(gDeck, p, HW, -HW, RAIL_DECK_Y, 1 / 3, 1 / 3, colDeck);
+    ribbon(gUnder, p, -HW, HW, RAIL_DECK_Y - 0.60, 1 / 3, 1 / 3, colUnder);
+    curbFace(gUnder, p, HW, RAIL_DECK_Y - 0.60, RAIL_DECK_Y, colDeck);
+    curbFace(gUnder, p, -HW, RAIL_DECK_Y - 0.60, RAIL_DECK_Y, colDeck);
+    // parapets: only on the outer side(s) when a twin track runs beside this one
+    var hasL = railSideHasTrack(rr, i, 1), hasR = railSideHasTrack(rr, i, -1);
+    for (var sgn = -1; sgn <= 1; sgn += 2) {
+      if ((sgn > 0 ? hasL : hasR)) { continue; }
+      var offO = sgn * (HW - 0.06), offI = sgn * (HW - 0.36);
+      curbFace(gPar, p, offO, RAIL_DECK_Y, RAIL_DECK_Y + 0.72, colPar);
+      ribbon(gPar, p, offO, offI, RAIL_DECK_Y + 0.72, 1 / 3, 1 / 3, colParTop);
+      curbFace(gPar, p, offI, RAIL_DECK_Y, RAIL_DECK_Y + 0.72, colPar);
+    }
+    // ballast, sleepers, rails (shifted up onto the deck)
+    ribbon(gbal, p, 1.9, -1.9, RAIL_DECK_Y + 0.04, 1, 1, C3('#6e675e'));
     var slp = rr.sleepers || [];
     for (j = 0; j < slp.length; j++) {
       var s = slp[j];
-      var a = [s[0], 0.07, -s[1]], b = [s[2], 0.07, -s[3]], c = [s[4], 0.07, -s[5]], d = [s[6], 0.07, -s[7]];
+      var a = [s[0], RAIL_DECK_Y + 0.07, -s[1]], b = [s[2], RAIL_DECK_Y + 0.07, -s[3]], c = [s[4], RAIL_DECK_Y + 0.07, -s[5]], d = [s[6], RAIL_DECK_Y + 0.07, -s[7]];
       gsl.quad(a, b, c, d, null, C3('#4c4136'), [0, 1, 0]);
     }
-    ribbon(grail, rr.railL || offsetLine(rr.p, 0.72), 0.06, -0.06, 0.16, 1, 1, C3('#9aa0a8'));
-    ribbon(grail, rr.railR || offsetLine(rr.p, -0.72), 0.06, -0.06, 0.16, 1, 1, C3('#9aa0a8'));
+    ribbon(grail, rr.railL || offsetLine(rr.p, 0.72), 0.06, -0.06, RAIL_DECK_Y + 0.16, 1, 1, C3('#9aa0a8'));
+    ribbon(grail, rr.railR || offsetLine(rr.p, -0.72), 0.06, -0.06, RAIL_DECK_Y + 0.16, 1, 1, C3('#9aa0a8'));
+    // piers every ~26 m (skipped where a road runs below; twin-track piers de-duplicated)
+    var acc = 0, nextP = 13;
+    for (j = 0; j < n - 1; j++) {
+      var x1 = p[2 * j], y1 = p[2 * j + 1], x2 = p[2 * j + 2], y2 = p[2 * j + 3];
+      var dl = Math.hypot(x2 - x1, y2 - y1); if (dl < 0.5) { continue; }
+      var tx = (x2 - x1) / dl, ty = (y2 - y1) / dl;
+      while (nextP <= acc + dl) {
+        var d = nextP - acc, px = x1 + tx * d, py = y1 + ty * d;
+        nextP += 26;
+        var dup = false;
+        for (var k = 0; k < pierPos.length; k++) { if (Math.hypot(pierPos[k][0] - px, pierPos[k][1] - py) < 13) { dup = true; break; } }
+        if (dup) { continue; }
+        var gap = 1e9;
+        for (var sh = 0; sh <= 4; sh++) {
+          var qx = px + tx * (sh === 0 ? 0 : (sh % 2 ? 1 : -1) * Math.ceil(sh / 2) * 7);
+          var qy = py + ty * (sh === 0 ? 0 : (sh % 2 ? 1 : -1) * Math.ceil(sh / 2) * 7);
+          if (ovOtherRoadGap(qx, qy, -1) > 1.5) { px = qx; py = qy; gap = 9; break; }
+        }
+        if (gap < 1) { continue; }
+        var ang = Math.atan2(tx, ty);
+        obbBox(gPier, px, py, 0, ang, 1.35, 0.95, 0, RAIL_DECK_Y - 0.60 - 0.50, colPier, colPierTop);
+        obbBox(gPier, px, py, 0, ang, 1.75, 1.25, 0, 0.38, C3('#8a8781'));
+        obbBox(gPier, px, py, RAIL_DECK_Y - 0.60 - 0.50, ang, 2.0, 5.4, 0, 0.50, colCap, colPierTop);
+        pierPos.push([px, py]); nPier++;
+      }
+      acc += dl;
+    }
+    // catenary masts every ~44 m on the outer side + contact & messenger wires along the track
+    var accW = 0, nextM = 9;
+    for (j = 0; j < n - 1; j++) {
+      var wx1 = p[2 * j], wy1 = p[2 * j + 1], wx2 = p[2 * j + 2], wy2 = p[2 * j + 3];
+      var wl = Math.hypot(wx2 - wx1, wy2 - wy1); if (wl < 0.5) { continue; }
+      var wtx = (wx2 - wx1) / wl, wty = (wy2 - wy1) / wl;
+      while (nextM <= accW + wl) {
+        var dd = nextM - accW, mx = wx1 + wtx * dd, my = wy1 + wty * dd;
+        nextM += 44;
+        var dupM = false;
+        for (var kk = 0; kk < mastPos.length; kk++) { if (Math.hypot(mastPos[kk][0] - mx, mastPos[kk][1] - my) < 16) { dupM = true; break; } }
+        if (dupM) { continue; }
+        var sdM = hasL ? -1 : 1;      // stand on the outer side (the side without the twin track)
+        var nxm = -wty * sdM, nym = wtx * sdM;
+        var mxx = mx + nxm * (HW + 0.42), myy = my + nym * (HW + 0.42);
+        var mang = Math.atan2(wtx, wty);
+        obbBox(gCat, mxx, myy, RAIL_DECK_Y, mang, 0.10, 0.10, 0, 6.2, colMast);
+        // cantilever arm across the track at the top
+        obbBox(gCat, mx + nxm * (HW * 0.42), my + nym * (HW * 0.42), RAIL_DECK_Y + 5.55, mang, 0.055, HW * 1.12, 0, 0.085, colArm);
+        obbBox(gCat, mxx, myy, RAIL_DECK_Y + 6.2, mang, 0.28, 0.06, 0, 0.1, colArm);
+        mastPos.push([mxx, myy]); nMast++;
+      }
+      accW += wl;
+    }
+    // wires along the centre line: contact wire (+5.35) and messenger (+6.05) as 4-point lines per segment
+    for (j = 0; j < n - 1; j++) {
+      var a0x = p[2 * j], a0y = p[2 * j + 1], b0x = p[2 * j + 2], b0y = p[2 * j + 3];
+      wirePos.push(a0x, RAIL_DECK_Y + 5.30, -a0y, b0x, RAIL_DECK_Y + 5.30, -b0y);
+      wirePos.push(a0x, RAIL_DECK_Y + 6.02, -a0y, b0x, RAIL_DECK_Y + 6.02, -b0y);
+    }
   }
   addToScene(gbal.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), false, true));
   addToScene(gsl.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), false, true));
   addToScene(grail.toMesh(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.8, side: THREE.DoubleSide }), false, true));
+  addToScene(gDeck.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, true));
+  addToScene(gUnder.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, true));
+  addToScene(gPar.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, true));
+  addToScene(gPier.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, true));
+  addToScene(gCat.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, false));
+  if (wirePos.length) {
+    var wg = new THREE.BufferGeometry();
+    wg.setAttribute('position', new THREE.Float32BufferAttribute(wirePos, 3));
+    var wl2 = new THREE.LineSegments(wg, new THREE.LineBasicMaterial({ color: 0x33383e, transparent: true, opacity: 0.62 }));
+    wl2.layers.enable(2);
+    W3.scene.add(wl2);
+    W3.meshes.catenary = wl2;
+  }
+  // platforms on the viaduct (floor at RAIL_PLAT_Y, sides down to the deck)
   for (i = 0; i < platfs.length; i++) {
     var pp = platfs[i], pn = pp.length >> 1;
     if (pn < 3) { continue; }
-    var pcx = 0, pcy = 0; for (j = 0; j < pn; j++) { pcx += pp[2 * j]; pcy += pp[2 * j + 1]; } pcx /= pn; pcy /= pn;
-    polyFan(gplat, pp, 0.92, C3('#c3bfb6'));
-    // sides
+    polyFan(gplat, pp, RAIL_PLAT_Y, C3('#c6c2b9'));
     for (j = 0; j < pn; j++) {
-      var k = (j + 1) % pn;
-      var ax = pp[2 * j], ay = pp[2 * j + 1], bx = pp[2 * k], by = pp[2 * k + 1];
-      gplat.quad([ax, 0.05, -ay], [bx, 0.05, -by], [bx, 0.92, -by], [ax, 0.92, -ay], null, C3('#a5a198'));
+      var k2 = (j + 1) % pn;
+      var ax = pp[2 * j], ay = pp[2 * j + 1], bx = pp[2 * k2], by = pp[2 * k2 + 1];
+      gplat.quad([ax, RAIL_DECK_Y, -ay], [bx, RAIL_DECK_Y, -by], [bx, RAIL_PLAT_Y, -by], [ax, RAIL_PLAT_Y, -ay], null, C3('#a5a198'));
     }
   }
   addToScene(gplat.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), false, true));
+  W3.stats.viaduct = { deckY: RAIL_DECK_Y, railTop: RAIL_TOP_Y, platformY: RAIL_PLAT_Y, piers: nPier, masts: nMast, runs: railRuns.length };
+}
+
+function stationPlazaEdge(station) {
+  var spt = station.pts, sn = spt.length >> 1;
+  if (flatPolyArea(spt) < 0) { var srev = []; for (var sq = sn - 1; sq >= 0; sq--) { srev.push(spt[2 * sq], spt[2 * sq + 1]); } spt = srev; }
+  var refX = M.start.x, refY = M.start.y;
+  if (M.landmarks.plaza) { refX = (refX + M.landmarks.plaza[0]) / 2; refY = (refY + M.landmarks.plaza[1]) / 2; }
+  var bestE = -1, bestScore = -1e9;
+  for (var se = 0; se < sn; se++) {
+    var se2 = (se + 1) % sn;
+    var sx1 = spt[2 * se], sy1 = spt[2 * se + 1], sx2 = spt[2 * se2], sy2 = spt[2 * se2 + 1];
+    var sex = sx2 - sx1, sey = sy2 - sy1, sel = Math.hypot(sex, sey);
+    if (sel < 8) { continue; }
+    var sox = sey / sel, soy = -sex / sel;
+    var smx = (sx1 + sx2) / 2, smy = (sy1 + sy2) / 2;
+    var tdx = refX - smx, tdy = refY - smy, tdl = Math.hypot(tdx, tdy) || 1;
+    var score = sel * ((sox * tdx + soy * tdy) / tdl);
+    if (score > bestScore) { bestScore = score; bestE = se; }
+  }
+  if (bestE < 0) { return null; }
+  var be2 = (bestE + 1) % sn;
+  var ax = spt[2 * bestE], ay = spt[2 * bestE + 1], bx = spt[2 * be2], by = spt[2 * be2 + 1];
+  var el = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / el, uy = (by - ay) / el;
+  var ox = uy, oy = -ux;       // outward normal (toward the plaza)
+  return { mx: (ax + bx) / 2, my: (ay + by) / 2, ux: ux, uy: uy, ox: ox, oy: oy, len: el };
+}
+function buildStation() {
+  if (!stationB || stationB.station !== 2) { return; }
+  var inf = stationPlazaEdge(stationB);
+  if (!inf) { return; }
+  var VY = RAIL_DECK_Y, HALL_H = 6.4, HALL_TOP = VY + HALL_H, PLAT_Y = RAIL_PLAT_Y;
+  stationB.h = HALL_TOP;   // buildSigns() puts the big rooftop board at stationB.h + 0.30 (top of the elevated hall)
+  var gStruct = new Geo(), gGlass = new Geo(), gGlassLobby = new Geo(), gSign = new Geo(), gBack = new Geo();
+  var colDeck = C3('#96948d'), colEdge = C3('#a7a49b'), colPier = C3('#a3a09a'), colPierTop = C3('#8f8c86'), colCap = C3('#98958e');
+  var colCream = C3('#e7e1d3'), colCreamTop = C3('#f0ebdf'), colRoof = C3('#8e8e8b'), colSteel = C3('#69707a'), colDark = C3('#3c434d');
+  var colGlassT = C3('#7b93ab');   // vertex-colour tint for glass surfaces (also multiplied by the material colour)
+  var ex = inf.mx, ey = inf.my, ux = inf.ux, uy = inf.uy, nx = -inf.ox, ny = -inf.oy;   // n = inward
+  var ang = Math.atan2(ux, uy);
+  function P(U, Wn) { return [ex + ux * U + nx * Wn, ey + uy * U + ny * Wn]; }
+  // ---- deck slab over the whole station footprint (top + underside + edge fascia) ----
+  var pts = stationB.pts, n = pts.length >> 1;
+  var fpts = pts.slice(); if (flatPolyArea(fpts) < 0) { var rv = []; for (var q = n - 1; q >= 0; q--) { rv.push(fpts[2 * q], fpts[2 * q + 1]); } fpts = rv; }
+  polyFan(gStruct, fpts, VY, colDeck);
+  polyFan(gStruct, fpts, VY - 0.60, C3('#83817b'));
+  for (var k = 0; k < n; k++) {
+    var k2 = (k + 1) % n;
+    var ax = fpts[2 * k], ay = fpts[2 * k + 1], bx = fpts[2 * k2], by = fpts[2 * k2 + 1];
+    gStruct.quad([ax, VY - 0.60, -ay], [bx, VY - 0.60, -by], [bx, VY, -by], [ax, VY, -ay], null, colEdge);
+  }
+  // ---- piers under the deck (skipped inside the lobby / where a road passes below) ----
+  var nPier = 0;
+  for (var uu = -96; uu <= 100; uu += 16) {
+    for (var wn = 3; wn <= 37; wn += 11) {
+      if (uu > 14 && uu < 86 && wn < 14) { continue; }             // inside the ground lobby
+      var pp2 = P(uu, wn), px = pp2[0], py = pp2[1];
+      if (ovOtherRoadGap(px, py, -1) < 1.0) { continue; }
+      var colH = VY - 0.60 - 0.50 - 0.40;
+      if (colH < 0.8) { continue; }
+      obbBox(gStruct, px, py, 0, ang, 1.25, 0.85, 0, colH, colPier, colPierTop);
+      obbBox(gStruct, px, py, colH, ang, 1.9, 2.3, 0, 0.50, colCap, colPierTop);
+      nPier++;
+    }
+  }
+  // ---- elevated station hall on the plaza-facing side, EAST half of the deck (the west half stays open: platforms,
+  //      canopies, tracks and the passing train are visible from the plaza and from 온천대로) ----
+  var HU = 50, hc = P(HU, 7.5), hl = 32, hd = 7.5;
+  obbBox(gGlass, hc[0], hc[1], VY + 0.02, ang, hl, hd, 0, 3.5, colGlassT);
+  obbBox(gStruct, hc[0], hc[1], VY + 3.52, ang, hl, hd, 0, HALL_H - 3.52 - 0.42, colCream, colCreamTop);
+  // upper-storey ribbon window (glass strip slightly proud of the wall)
+  obbBox(gGlass, hc[0], hc[1], VY + 4.25, ang, hl - 0.4, hd + 0.07, 0, 1.25, C3('#48678a'));
+  // roof slab + parapet
+  obbBox(gStruct, hc[0], hc[1], VY + HALL_H - 0.42, ang, hl + 1.1, hd + 1.25, 0, 0.42, colRoof, C3('#a3a3a0'));
+  // vertical mullions / columns on both long faces of the glass band
+  for (var mu = HU - hl + 2; mu <= HU + hl - 2; mu += 4.4) {
+    var f1 = P(mu, -0.08), f2 = P(mu, 15.08);
+    obbBox(gStruct, f1[0], f1[1], VY + 0.02, ang, 0.11, 0.11, 0, 3.52, colDark);
+    obbBox(gStruct, f2[0], f2[1], VY + 0.02, ang, 0.11, 0.11, 0, 3.52, colDark);
+  }
+  var uvFull = { u0: 0, u1: 1, v0: 0, v1: 1 };
+  // hall facade name board facing the plaza (below the rooftop board)
+  var fs1 = P(HU, -0.22);
+  addSignQuad(gSign, fs1[0], fs1[1], 0, inf.ox, inf.oy, 16, 3.7, uvFull, HALL_TOP - 4.25, gBack);
+  // big rooftop name board on top of the elevated hall, facing the plaza (readable from 온천대로 / the forecourt)
+  var rs = P(HU, -0.30);
+  addSignQuad(gSign, rs[0], rs[1], 0, inf.ox, inf.oy, 18, 4.5, uvFull, HALL_TOP + 0.30, gBack);
+  for (var rp = -1; rp <= 1; rp += 2) {
+    var rpp = P(HU + rp * 6.0, -0.20);
+    obbBox(gStruct, rpp[0], rpp[1], HALL_TOP, ang, 0.11, 0.11, 0, 0.55, colSteel);
+  }
+  // ---- ground-level glass concourse / entrance lobby below the viaduct (under the hall, east half) ----
+  var lc = P(HU, 6.9), lhl = 34, lhd = 5.9, LH = 6.15;
+  obbBox(gGlassLobby, lc[0], lc[1], 0.02, ang, lhl, lhd, 0, LH, colGlassT);
+  // lobby roof slab (sits just under the deck soffit 6.55)
+  obbBox(gStruct, lc[0], lc[1], LH, ang, lhl + 1.0, lhd + 0.9, 0, 0.38, colRoof, C3('#a3a3a0'));
+  // dark vertical mullions along the plaza face of the lobby
+  for (var lu = -lhl + 1.5; lu <= lhl - 1.5; lu += 5.0) {
+    if (Math.abs(lu) < 5.6) { continue; }                       // leave the entrance portal clear
+    var lm = P(HU + lu, 1.08);
+    obbBox(gStruct, lm[0], lm[1], 0.02, ang, 0.10, 0.10, 0, LH, colDark);
+  }
+  // entrance portal: two portal columns + lintel + glass doors + canopy + posts
+  for (var ps = -1; ps <= 1; ps += 2) {
+    var pc = P(HU + ps * 5.65, 0.98);
+    obbBox(gStruct, pc[0], pc[1], 0.02, ang, 0.22, 0.18, 0, 3.85, colDark);
+  }
+  var lt = P(HU, 0.98);
+  obbBox(gStruct, lt[0], lt[1], 3.72, ang, 6.1, 0.20, 0, 0.42, colDark);
+  var cn = P(HU, -1.15);
+  obbBox(gStruct, cn[0], cn[1], 3.86, ang, 7.6, 2.3, 0, 0.30, colDark, C3('#545b65'));
+  for (var cp = -1; cp <= 1; cp += 2) {
+    var cpp = P(HU + cp * 6.9, -3.05);
+    obbBox(gStruct, cpp[0], cpp[1], 0, ang, 0.12, 0.12, 0, 3.86, colSteel);
+  }
+  // lobby facade name board above the entrance, facing the plaza
+  var fs2 = P(HU, 0.95);
+  addSignQuad(gSign, fs2[0], fs2[1], 0, inf.ox, inf.oy, 9.0, 2.25, uvFull, 3.98, gBack);
+  // ---- platform canopies (south island full length; north island only over the open west half) ----
+  for (var pi = 0; pi < platfs.length; pi++) {
+    var pf = platfs[pi], ob = obb2D(pf);
+    if (!ob || ob.L < 8) { continue; }
+    var wc = (ob.cx - ex) * nx + (ob.cy - ey) * ny;
+    var uc = (ob.cx - ex) * ux + (ob.cy - ey) * uy;
+    var pa = Math.atan2(ob.ux, ob.uy);
+    var chl = ob.L * 0.46, cu0 = uc;
+    if (wc < 17) { chl = Math.min(chl, 48); cu0 = uc - 62; }      // north island: west half only (east half is the hall)
+    var ccx = ex + ux * cu0 + nx * wc, ccy = ey + uy * cu0 + ny * wc;
+    var cwS = Math.min(ob.D + 0.55, 4.2);       // canopy covers only the platform deck, so the passing train stays visible above it
+    obbBox(gStruct, ccx, ccy, PLAT_Y + 4.15, pa, chl, cwS, 0, 0.22, C3('#c3ccd6'), C3('#d5dde5'));
+    var nCol = Math.max(2, Math.round(chl * 2 / 12));
+    for (var ci = 0; ci <= nCol; ci++) {
+      var cu = -chl + (2 * chl) * ci / nCol;
+      for (var cs = -1; cs <= 1; cs += 2) {
+        var vx = -ob.uy, vy = ob.ux;
+        var cx2 = ccx + ux * cu + vx * cs * (cwS - 0.4), cy2 = ccy + uy * cu + vy * cs * (cwS - 0.4);
+        obbBox(gStruct, cx2, cy2, PLAT_Y, pa, 0.09, 0.09, 0, 4.15, colSteel);
+      }
+    }
+  }
+  addToScene(gStruct.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, true));
+  var matGlass = new THREE.MeshStandardMaterial({ vertexColors: true, color: 0xb9c6d4, roughness: 0.14, metalness: 0.45, envMapIntensity: 1.1, side: THREE.DoubleSide });
+  addToScene(gGlass.toMesh(matGlass, false, true));
+  addToScene(gGlassLobby.toMesh(matGlass, false, true));
+  var texSt = texStationSign();
+  var matSt2 = new THREE.MeshLambertMaterial({ map: texSt, side: THREE.FrontSide, emissive: 0xffffff, emissiveMap: texSt, emissiveIntensity: 0 });
+  addToScene(gSign.toMesh(matSt2, true, false));
+  addToScene(gBack.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.FrontSide }), true, false));
+  W3.mats.stationFacade = matSt2; W3.mats.station = matSt2;
+  W3.stats.stationSign = { w: 18, h: 4.5, y0: HALL_TOP + 0.30 };
+  W3.stats.signBackQuads = (W3.stats.signBackQuads || 0) + 1;   // 3 station name boards with back panels (vs 1 counted by r2Info's want_back formula)
+  W3.stats.stationElevY = { deck: VY, hallTop: HALL_TOP, lobbyTop: LH, platformY: PLAT_Y, piers: nPier };
+  W3.stats.stationR9 = { hallHalfLen: hl, hallHalfDepth: hd, hallU: HU, lobbyHalfLen: lhl, edge: [ex, ey], outward: [inf.ox, inf.oy] };
+}
+
+/* =========================================================================================
+   ROUND 9 — REAL ONYANG LANDMARKS: CGV / 아산충무병원 / 금곡초등학교 / 곡교천·은행나무길
+   ========================================================================================= */
+function buildLandmarksR9() {
+  var g = new Geo(), gGlass = new Geo(), gSignCgv = new Geo(), gSignCh = new Geo(), gEmer = new Geo(), gSignGk = new Geo(), gBack = new Geo();
+  function findB(nm) { for (var k = 0; k < buildings.length; k++) { if (buildings[k].n === nm) { return buildings[k]; } } return null; }
+  var uvFull = { u0: 0, u1: 1, v0: 0, v1: 1 };
+  var colDark = C3('#2a2b2f'), colDarkTop = C3('#3b3d43'), colFrame = C3('#1e2024'), colCream = C3('#efece4'), colBlue = C3('#3f6ea8');
+
+  // ---------- CGV (아산 시네파크 building on 온천대로) ----------
+  var cgvB = findB('아산 시네파크');
+  if (cgvB) {
+    var ob = obb2D(cgvB.pts);
+    if (ob) {
+      var a = Math.atan2(ob.ux, ob.uy), h = cgvB.h, vx = -ob.uy, vy = ob.ux;
+      // dark charcoal crown box on top of the commercial block
+      obbBox(g, ob.cx, ob.cy, h - 3.1, a, ob.L + 0.30, ob.D + 0.30, 0, 3.1, colDark, colDarkTop);
+      // bright red CGV boards on both long faces (visible along the avenue from either direction)
+      var bw = Math.min(17, ob.L * 1.45), bh = bw * 0.25;
+      var y0 = h - 2.45;
+      for (var sgn = -1; sgn <= 1; sgn += 2) {
+        var bx = ob.cx + vx * sgn * (ob.D + 0.36), by = ob.cy + vy * sgn * (ob.D + 0.36);
+        addSignQuad(gSignCgv, bx, by, 0, vx * sgn, vy * sgn, bw, bh, uvFull, y0, gBack);
+      }
+      // marquee awning over the entrance on the road-facing long side (toward the CGV node)
+      var reach = M.landmarks.cgv, rdx = reach[3] - ob.cx, rdy = reach[4] - ob.cy;
+      var fsg = (rdx * vx + rdy * vy) >= 0 ? 1 : -1;
+      var ew = Math.min(18, ob.L * 1.4);
+      var mcx = ob.cx + vx * fsg * (ob.D + 1.5), mcy = ob.cy + vy * fsg * (ob.D + 1.5);
+      obbBox(g, mcx, mcy, 3.55, a, ew / 2, 1.55, 0, 0.28, colDark, C3('#4a4d55'));
+      obbBox(g, mcx + vx * fsg * 1.45, mcy + vy * fsg * 1.45, 3.28, a, ew / 2, 0.06, 0, 0.30, C3('#c8202c'));   // red marquee edge strip
+      for (var ms = -1; ms <= 1; ms += 2) {
+        var px = ob.cx + ob.ux * ms * (ew / 2 - 0.5) + vx * fsg * (ob.D + 2.8), py = ob.cy + ob.uy * ms * (ew / 2 - 0.5) + vy * fsg * (ob.D + 2.8);
+        obbBox(g, px, py, 0, a, 0.09, 0.09, 0, 3.55, colFrame);
+      }
+      // entrance portal: dark frame + double glass doors on the marquee wall + red carpet step
+      var ecx = ob.cx + vx * fsg * (ob.D + 0.06), ecy = ob.cy + vy * fsg * (ob.D + 0.06);
+      for (var es = -1; es <= 1; es += 2) { obbBox(g, ecx + ob.ux * es * 2.5, ecy + ob.uy * es * 2.5, 0.02, a, 0.18, 0.12, 0, 3.3, colFrame); }
+      obbBox(g, ecx, ecy, 3.12, a, 2.9, 0.14, 0, 0.34, colFrame);
+      obbBox(gGlass, ecx, ecy, 0.05, a, 2.3, 0.06, 0, 3.05, C3('#33475e'));
+    }
+  }
+  // ---------- 아산충무병원 (본관 + 신관 on 문화로 / 모종남로) ----------
+  var ch1 = findB('아산충무병원 본관'), ch2 = findB('아산충무병원 신관');
+  var chLm = M.landmarks.chungmu;
+  for (var ci = 0; ci < 2; ci++) {
+    var cb = ci === 0 ? ch1 : ch2;
+    if (!cb) { continue; }
+    var obc = obb2D(cb.pts);
+    if (!obc) { continue; }
+    var ac = Math.atan2(obc.ux, obc.uy), hc = cb.h, vcx = -obc.uy, vcy = obc.ux;
+    // clean cream/white volume accents: pale crown band + blue-glass curtain wall bands on both long facades
+    obbBox(g, obc.cx, obc.cy, hc - 0.9, ac, obc.L + 0.22, obc.D + 0.22, 0, 0.9, colCream, C3('#f7f5ef'));
+    for (var fy = 6.0; fy + 2.1 <= hc - 1.5; fy += 6.0) {
+      obbBox(gGlass, obc.cx, obc.cy, fy, ac, obc.L - 0.5, obc.D + 0.06, 0, 1.9, C3('#4c7aa8'));
+    }
+    // vertical blue-glass stair core on one corner
+    var cx0 = obc.cx + obc.ux * (obc.L - 2.2) + vcx * 0.0, cy0 = obc.cy + obc.uy * (obc.L - 2.2);
+    obbBox(gGlass, cx0, cy0, 0, ac, 2.0, obc.D * 0.55, 0, hc + 1.5, C3('#3e6b98'));
+    // rooftop name board facing the access road (모종남로12번길 reach point)
+    var tgtx = chLm ? chLm[3] : cb.x, tgty = chLm ? chLm[4] : cb.y;
+    var dxs = tgtx - obc.cx, dys = tgty - obc.cy;
+    var sideSign = (dxs * vcx + dys * vcy) >= 0 ? 1 : -1;
+    var sbx = obc.cx + vcx * sideSign * (obc.D + 0.45), sby = obc.cy + vcy * sideSign * (obc.D + 0.45);
+    var sw = Math.min(20, obc.L * 1.5), sh = sw * 0.219;
+    addSignQuad(gSignCh, sbx, sby, 0, vcx * sideSign, vcy * sideSign, sw, sh, uvFull, hc + 0.45, gBack);
+    // steel support posts under the board
+    for (var ps = -1; ps <= 1; ps += 2) {
+      var ppx = sbx + obc.ux * ps * sw * 0.32, ppy = sby + obc.uy * ps * sw * 0.32;
+      obbBox(g, ppx, ppy, hc - 0.4, ac, 0.11, 0.11, 0, 2.3, C3('#5c646e'));
+    }
+    // plus an end-face board (read from 문화로)
+    var ex2 = obc.cx + obc.ux * sideSign * (obc.L + 0.30), ey2 = obc.cy + obc.uy * sideSign * (obc.L + 0.30);
+    addSignQuad(gSignCh, ex2, ey2, 0, obc.ux * sideSign, obc.uy * sideSign, Math.min(14, obc.D * 1.5), Math.min(14, obc.D * 1.5) * 0.219, uvFull, hc - 3.1, gBack);
+  }
+  if (ch1) {
+    // emergency bay canopy with red 응급의료센터 fascia on the side facing the access road
+    var obe = obb2D(ch1.pts);
+    if (obe) {
+      var ae = Math.atan2(obe.ux, obe.uy), vex = -obe.uy, vey = obe.ux;
+      var tgt2x = chLm ? chLm[3] : ch1.x, tgt2y = chLm ? chLm[4] : ch1.y;
+      var fse = ((tgt2x - obe.cx) * vex + (tgt2y - obe.cy) * vey) >= 0 ? 1 : -1;
+      var emx = obe.cx + vex * fse * (obe.D + 2.6), emy = obe.cy + vey * fse * (obe.D + 2.6);
+      obbBox(g, emx, emy, 4.2, ae, 8.5, 3.0, 0, 0.32, C3('#c62828'), C3('#e14a44'));
+      for (var ep = -1; ep <= 1; ep += 2) {
+        var epx = obe.cx + obe.ux * ep * 7.6 + vex * fse * (obe.D + 5.2), epy = obe.cy + obe.uy * ep * 7.6 + vey * fse * (obe.D + 5.2);
+        obbBox(g, epx, epy, 0, ae, 0.16, 0.16, 0, 4.2, C3('#c62828'));
+      }
+      addSignQuad(gEmer, emx, emy, 0, vex * fse, vey * fse, 16.0, 3.0, uvFull, 4.35, gBack);
+    }
+  }
+  // ---------- 금곡초등학교 (school buildings + gate + school zone road paint) ----------
+  var gkLm = M.landmarks.geumgok;
+  if (gkLm) {
+    // 1) an oval running track + sandy field on the real pitch area east of the school building
+    var pitch = null;
+    for (var ai = 0; ai < areas.length; ai++) { var ar = areas[ai]; if (ar.t === 'pitch' && Math.hypot(ar.x - gkLm[0], ar.y - gkLm[1]) < 160) { pitch = ar; break; } }
+    if (pitch) {
+      var pa2 = pitch.pts, pn2 = pa2.length >> 1;
+      // sandy infield (inset of the pitch polygon around its centroid)
+      var cxp = 0, cyp = 0; for (var qi = 0; qi < pn2; qi++) { cxp += pa2[2 * qi]; cyp += pa2[2 * qi + 1]; } cxp /= pn2; cyp /= pn2;
+      var sand = [], trackO = [], trackI = [];
+      for (var qi2 = 0; qi2 < pn2; qi2++) {
+        var px2 = pa2[2 * qi2], py2 = pa2[2 * qi2 + 1];
+        var dxp = px2 - cxp, dyp = py2 - cyp;
+        sand.push(cxp + dxp * 0.70, cyp + dyp * 0.70);
+        trackO.push(cxp + dxp * 0.96, cyp + dyp * 0.96);
+        trackI.push(cxp + dxp * 0.72, cyp + dyp * 0.72);
+      }
+      polyFan(g, sand, 0.062, C3('#c7b78f'));                                             // sandy schoolyard
+      var qn = trackO.length >> 1;
+      for (var qi3 = 0; qi3 < qn; qi3++) {
+        var qj = (qi3 + 1) % qn;
+        g.quad([trackO[2 * qi3], 0.07, -trackO[2 * qi3 + 1]], [trackO[2 * qj], 0.07, -trackO[2 * qj + 1]], [trackI[2 * qj], 0.07, -trackI[2 * qj + 1]], [trackI[2 * qi3], 0.07, -trackI[2 * qi3 + 1]], null, C3('#a6543f'));
+      }
+    }
+    // 2) school name boards on both school buildings (rooftop, facing the road reach point)
+    for (var bi = 0; bi < buildings.length; bi++) {
+      var sb = buildings[bi];
+      if (sb.k !== 'school' || Math.hypot(sb.x - gkLm[0], sb.y - gkLm[1]) > 120) { continue; }
+      var obs = obb2D(sb.pts); if (!obs) { continue; }
+      var as = Math.atan2(obs.ux, obs.uy), vsx = -obs.uy, vsy = obs.ux;
+      var tgx = gkLm[3] - obs.cx, tgy = gkLm[4] - obs.cy;
+      var fs2 = (tgx * vsx + tgy * vsy) >= 0 ? 1 : -1;
+      var sbs = Math.min(15, obs.L * 1.5), shs = sbs * 0.25;
+      var bx2 = obs.cx + vsx * fs2 * (obs.D + 0.4), by2 = obs.cy + vsy * fs2 * (obs.D + 0.4);
+      addSignQuad(gSignGk, bx2, by2, 0, vsx * fs2, vsy * fs2, sbs, shs, uvFull, sb.h + 0.35, gBack);
+      for (var ps2 = -1; ps2 <= 1; ps2 += 2) {
+        obbBox(g, bx2 + obs.ux * ps2 * sbs * 0.33, by2 + obs.uy * ps2 * sbs * 0.33, sb.h - 0.3, as, 0.10, 0.10, 0, 1.9, C3('#5c646e'));
+      }
+    }
+    // 3) school gate: two pillars + arch beam with the school name, beside the road reach point (gate faces the road)
+    var rxp = gkLm[3], ryp = gkLm[4];
+    var nbG = nearestSeg(rxp, ryp, 1);
+    if (nbG) {
+      var gtx = nbG.tx, gty = nbG.ty, gnx = -gty, gny = gtx;            // normal to road
+      var dirGate = ((gkLm[0] - rxp) * gnx + (gkLm[1] - ryp) * gny) >= 0 ? 1 : -1;
+      var gox = rxp + gnx * dirGate * (nbG.s.w / 2 + 2.0), goy = ryp + gny * dirGate * (nbG.s.w / 2 + 2.0);   // just past the kerb
+      var ga = Math.atan2(gtx, gty);
+      for (var gp = -1; gp <= 1; gp += 2) {
+        obbBox(g, gox + gtx * gp * 3.4, goy + gty * gp * 3.4, 0, ga, 0.34, 0.34, 0, 4.1, C3('#d9d5cb'), C3('#ebe8e0'));
+      }
+      obbBox(g, gox, goy, 4.1, ga, 3.9, 0.28, 0, 0.45, C3('#1f6a4a'), C3('#2b7d5a'));
+      addSignQuad(gSignGk, gox, goy, 0, gnx * -dirGate, gny * -dirGate, 6.2, 1.55, uvFull, 4.6, gBack);
+    }
+    // 4) 어린이보호구역 paint on the road next to the school (decal quads along the nearest road)
+    W3.r9SchoolPaint = [];
+    for (var si = 0; si < roads.length; si++) {
+      var rr2 = roads[si];
+      if (rr2.w < 5.5 || rr2.track || rr2.tn || rr2.rk || rr2.pk || rr2.al) { continue; }
+      var pp3 = rr2.pts, n3 = pp3.length >> 1;
+      for (var sj = 0; sj < n3 - 1; sj++) {
+        var ax3 = pp3[2 * sj], ay3 = pp3[2 * sj + 1], bx3 = pp3[2 * sj + 2], by3 = pp3[2 * sj + 3];
+        var mx3 = (ax3 + bx3) / 2, my3 = (ay3 + by3) / 2;
+        var d3 = Math.hypot(mx3 - gkLm[0], my3 - gkLm[1]);
+        if (d3 < 70 || d3 > 190) { continue; }
+        var dl3 = Math.hypot(bx3 - ax3, by3 - ay3); if (dl3 < 6) { continue; }
+        var tx3 = (bx3 - ax3) / dl3, ty3 = (by3 - ay3) / dl3;
+        W3.r9SchoolPaint.push({ x: mx3 - ty3 * (rr2.w * 0.22), y: my3 + tx3 * (rr2.w * 0.22), tx: tx3, ty: ty3, w: Math.min(rr2.w - 0.6, 7.5) });
+      }
+    }
+  }
+  function signMat(tex) { return new THREE.MeshLambertMaterial({ map: tex, side: THREE.FrontSide, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0 }); }
+  addToScene(g.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, true));
+  if (gGlass.nv) addToScene(gGlass.toMesh(new THREE.MeshStandardMaterial({ vertexColors: true, color: 0xbfd6ee, roughness: 0.12, metalness: 0.55, envMapIntensity: 1.3, side: THREE.DoubleSide }), false, true));
+  var mCgv = signMat(texCgvSign()); W3.mats.cgvSign = mCgv;
+  if (gSignCgv.nv) addToScene(gSignCgv.toMesh(mCgv, true, false));
+  var mCh = signMat(texChungmuSign()); W3.mats.chungmuSign = mCh;
+  if (gSignCh.nv) addToScene(gSignCh.toMesh(mCh, true, false));
+  var mEm = signMat(texChungmuEmergency()); W3.mats.emerSign = mEm;
+  if (gEmer.nv) addToScene(gEmer.toMesh(mEm, true, false));
+  var mGk = signMat(texGeumgokSign()); W3.mats.geumgokSign = mGk;
+  if (gSignGk.nv) addToScene(gSignGk.toMesh(mGk, true, false));
+  if (gBack.nv) addToScene(gBack.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.FrontSide }), true, false));
+  // school-zone red paint decals on the asphalt near 금곡초등학교
+  if (W3.r9SchoolPaint && W3.r9SchoolPaint.length) {
+    var gsp = new Geo();
+    for (var qi4 = 0; qi4 < W3.r9SchoolPaint.length; qi4++) {
+      var sp2 = W3.r9SchoolPaint[qi4];
+      var nx4 = -sp2.ty, ny4 = sp2.tx;
+      var hw4 = sp2.w / 2, hl4 = 3.0;
+      var c4 = 0.985;
+      var pA = [sp2.x - sp2.tx * hl4 - nx4 * hw4, c4, -(sp2.y - sp2.ty * hl4 - ny4 * hw4)];
+      var pB = [sp2.x + sp2.tx * hl4 - nx4 * hw4, c4, -(sp2.y + sp2.ty * hl4 - ny4 * hw4)];
+      var pC = [sp2.x + sp2.tx * hl4 + nx4 * hw4, c4, -(sp2.y + sp2.ty * hl4 + ny4 * hw4)];
+      var pD = [sp2.x - sp2.tx * hl4 + nx4 * hw4, c4, -(sp2.y - sp2.ty * hl4 + ny4 * hw4)];
+      gsp.quad(pA, pB, pC, pD, [[0, 0], [1, 0], [1, 1], [0, 1]], [1, 1, 1], [0, 1, 0]);
+    }
+    var mSZ = new THREE.MeshBasicMaterial({ map: texSchoolZone(), transparent: true, opacity: 0.86, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+    var szm = gsp.toMesh(mSZ, false, true);
+    szm.renderOrder = 1;
+    addToScene(szm);
+    W3.stats.schoolZoneDecals = W3.r9SchoolPaint.length;
+  }
+  W3.stats.r9Landmarks = { cgv: !!cgvB, chungmu: !!(ch1 || ch2), geumgok: !!gkLm, gokgyo: !!M.landmarks.gokgyo };
 }
 
 function buildDistantHills() {
