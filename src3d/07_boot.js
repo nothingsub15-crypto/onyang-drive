@@ -56,9 +56,22 @@ var OD = window.OD = {
   landmarkInfo: function () {
     return { pads: landmarkPads.map(function (p) { return { x: p.x, y: p.y, hw: p.hw, hd: p.hd }; }), structs: landmarkStructs.map(function (s) { return { type: s.type, x: s.x, y: s.y, z0: s.z0 || 0, z1: s.z1 || s.h || 0, hl: s.hl || s.r || 0 }; }) };
   },
-  signsInfo: function () { return { road: roadSigns.length, speed: speedSigns.length, landmark: landmarkSigns.length, drains: drains.length, tour: roadSigns.filter(function (s) { return !!s.tour; }).length, guide: roadSigns.filter(function (s) { return !!s.guide; }).length, arches: arches.length, stoneWalls: walls.filter(function (w) { return !!w.stone; }).length }; },
-  signList: function () { return { road: roadSigns, speed: speedSigns, landmark: landmarkSigns }; },
-  counts: function () { return { roads: roads.length, buildings: buildings.length, realBuildings: buildings.filter(function (b) { return !b.f; }).length, fillBuildings: buildings.filter(function (b) { return b.f; }).length, areas: areas.length, streams: streams.length, pois: pois.length, trees: trees.length, poles: poles.length, wires: wires.length, signals: sigF.length, bus: busF.length, parked: parked.length, lamps: lampsF.length, pedestrians: pedestrians.length, traffic: traffic.length, arches: arches.length, roadSigns: roadSigns.length, speedSigns: speedSigns.length, landmarkSigns: landmarkSigns.length, walls: walls.length }; },
+  signsInfo: function () { return { road: roadSigns.length, speed: speedSigns.length, landmark: landmarkSigns.length, drains: drains.length, tour: roadSigns.filter(function (s) { return !!s.tour; }).length, guide: roadSigns.filter(function (s) { return !!s.guide; }).length, arches: arches.length, stoneWalls: walls.filter(function (w) { return !!w.stone; }).length, oneway: onewaySigns.length, noEntry: noEntrySigns.length, yield: yieldSigns.length, roundabout: rbSigns.length }; },
+  signList: function () { return { road: roadSigns, speed: speedSigns, landmark: landmarkSigns, oneway: onewaySigns, noEntry: noEntrySigns, yield: yieldSigns, roundabout: rbSigns }; },
+  r6Info: function () {
+    return {
+      roundabouts: W3.stats.roundabouts || [], tunnels: W3.stats.tunnels || 0, tunnelCeilY: W3.stats.tunnelCeilY || null, tunnelLights: W3.stats.tunnelLightCount || 0,
+      laneArrows: W3.stats.laneArrows || 0, crossingBars: W3.stats.crossingBars || 0, crossingLines: W3.stats.crossingLines || 0, parkingStalls: W3.stats.parkingStalls || 0,
+      signOneWay: W3.stats.signOneWay || 0, signNoEntry: W3.stats.signNoEntry || 0, signYield: W3.stats.signYield || 0, signRoundabout: W3.stats.signRoundabout || 0,
+      signalLamps: (W3.signalLamps || []).length, signalDynUpdates: W3.stats.signalDynUpdates || 0, signalHead: !!W3.signalHead,
+      mapInfo: DOM3.mapInfo || null, miniDraws: DOM3.statsMiniDraws || 0, navDraws: DOM3.statsNavDraws || 0,
+      yieldLocs: yieldLocs.length, crossingLinesData: (M.crossingLines || []).length
+    };
+  },
+  sigState: sigState, roadLimit: roadLimit, forceMapRedraw: forceMapRedraw,
+  mapDataInfo: function () { return { blds: miniBlds.length, areas: miniAreas.length, segs: miniSegs.length, named: miniSegs.filter(function (s) { return !!s.n; }).length, rk: miniSegs.filter(function (s) { return !!s.rk; }).length, hwRoads: miniSegs.filter(function (s) { return s.c === 'primary' || s.c === 'secondary'; }).length }; },
+  yieldLocs: function () { return yieldLocs; },
+  counts: function () { return { roads: roads.length, buildings: buildings.length, realBuildings: buildings.filter(function (b) { return !b.f; }).length, fillBuildings: buildings.filter(function (b) { return b.f; }).length, areas: areas.length, streams: streams.length, pois: pois.length, trees: trees.length, poles: poles.length, wires: wires.length, signals: sigF.length, bus: busF.length, parked: parked.length, lamps: lampsF.length, pedestrians: pedestrians.length, traffic: traffic.length, arches: arches.length, roadSigns: roadSigns.length, speedSigns: speedSigns.length, landmarkSigns: landmarkSigns.length, walls: walls.length, onewaySigns: onewaySigns.length, noEntrySigns: noEntrySigns.length, yieldSigns: yieldSigns.length, rbSigns: rbSigns.length, roundabouts: (M.roundabouts || []).length, tunnels: roads.filter(function (r) { return r.tn; }).length, parkingAisles: roads.filter(function (r) { return r.pk; }).length, alleys: roads.filter(function (r) { return r.al; }).length }; },
   trainInfo: function () { return { active: train.active, s: train.s, total: train.total, timer: train.timer, hasPath: !!train.run }; },
   roadGaps: function (ri) { return roadGaps(roads[ri]); },
   plazaInfo: function () {

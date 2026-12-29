@@ -29,6 +29,7 @@ function buildHudDOM() {
   var sb = elC('div', 'speedBox', hud);
   DOM3.el.speedNum = elC('b', '', sb); DOM3.el.speedNum.textContent = '0';
   var su = elC('small', '', sb); su.textContent = 'km/h';
+  DOM3.el.speedLim = elC('small', 'speedLim', sb);
   DOM3.el.speedBox = sb;
   DOM3.el.hint = elC('div', 'hintLine', hud);
   var mw = elC('div', 'miniWrap', hud);
@@ -164,8 +165,10 @@ function buildHudDOM() {
     '</svg>' +
     '<div class="clSpeed"><b id="clSpeed">0</b><small>km/h</small></div>' +
     '<div class="clGear" id="clGear">P</div>' +
-    '<div class="clOdo" id="clOdo">12,458 km</div>';
+    '<div class="clOdo" id="clOdo">12,458 km</div>' +
+    '<div class="clLimit" id="clLimit"></div>';
   DOM3.el.cluster = cl;
+  DOM3.el.clLimit = cl.querySelector('#clLimit');
   DOM3.el.clSpeed = cl.querySelector('#clSpeed');
   DOM3.el.clGear = cl.querySelector('#clGear');
   DOM3.el.clOdo = cl.querySelector('#clOdo');
@@ -293,77 +296,162 @@ function destInfo() {
   return { name: destN, x: destX, y: destY, has: hasDest, dist: ddst, hint: hint, harr: harr };
 }
 
-/* ---------- canvas maps ---------- */
-function drawMiniMapCanvas(cv, R, night) {
+/* ---------- canvas maps (round 6: real road classes, names, building footprints, areas, destination, car arrow) ---------- */
+function mapPalette(night, nav) {
+  if (nav && !night) {
+    return { bg: '#e9edf1', water: '#b9d7ee', green: '#cfe2c3', ped: '#dde3e8', park: '#d2d6db', bld: '#d4d9df', bldE: '#c2c8cf',
+      primary: '#f6c445', secondary: '#ffffff', tertiary: '#ffffff', res: '#ffffff', svc: '#f1f3f5', casing: '#c3c9d0',
+      text: '#2a2f36', halo: 'rgba(255,255,255,0.9)', dest: '#1f63d0', car: '#e8402e', edge: '#aeb6c0', route: '#2f7fd0' };
+  }
+  if (nav && night) {
+    return { bg: '#0d1626', water: '#143450', green: '#16301f', ped: '#1b2532', park: '#182230', bld: '#1a2432', bldE: '#243144',
+      primary: '#b8973f', secondary: '#4a6178', tertiary: '#3a4e63', res: '#2c3d50', svc: '#213040', casing: '#0a111c',
+      text: '#cfd9e6', halo: 'rgba(8,12,20,0.85)', dest: '#ffd24a', car: '#ff5a4a', edge: '#5a6c80', route: '#4f9be0' };
+  }
+  if (!night) {
+    return { bg: '#141b24', water: '#1d3b55', green: '#22341f', ped: '#2b2c30', park: '#2f3036', bld: '#242c36', bldE: '#1a2129',
+      primary: '#d2b45e', secondary: '#a9b6c4', tertiary: '#8b98a6', res: '#5f6c7a', svc: '#3d4854', casing: '#0e141b',
+      text: '#e8edf2', halo: 'rgba(10,14,20,0.85)', dest: '#ffd24a', car: '#ff5a4a', edge: '#5a6c80', route: '#4f9be0' };
+  }
+  return { bg: '#0b111a', water: '#142c44', green: '#18261a', ped: '#20242a', park: '#22252b', bld: '#1a222d', bldE: '#121821',
+    primary: '#a58f4d', secondary: '#7d8da0', tertiary: '#66778a', res: '#44525f', svc: '#2c3743', casing: '#070b11',
+    text: '#dfe7ef', halo: 'rgba(5,8,14,0.85)', dest: '#ffd24a', car: '#ff5a4a', edge: '#3d4a58', route: '#3a7ab8' };
+}
+
+function drawMapCanvas(cv, R, night, nav) {
   var g = cv.getContext('2d'), W = cv.width, H = cv.height, c = S.car;
+  var pal = mapPalette(night, nav);
   g.clearRect(0, 0, W, H);
-  g.fillStyle = night ? 'rgba(8,12,20,0.80)' : 'rgba(14,18,24,0.72)';
-  g.fillRect(0, 0, W, H);
-  var cx = W / 2, cy = H / 2, sc = (W / 2) / R;
+  g.fillStyle = pal.bg; g.fillRect(0, 0, W, H);
+  var cx = nav ? W * 0.42 : W / 2, cy = nav ? H * 0.55 : H / 2, sc = (nav ? Math.min(W, H) * 0.52 : (W / 2)) / R;
+  var x0 = c.x - R, x1 = c.x + R, y0 = c.y - R, y1 = c.y + R;
+  function X(wx) { return cx + (wx - c.x) * sc; }
+  function Y(wy) { return cy - (wy - c.y) * sc; }
   g.save(); g.beginPath(); g.rect(0, 0, W, H); g.clip();
-  for (var mi = 0; mi < miniSegs.length; mi++) {
-    var ms = miniSegs[mi];
-    if (Math.abs(ms.x1 - c.x) > R + 20 && Math.abs(ms.x2 - c.x) > R + 20) { continue; }
-    if (Math.abs(ms.y1 - c.y) > R + 20 && Math.abs(ms.y2 - c.y) > R + 20) { continue; }
-    g.strokeStyle = ms.major ? (night ? '#5c7ea6' : '#8ea7c4') : (night ? '#2f4459' : '#4a6076');
-    g.lineWidth = ms.major ? Math.max(2, W * 0.016) : Math.max(1.2, W * 0.009);
-    g.lineCap = 'round';
-    g.beginPath();
-    g.moveTo(cx + (ms.x1 - c.x) * sc, cy - (ms.y1 - c.y) * sc);
-    g.lineTo(cx + (ms.x2 - c.x) * sc, cy - (ms.y2 - c.y) * sc);
-    g.stroke();
+  // areas: water / park / green / ped / parking / inst
+  var ai, ap, k2;
+  for (ai = 0; ai < miniAreas.length; ai++) {
+    var a = miniAreas[ai];
+    if (a.maxx < x0 || a.minx > x1 || a.maxy < y0 || a.miny > y1) { continue; }
+    var acol = a.t === 'water' ? pal.water : ((a.t === 'park' || a.t === 'green' || a.t === 'wood' || a.t === 'pitch') ? pal.green : (a.t === 'ped' ? pal.ped : pal.park));
+    g.fillStyle = acol; g.beginPath();
+    ap = a.p;
+    for (k2 = 0; k2 + 1 < ap.length; k2 += 2) { var px2 = X(ap[k2]), py2 = Y(ap[k2 + 1]); if (k2 === 0) { g.moveTo(px2, py2); } else { g.lineTo(px2, py2); } }
+    g.closePath(); g.fill();
   }
-  // destination dot
+  // building footprints (real + approximate infill)
+  g.fillStyle = pal.bld; g.strokeStyle = pal.bldE; g.lineWidth = nav ? 1 : 0.6;
+  for (var bi = 0; bi < miniBlds.length; bi++) {
+    var b = miniBlds[bi];
+    if (b.maxx < x0 || b.minx > x1 || b.maxy < y0 || b.miny > y1) { continue; }
+    var bp = b.p; g.beginPath();
+    for (var k3 = 0; k3 + 1 < bp.length; k3 += 2) { var px3 = X(bp[k3]), py3 = Y(bp[k3 + 1]); if (k3 === 0) { g.moveTo(px3, py3); } else { g.lineTo(px3, py3); } }
+    g.closePath(); g.fill(); if (nav) { g.stroke(); }
+  }
+  // roads: by class, thick -> narrow (primary avenue wide down to service alleys) using real widths
+  function roadCol(ms) {
+    var cc = ms.c;
+    if (cc === 'primary' || cc === 'primary_link' || cc === 'trunk' || cc === 'motorway') { return pal.primary; }
+    if (cc === 'secondary' || cc === 'secondary_link') { return pal.secondary; }
+    if (cc === 'tertiary' || cc === 'tertiary_link') { return pal.tertiary; }
+    if (cc === 'service' || cc === 'pedestrian') { return pal.svc; }
+    return pal.res;
+  }
+  function roadPx(ms) {
+    var wpx = ms.w * sc * (nav ? 0.9 : 0.85);
+    var tiny = (ms.c === 'service' || ms.c === 'pedestrian');
+    var minpx = tiny ? (nav ? 2.2 : 1.4) : (nav ? 3.0 : 1.8);
+    return Math.max(minpx, wpx);
+  }
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  var mi, ms;
+  if (nav) {
+    g.strokeStyle = pal.casing;
+    for (mi = 0; mi < miniSegs.length; mi++) {
+      ms = miniSegs[mi];
+      if (Math.max(ms.x1, ms.x2) < x0 || Math.min(ms.x1, ms.x2) > x1 || Math.max(ms.y1, ms.y2) < y0 || Math.min(ms.y1, ms.y2) > y1) { continue; }
+      g.lineWidth = roadPx(ms) + (ms.c === 'primary' || ms.c === 'primary_link' ? 2.6 : 1.8);
+      g.beginPath(); g.moveTo(X(ms.x1), Y(ms.y1)); g.lineTo(X(ms.x2), Y(ms.y2)); g.stroke();
+    }
+  }
+  var ORDER = ['service', 'pedestrian', 'residential', 'unclassified', 'living_street', 'tertiary', 'tertiary_link', 'secondary', 'secondary_link', 'primary_link', 'primary'];
+  for (var oi = 0; oi < ORDER.length; oi++) {
+    var cls = ORDER[oi]; g.strokeStyle = roadCol({ c: cls });
+    for (mi = 0; mi < miniSegs.length; mi++) {
+      ms = miniSegs[mi]; if (ms.c !== cls) { continue; }
+      if (Math.max(ms.x1, ms.x2) < x0 || Math.min(ms.x1, ms.x2) > x1 || Math.max(ms.y1, ms.y2) < y0 || Math.min(ms.y1, ms.y2) > y1) { continue; }
+      g.lineWidth = roadPx(ms);
+      g.beginPath(); g.moveTo(X(ms.x1), Y(ms.y1)); g.lineTo(X(ms.x2), Y(ms.y2)); g.stroke();
+    }
+  }
+  // destination + route hint
   var di = destInfo();
-  if (di.has) {
-    var dx = cx + (di.x - c.x) * sc, dy = cy - (di.y - c.y) * sc;
-    var cl = Math.max(-R * sc, Math.min(R * sc, (di.x - c.x) * sc));
-    var cr = (x2) => Math.max(0, Math.min(W, x2));
-    var px = Math.max(4, Math.min(W - 4, dx)), py = Math.max(4, Math.min(H - 4, dy));
-    g.fillStyle = '#ffd24a'; g.beginPath(); g.arc(px, py, W * 0.028, 0, 6.283); g.fill();
+  if (nav && di.has) {
+    var rdx = di.x - c.x, rdy = di.y - c.y, rl = Math.hypot(rdx, rdy) || 1, rr = Math.min(rl, 70);
+    g.strokeStyle = pal.route; g.lineWidth = Math.max(3, 5 * sc * 0.4); g.lineCap = 'round';
+    g.beginPath(); g.moveTo(cx, cy); g.lineTo(X(c.x + rdx / rl * rr), Y(c.y + rdy / rl * rr)); g.stroke();
   }
-  // car arrow (heading up)
-  var fa = -c.a, afx = Math.sin(fa), afy = -Math.cos(fa), afrx = Math.cos(fa), afry = Math.sin(fa), al = W * 0.055;
-  g.fillStyle = '#ff5a4a';
+  // road name labels: major named roads in view, one label per name, nearest first
+  var seenNm = {}, labels = [];
+  for (var li2 = 0; li2 < miniSegs.length; li2++) {
+    var msl = miniSegs[li2];
+    if (!msl.n || !msl.major) { continue; }
+    var mxm = (msl.x1 + msl.x2) / 2, mym = (msl.y1 + msl.y2) / 2;
+    if (mxm < x0 || mxm > x1 || mym < y0 || mym > y1) { continue; }
+    var dm = Math.hypot(mxm - c.x, mym - c.y);
+    if (seenNm[msl.n] === undefined || dm < seenNm[msl.n].d) { seenNm[msl.n] = { n: msl.n, mx: mxm, my: mym, d: dm }; }
+  }
+  for (var nk2 in seenNm) { labels.push(seenNm[nk2]); }
+  labels.sort(function (a, b2) { return a.d - b2.d; });
+  var fontPx = nav ? 11 : 10;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = '700 ' + fontPx + 'px ' + (typeof FONT_KR !== 'undefined' ? FONT_KR : 'sans-serif');
+  var placed = [];
+  for (var lb = 0; lb < labels.length && placed.length < (nav ? 5 : 4); lb++) {
+    var L = labels[lb], tx3 = X(L.mx), ty3 = Y(L.my);
+    if (tx3 < 26 || tx3 > W - 26 || ty3 < 16 || ty3 > H - 26) { continue; }
+    var ov = false;
+    for (var q = 0; q < placed.length; q++) { if (Math.hypot(placed[q][0] - tx3, placed[q][1] - ty3) < (nav ? 46 : 54)) { ov = true; break; } }
+    if (ov) { continue; }
+    placed.push([tx3, ty3]);
+    g.lineWidth = 3; g.strokeStyle = pal.halo; g.strokeText(L.n, tx3, ty3);
+    g.fillStyle = pal.text; g.fillText(L.n, tx3, ty3);
+  }
+  if (di.has) {
+    var dpx = Math.max(6, Math.min(W - 6, X(di.x))), dpy = Math.max(6, Math.min(H - 6, Y(di.y)));
+    g.fillStyle = pal.dest; g.beginPath(); g.arc(dpx, dpy, nav ? 6 : Math.max(4, W * 0.022), 0, 6.283); g.fill();
+    g.strokeStyle = pal.halo; g.lineWidth = 1.6; g.stroke();
+  }
+  // car arrow at the map centre (north-up), heading = car.a
+  var fa = -c.a, afx = Math.sin(fa), afy = -Math.cos(fa), afrx = Math.cos(fa), afry = Math.sin(fa), al = nav ? 12 : Math.max(8, W * 0.05);
+  g.fillStyle = pal.car; g.strokeStyle = nav ? (night ? '#0b111a' : '#ffffff') : '#ffffff'; g.lineWidth = 1.4;
   g.beginPath();
   g.moveTo(cx + afx * al, cy + afy * al);
   g.lineTo(cx - afx * al * 0.6 + afrx * al * 0.62, cy - afy * al * 0.6 + afry * al * 0.62);
   g.lineTo(cx - afx * al * 0.25, cy - afy * al * 0.25);
   g.lineTo(cx - afx * al * 0.6 - afrx * al * 0.62, cy - afy * al * 0.6 - afry * al * 0.62);
-  g.closePath(); g.fill();
+  g.closePath(); g.fill(); g.stroke();
   g.restore();
-  g.strokeStyle = 'rgba(120,140,160,0.45)'; g.lineWidth = 2; g.strokeRect(1, 1, W - 2, H - 2);
+  // current road name strip at the bottom-left of the map
+  if (c.road) {
+    g.font = '700 ' + (nav ? 12 : 11) + 'px ' + (typeof FONT_KR !== 'undefined' ? FONT_KR : 'sans-serif');
+    g.textAlign = 'left'; g.textBaseline = 'bottom';
+    var rw2 = Math.min(W, 18 + c.road.length * (nav ? 13 : 12));
+    g.globalAlpha = 0.72; g.fillStyle = pal.bg; g.fillRect(0, H - 22, rw2, 22); g.globalAlpha = 1;
+    g.fillStyle = pal.text; g.fillText(c.road, 8, H - 5);
+  }
+  g.strokeStyle = pal.edge; g.lineWidth = 2; g.strokeRect(1, 1, W - 2, H - 2);
+  DOM3.mapInfo = { R: R, nav: !!nav, night: !!night, labels: placed.length, segs: miniSegs.length, blds: miniBlds.length, areas: miniAreas.length };
+}
+
+function drawMiniMapCanvas(cv, R, night) {
+  drawMapCanvas(cv, R, night, false);
 }
 
 function drawNavMap() {
   var cv = DOM3.nav; if (!cv) { return; }
-  var g = cv.getContext('2d'), W = cv.width, H = cv.height, c = S.car, night = S.night || S.dusk;
-  g.fillStyle = night ? '#0d1626' : '#dfe7ee'; g.fillRect(0, 0, W, H);
-  var R = 75, cx = W * 0.42, cy = H * 0.55, sc = (Math.min(W, H) * 0.52) / R;
-  // road blocks (green patches) - skipped; draw roads
-  for (var mi = 0; mi < miniSegs.length; mi++) {
-    var ms = miniSegs[mi];
-    if (Math.abs(ms.x1 - c.x) > R + 15 && Math.abs(ms.x2 - c.x) > R + 15) { continue; }
-    if (Math.abs(ms.y1 - c.y) > R + 15 && Math.abs(ms.y2 - c.y) > R + 15) { continue; }
-    g.strokeStyle = ms.major ? (night ? '#4f7fb8' : '#9fb4c8') : (night ? '#2c4763' : '#c3ced8');
-    g.lineWidth = ms.major ? 9 : 4; g.lineCap = 'round';
-    g.beginPath(); g.moveTo(cx + (ms.x1 - c.x) * sc, cy - (ms.y1 - c.y) * sc); g.lineTo(cx + (ms.x2 - c.x) * sc, cy - (ms.y2 - c.y) * sc); g.stroke();
-  }
-  // route hint line toward destination
-  var di = destInfo();
-  if (di.has) {
-    var rdx = di.x - c.x, rdy = di.y - c.y, rl = Math.hypot(rdx, rdy) || 1, rr = Math.min(rl, 60);
-    g.strokeStyle = '#2f7fd0'; g.lineWidth = 7; g.lineCap = 'round';
-    g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + rdx / rl * rr * sc, cy - rdy / rl * rr * sc); g.stroke();
-  }
-  // car arrow (north-up)
-  var fa = -c.a, afx = Math.sin(fa), afy = -Math.cos(fa), afrx = Math.cos(fa), afry = Math.sin(fa), al = 17;
-  g.fillStyle = '#e8402e'; g.beginPath();
-  g.moveTo(cx + afx * al, cy + afy * al);
-  g.lineTo(cx - afx * al * 0.6 + afrx * al * 0.62, cy - afy * al * 0.6 + afry * al * 0.62);
-  g.lineTo(cx - afx * al * 0.25, cy - afy * al * 0.25);
-  g.lineTo(cx - afx * al * 0.6 - afrx * al * 0.62, cy - afy * al * 0.6 - afry * al * 0.62);
-  g.closePath(); g.fill();
+  var night = S.night || S.dusk;
+  drawMapCanvas(cv, 75, night, true);
 }
 
 /* ---------- per-frame HUD update ---------- */
@@ -380,6 +468,7 @@ function updateHud(dt) {
   DOM3.el.speedBox.style.display = (showSpeed && S.state !== 'start') ? '' : 'none';
   DOM3.el.speedBox.style.top = ''; DOM3.el.speedBox.style.bottom = '';
   DOM3.el.speedNum.textContent = String(kmh);
+  if (DOM3.el.speedLim) { DOM3.el.speedLim.textContent = c.limit ? ('제한 ' + c.limit + ' km/h') : ''; }
   // offroad
   if (!c.onRoad && driving) { DOM3.el.offroad.classList.remove('hidden'); } else { DOM3.el.offroad.classList.add('hidden'); }
   // landmark approach banner
@@ -411,14 +500,24 @@ function updateHud(dt) {
   // hint line
   if (driving && !narrow && !DOM3.short && S.view !== 2) { DOM3.el.hint.textContent = 'C 시점 · M 미니맵 · R 복귀 · N 시간대(' + (S.night ? '밤' : (S.dusk ? '저녁' : '낮')) + ') · P 일시정지'; DOM3.el.hint.style.display = ''; }
   else { DOM3.el.hint.style.display = 'none'; }
-  // minimap
+  // minimap (round 6: redraw only when the car moved/turned or the map state changed; throttled)
   var cpOn0 = (S.view === 2 && S.state === 'drive');
-  if (S.minimap && S.state !== 'start' && !(cpOn0 && narrow)) { DOM3.el.miniWrap.style.display = ''; drawMiniMapCanvas(DOM3.mini, narrow ? 130 : 185, S.night || S.dusk); }
-  else { DOM3.el.miniWrap.style.display = 'none'; }
+  if (S.minimap && S.state !== 'start' && !(cpOn0 && narrow)) {
+    DOM3.el.miniWrap.style.display = '';
+    var Rm = narrow ? 130 : 185;
+    var nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : (S.t * 1000);
+    var mk = Math.round(c.x * 1.5) + ',' + Math.round(c.y * 1.5) + ',' + Math.round((c.a || 0) * 30) + ',' + (S.night || S.dusk ? 1 : 0) + ',' + Rm + ',' + (c.road || '') + ',' + (c.v > 0.1 || c.v < -0.1 ? Math.round(S.t * 2) : 0);
+    if (mk !== DOM3._miniKey && nowMs - (DOM3._miniMs || 0) > 110) {
+      DOM3._miniKey = mk; DOM3._miniMs = nowMs;
+      drawMiniMapCanvas(DOM3.mini, Rm, S.night || S.dusk);
+      DOM3.statsMiniDraws = (DOM3.statsMiniDraws || 0) + 1;
+    }
+  } else { DOM3.el.miniWrap.style.display = 'none'; DOM3._miniKey = ''; }
 
   // ---------- cockpit ----------
   var cpOn = (S.view === 2 && (S.state === 'drive'));
   DOM3.el.cockpit.classList.toggle('hidden', !cpOn);
+  if (!cpOn) { DOM3._navKey = ''; }
   if (cpOn) {
     DOM3.el.clSpeed.textContent = kmh + '';
     var gear = 'P';
@@ -443,7 +542,15 @@ function updateHud(dt) {
     DOM3.el.navDest.textContent = di.has ? di.name : '—';
     DOM3.el.navTurn.textContent = di.has ? (di.harr + ' ' + di.hint + ' · ' + Math.round(di.dist) + 'm') : '';
     DOM3.el.navRoad.textContent = c.road || '';
-    drawNavMap();
+    if (DOM3.el.clLimit) { DOM3.el.clLimit.textContent = c.limit ? ('제한 ' + c.limit) : ''; }
+    // round 6: redraw the nav map only when the car moved/turned or the guidance changed (throttled)
+    var nowMs2 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : (S.t * 1000);
+    var nk = Math.round(c.x * 1.5) + ',' + Math.round(c.y * 1.5) + ',' + Math.round((c.a || 0) * 30) + ',' + (S.night || S.dusk ? 1 : 0) + ',' + (c.road || '') + ',' + (di.has ? (di.name + Math.round(di.dist / 5)) : '');
+    if (nk !== DOM3._navKey && nowMs2 - (DOM3._navMs || 0) > 110) {
+      DOM3._navKey = nk; DOM3._navMs = nowMs2;
+      drawNavMap();
+      DOM3.statsNavDraws = (DOM3.statsNavDraws || 0) + 1;
+    }
   }
 }
 
@@ -469,3 +576,6 @@ function syncUI() {
   el = document.getElementById('fill-note'); if (el) { el.classList.toggle('hidden', !S.fillOn); }
   if (typeof DOM3 !== 'undefined' && DOM3.built) { layoutHud(); }
 }
+
+/* round 6: tests can force a minimap/nav redraw and read the map stats */
+function forceMapRedraw() { DOM3._miniKey = ''; DOM3._navKey = ''; }

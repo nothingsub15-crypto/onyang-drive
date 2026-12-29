@@ -39,7 +39,8 @@ var NEAR = 0.28, W_ = 960, H_ = 540;
 
 /* ================= world data ================= */
 var roads = [], buildings = [], areas = [], streams = [], pois = [], platfs = [], rails = [];
-var bldGrid = {}, segGrid = {}, areaGrid = {}, miniSegs = [], miniGrid = {};
+var bldGrid = {}, segGrid = {}, areaGrid = {}, miniSegs = [], miniGrid = {}, miniBlds = [], miniAreas = [];
+var onewaySigns = [], noEntrySigns = [], yieldSigns = [], rbSigns = [], yieldLocs = [];
 var trees = [], poles = [], wires = [], lampsF = [], sigF = [], parked = [], busF = [], guards = [], sleepers = [], ripples = [], roadLabels = [], railRuns = [];
 var walls = [], fences = [], bollards = [], groundCells = [], plazaProps = [], landmarkPads = [], landmarkStructs = [];
 var roadSigns = [], speedSigns = [], landmarkSigns = [], drains = [], arches = [];
@@ -63,6 +64,31 @@ var FLOOR_H = 3.0, WIN_W = 1.2, WIN_H = 1.5, WIN_SILL = 0.95;  // storey 3 m, wi
 var HAZE_D = '#c9d6de', HAZE_N = '#141f33';   // horizon haze shared by sky bottom, fog and distant hills
 
 function gkey(ix, iy) { return (ix + GOFF) * 4096 + (iy + GOFF); }
+/* ---- round 6 helpers: roundabout zones, speed limit of a segment, shared signal cycle ---- */
+function rbAt(x, y, pad) {
+  var rbs = M.roundabouts || [];
+  for (var i = 0; i < rbs.length; i++) { var rb = rbs[i]; var d = Math.hypot(x - rb.x, y - rb.y); if (d <= rb.ro + (pad || 0) + 1.5 && d >= rb.ri - (pad || 0) - 1.5) { return rb; } }
+  return null;
+}
+function rbOnRing(x, y, pad) {
+  var rbs = M.roundabouts || [];
+  for (var i = 0; i < rbs.length; i++) { var rb = rbs[i]; var d = Math.hypot(x - rb.x, y - rb.y); if (Math.abs(d - rb.rc) <= rb.w / 2 + (pad || 0) + 1.0) { return rb; } }
+  return null;
+}
+function rbSeg(r) { return r.rk === 1; }
+function roadLimit(seg) {
+  if (!seg) { return 0; }
+  if (seg.ms) { return seg.ms; }
+  var c = seg.c;
+  if (c === 'primary' || c === 'secondary' || c === 'tertiary' || c === 'primary_link' || c === 'secondary_link' || c === 'tertiary_link') { if (c === 'primary' && seg.w >= 16) { return 60; } return 50; }
+  if (c === 'residential' || c === 'living_street' || c === 'unclassified') { return 30; }
+  return 0;
+}
+function sigState(ph, t) {
+  // one shared cycle for signal heads and AI cars: 24 s = 11 green, 3 amber, 10 red
+  var c = (t + ph) % 24; if (c < 0) { c += 24; }
+  return c < 11 ? 0 : (c < 14 ? 1 : 2);
+}
 function addGrid(g, ix, iy, v) { var k = gkey(ix, iy); var a = g[k]; if (!a) { a = g[k] = []; } a.push(v); }
 function getGrid(g, ix, iy) { return g[gkey(ix, iy)]; }
 
@@ -124,7 +150,7 @@ function initWorld() {
     var rad = Math.hypot(maxx - minx, maxy - miny) / 2;
     var rd = {
       n: r.n, c: r.c, w: r.w, o: r.o, b: r.b, sw: r.sw, pts: pts, minx: minx, maxx: maxx, miny: miny, maxy: maxy,
-      cx: cx, cy: cy, rad: rad, seed: hsh(i, 3, 1), i: i,
+      cx: cx, cy: cy, rad: rad, seed: hsh(i, 3, 1), i: i, ln: r.ln || 0, rk: r.rk || 0, ms: r.ms || 0, pk: r.pk || 0, al: r.al || 0, tn: r.tn || 0,
       roadPoly: makeStrip(pts, r.w / 2, -r.w / 2),
       swPolyL: r.sw > 0.05 ? makeStrip(pts, r.w / 2 + r.sw, r.w / 2) : null,
       swPolyR: r.sw > 0.05 ? makeStrip(pts, -r.w / 2, -r.w / 2 - r.sw) : null,
@@ -162,14 +188,15 @@ function initWorld() {
     // segments + grids
     for (j = 0; j < n - 1; j++) {
       var x1 = pts[2 * j], y1 = pts[2 * j + 1], x2 = pts[2 * j + 2], y2 = pts[2 * j + 3];
-      var seg = { x1: x1, y1: y1, x2: x2, y2: y2, w: r.w, sw: r.sw, o: r.o, b: r.b, ri: i, n: r.n, c: r.c, len: Math.hypot(x2 - x1, y2 - y1) };
+      var seg = { x1: x1, y1: y1, x2: x2, y2: y2, w: r.w, sw: r.sw, o: r.o, b: r.b, ri: i, n: r.n, c: r.c, len: Math.hypot(x2 - x1, y2 - y1),
+        ln: r.ln || 0, rk: r.rk || 0, ms: r.ms || 0, pk: r.pk || 0, al: r.al || 0, tn: r.tn || 0 };
       var ix0 = Math.floor((Math.min(x1, x2) - r.w - 2) / CELL), ix1 = Math.floor((Math.max(x1, x2) + r.w + 2) / CELL);
       var iy0 = Math.floor((Math.min(y1, y2) - r.w - 2) / CELL), iy1 = Math.floor((Math.max(y1, y2) + r.w + 2) / CELL);
       if ((ix1 - ix0) * (iy1 - iy0) > 400) continue;
       for (var gx = ix0; gx <= ix1; gx++) { for (var gy = iy0; gy <= iy1; gy++) { addGrid(segGrid, gx, gy, seg); } }
-      // minimap
-      if (r.c !== 'service' && r.c !== 'track') {
-        var ms = { x1: x1, y1: y1, x2: x2, y2: y2, major: (r.c === 'primary' || r.c === 'secondary' || r.c === 'tertiary' || r.c === 'primary_link' || r.c === 'secondary_link' || r.c === 'tertiary_link') ? 1 : 0 };
+      // minimap (round 6: every drivable road with class/name/width; track excluded)
+      if (r.c !== 'track') {
+        var ms = { x1: x1, y1: y1, x2: x2, y2: y2, major: (r.c === 'primary' || r.c === 'secondary' || r.c === 'tertiary' || r.c === 'primary_link' || r.c === 'secondary_link' || r.c === 'tertiary_link') ? 1 : 0, c: r.c, n: r.n || '', w: r.w, rk: r.rk || 0, o: r.o };
         miniSegs.push(ms);
       }
     }
@@ -502,6 +529,12 @@ function initWorld() {
     rr.railR = offsetLine(rr.p, -0.72);
   }
 
+  /* ---- compact footprint lists for the realistic minimap / nav (round 6) ---- */
+  miniBlds.length = 0;
+  for (i = 0; i < buildings.length; i++) { var mb = buildings[i]; miniBlds.push({ p: mb.pts, minx: mb.minx, maxx: mb.maxx, miny: mb.miny, maxy: mb.maxy, cx: mb.cx, cy: mb.cy, f: mb.f }); }
+  miniAreas.length = 0;
+  for (i = 0; i < areas.length; i++) { var ma = areas[i]; if (ma.t === 'water' || ma.t === 'park' || ma.t === 'green' || ma.t === 'wood' || ma.t === 'pitch' || ma.t === 'ped' || ma.t === 'parking' || ma.t === 'inst') { miniAreas.push({ t: ma.t, p: ma.pts, minx: ma.minx, maxx: ma.maxx, miny: ma.miny, maxy: ma.maxy }); } }
+
   initTrainPath();
   initFeatures();
   initLandmarks();
@@ -714,7 +747,7 @@ function initFeatures() {
   /* trees along roads */
   for (i = 0; i < roads.length; i++) {
     var r = roads[i];
-    if (!r.n) { continue; }
+    if (!r.n || r.tn || r.pk || r.al || r.rk) { continue; }
     var isMain = (r.c === 'primary' || r.c === 'secondary' || r.c === 'tertiary' || r.c === 'primary_link' || r.c === 'secondary_link' || r.c === 'tertiary_link');
     var isSub = (r.c === 'residential' || r.c === 'unclassified' || r.c === 'living_street');
     if (!isMain && !(isSub && r.seed < 0.45)) { continue; }
@@ -753,7 +786,7 @@ function initFeatures() {
   /* utility poles + wires + street lamps */
   for (i = 0; i < roads.length; i++) {
     var rd = roads[i];
-    if (!rd.n || rd.b) { continue; }
+    if (!rd.n || rd.b || rd.tn || rd.pk || rd.al || rd.rk) { continue; }
     var c = rd.c;
     var isMain = (c === 'primary' || c === 'secondary' || c === 'tertiary' || c === 'primary_link' || c === 'secondary_link' || c === 'tertiary_link');
     var isSub2 = (c === 'residential' || c === 'unclassified' || c === 'living_street');
@@ -803,6 +836,7 @@ function initFeatures() {
   }
   for (i = 0; i < M.signals.length; i++) {
     var sg = M.signals[i];
+    if (rbOnRing(sg[0], sg[1], 2.5)) { continue; }      // round 6: no signals on a roundabout ring
     var nb = nearestSeg(sg[0], sg[1], 1);
     if (!nb) { continue; }
     var ph = hsh(sg[0], sg[1], 51) * 22;
@@ -851,7 +885,7 @@ function initFeatures() {
   /* parked cars along narrow side streets */
   for (i = 0; i < roads.length; i++) {
     var rp = roads[i];
-    if (!(rp.c === 'residential' || rp.c === 'unclassified' || rp.c === 'living_street')) { continue; }
+    if (!(rp.c === 'residential' || rp.c === 'unclassified' || rp.c === 'living_street') || rp.tn || rp.pk || rp.al) { continue; }
     if (rp.w > 7.2) { continue; }
     if (rp.n === '온천대로' || rp.n === '충무로' || rp.n === '번영로' || rp.n === '문화로' || rp.n === '시민로') { continue; }
     walkPolyline(rp.pts, 34, function (x, y, tx, ty) {
@@ -878,7 +912,7 @@ function initFeatures() {
   /* road name labels: only at junction entries on main roads, in one lane, small and faint */
   for (i = 0; i < roads.length; i++) {
     var rl = roads[i];
-    if (!rl.n || rl.c === 'service' || rl.c === 'track' || rl.c === 'pedestrian') { continue; }
+    if (!rl.n || rl.c === 'service' || rl.c === 'track' || rl.c === 'pedestrian' || rl.tn || rl.pk || rl.al || rl.rk) { continue; }
     var isM2 = (rl.c === 'primary' || rl.c === 'secondary' || rl.c === 'tertiary' || rl.c === 'primary_link' || rl.c === 'secondary_link' || rl.c === 'tertiary_link');
     if (!isM2 || !rl.skipC) { continue; }
     var pL = rl.pts, nL = pL.length >> 1;
@@ -897,7 +931,7 @@ function initFeatures() {
   /* Korean road-name signs (white plate, blue border, road name) at junction entries of named major roads */
   for (i = 0; i < roads.length; i++) {
     var rsg = roads[i];
-    if (!rsg.n || rsg.c === 'service' || rsg.c === 'track' || rsg.c === 'pedestrian') { continue; }
+    if (!rsg.n || rsg.c === 'service' || rsg.c === 'track' || rsg.c === 'pedestrian' || rsg.tn || rsg.pk || rsg.al || rsg.rk) { continue; }
     var isM3 = (rsg.c === 'primary' || rsg.c === 'secondary' || rsg.c === 'tertiary' || rsg.c === 'primary_link' || rsg.c === 'secondary_link' || rsg.c === 'tertiary_link');
     if (!isM3 || !rsg.skipC) { continue; }
     var pS = rsg.pts, nS = pS.length >> 1;
@@ -924,13 +958,11 @@ function initFeatures() {
       }
     }
   }
-  /* speed-limit signs along main and residential roads (Korean urban limits: 대로 60, 그 외 50, 이면도로 30) */
+  /* speed-limit signs along main and residential roads (round 6: OSM maxspeed tag wins; otherwise Korean urban defaults) */
   for (i = 0; i < roads.length; i++) {
     var rsp = roads[i];
-    if (rsp.b || !rsp.n) { continue; }
-    var spLim = 0;
-    if (rsp.c === 'primary' || rsp.c === 'secondary' || rsp.c === 'tertiary' || rsp.c === 'primary_link' || rsp.c === 'secondary_link' || rsp.c === 'tertiary_link') { spLim = 50; if (rsp.c === 'primary' && rsp.w >= 16) { spLim = 60; } }
-    else if (rsp.c === 'residential' || rsp.c === 'living_street' || rsp.c === 'unclassified') { spLim = 30; }
+    if (rsp.b || !rsp.n || rsp.tn || rsp.pk || rsp.al || rsp.rk) { continue; }
+    var spLim = roadLimit(rsp);
     if (!spLim) { continue; }
     var stepSp = spLim === 30 ? 260 : 190;
     walkPolyline(rsp.pts, stepSp, (function (rr, lim) {
@@ -940,14 +972,36 @@ function initFeatures() {
           var px2 = x - ty * off2 * sside2, py2 = y + tx * off2 * sside2;
           if (!strictGround(px2, py2, 0.1) || bldAt(px2, py2, 0.3).length || inWater(px2, py2)) { continue; }
           var dup2 = false;
-          for (var q2 = 0; q2 < speedSigns.length; q2++) { if (Math.hypot(speedSigns[q2].x - px2, speedSigns[q2].y - py2) < 55) { dup2 = true; break; } }
+          for (var q2 = 0; q2 < speedSigns.length; q2++) { var dd2 = Math.hypot(speedSigns[q2].x - px2, speedSigns[q2].y - py2); if (dd2 < 12 || (dd2 < 55 && speedSigns[q2].lim === lim)) { dup2 = true; break; } }
           if (dup2) { continue; }
-          speedSigns.push({ x: px2, y: py2, lim: lim, h: 2.55, tx: tx, ty: ty });
+          speedSigns.push({ x: px2, y: py2, lim: lim, h: 2.55, tx: tx, ty: ty, rx: rr.i });
           return true;
         }
         return true;
       };
     })(rsp, spLim));
+    if (rsp.ms) {
+      // short tagged segments (e.g. the 80 km/h 충무로 section) are shorter than the walk step: still post one sign
+      var had = false;
+      for (var q4 = 0; q4 < speedSigns.length; q4++) { if (speedSigns[q4].rx === rsp.i) { had = true; break; } }
+      if (!had) {
+        var nS5 = rsp.pts.length >> 1, jS5 = Math.max(0, Math.floor((nS5 - 1) / 2));
+        var mxS5 = (rsp.pts[2 * jS5] + rsp.pts[2 * jS5 + 2]) / 2, myS5 = (rsp.pts[2 * jS5 + 1] + rsp.pts[2 * jS5 + 3]) / 2;
+        var txS5 = rsp.pts[2 * jS5 + 2] - rsp.pts[2 * jS5], tyS5 = rsp.pts[2 * jS5 + 3] - rsp.pts[2 * jS5 + 1], lS5 = Math.hypot(txS5, tyS5) || 1;
+        txS5 /= lS5; tyS5 /= lS5;
+        for (var s5 = 1; s5 >= -1 && !had; s5 -= 2) {
+          for (var k5 = 0; k5 < 7 && !had; k5++) {
+            var off5 = rsp.w / 2 + rsp.sw + 0.55 + k5 * 0.5, px5 = mxS5 - tyS5 * off5 * s5, py5 = myS5 + txS5 * off5 * s5;
+            if (!strictGround(px5, py5, 0.1) || bldAt(px5, py5, 0.3).length || inWater(px5, py5)) { continue; }
+            var dup5 = false;
+            for (var q5 = 0; q5 < speedSigns.length; q5++) { var d5 = Math.hypot(speedSigns[q5].x - px5, speedSigns[q5].y - py5); if (d5 < 12 || (d5 < 55 && speedSigns[q5].lim === spLim)) { dup5 = true; break; } }
+            if (dup5) { continue; }
+            speedSigns.push({ x: px5, y: py5, lim: spLim, h: 2.55, tx: txS5, ty: tyS5, rx: rsp.i });
+            had = true;
+          }
+        }
+      }
+    }
   }
   /* landmark name plates at the road-side reach point of each real landmark (OSM names only) */
   for (i = 0; i < LANDMARKS.length; i++) {
@@ -1025,7 +1079,7 @@ function initFeatures() {
   /* kerb drain grates along non-bridge roads (near only, drawn on the ground layer) */
   for (i = 0; i < roads.length; i++) {
     var rdg = roads[i];
-    if (rdg.b || rdg.c === 'service' || rdg.c === 'track' || rdg.c === 'pedestrian' || rdg.w < 5.6) { continue; }
+    if (rdg.b || rdg.c === 'service' || rdg.c === 'track' || rdg.c === 'pedestrian' || rdg.w < 5.6 || rdg.tn || rdg.pk || rdg.al || rdg.rk) { continue; }
     walkPolyline(rdg.pts, 21, (function (rr) {
       return function (x, y, tx, ty) {
         var sdg = hsh(x, y, 87) < 0.5 ? 1 : -1;
@@ -1147,6 +1201,125 @@ function initFeatures() {
       }
     }
   }
+
+  /* round 6: one-way entry signs ('일방통행') + wrong-way prohibition signs ('진입 금지') */
+  var OW_CL = { primary: 1, secondary: 1, tertiary: 1, unclassified: 1, residential: 1, living_street: 1 };
+  function otherRoadAt(px, py, ri) {
+    var ci = Math.floor(px / CELL), cj = Math.floor(py / CELL), res = null, bd = 1e9;
+    for (var gx = ci - 1; gx <= ci + 1; gx++) {
+      for (var gy = cj - 1; gy <= cj + 1; gy++) {
+        var arr = getGrid(segGrid, gx, gy); if (!arr) { continue; }
+        for (var ai = 0; ai < arr.length; ai++) {
+          var s2 = arr[ai]; if (s2.ri === ri || s2.rk || s2.pk || s2.al || s2.c === 'track' || s2.c === 'pedestrian') { continue; }
+          var dd = ptSegDist(px, py, s2.x1, s2.y1, s2.x2, s2.y2);
+          if (dd < bd) { bd = dd; res = s2; }
+        }
+      }
+    }
+    return bd < 12 ? res : null;
+  }
+  for (i = 0; i < roads.length; i++) {
+    var rw1 = roads[i];
+    if (!rw1.o || rw1.rk || rw1.pk || rw1.al || rw1.tn || !OW_CL[rw1.c]) { continue; }
+    // only segments whose entry (travel start) is at a junction: the whole way as one entry
+    var np1 = rw1.pts.length >> 1;
+    var ex1, ey1, xx1, xy1, tx1, ty1, ux1, uy1;
+    if (rw1.o > 0) {
+      ex1 = rw1.pts[0]; ey1 = rw1.pts[1]; xx1 = rw1.pts[2 * np1 - 2]; xy1 = rw1.pts[2 * np1 - 1];
+      tx1 = rw1.pts[2] - rw1.pts[0]; ty1 = rw1.pts[3] - rw1.pts[1];
+      ux1 = rw1.pts[2 * np1 - 2] - rw1.pts[2 * np1 - 4]; uy1 = rw1.pts[2 * np1 - 1] - rw1.pts[2 * np1 - 3];
+    } else {
+      ex1 = rw1.pts[2 * np1 - 2]; ey1 = rw1.pts[2 * np1 - 1]; xx1 = rw1.pts[0]; xy1 = rw1.pts[1];
+      tx1 = rw1.pts[2 * np1 - 4] - rw1.pts[2 * np1 - 2]; ty1 = rw1.pts[2 * np1 - 3] - rw1.pts[2 * np1 - 1];
+      ux1 = rw1.pts[0] - rw1.pts[2]; uy1 = rw1.pts[1] - rw1.pts[3];
+    }
+    var tl1 = Math.hypot(tx1, ty1) || 1; tx1 /= tl1; ty1 /= tl1;
+    var ul1 = Math.hypot(ux1, uy1) || 1; ux1 /= ul1; uy1 /= ul1;
+    if (rbAt(ex1, ey1, 10) || rbAt(xx1, xy1, 10)) { continue; }   // roundabout approaches have yield/roundabout signs instead
+    var feed = otherRoadAt(ex1, ey1, i);
+    function signNear(x, y, r) {
+      var arrs = [roadSigns, speedSigns, landmarkSigns, onewaySigns, noEntrySigns, yieldSigns, rbSigns];
+      for (var ai = 0; ai < arrs.length; ai++) { var ar = arrs[ai]; for (var q = 0; q < ar.length; q++) { if (Math.hypot(ar[q].x - x, ar[q].y - y) < r) { return true; } } }
+      return false;
+    }
+    if (feed) {
+      var placedO = false;
+      for (var inO = 0; inO <= 4 && !placedO; inO += 2) {
+        var bxO = ex1 - tx1 * inO, byO = ey1 - ty1 * inO;
+        for (var sdo = 1; sdo >= -1 && !placedO; sdo -= 2) {
+          for (var ko2 = 0; ko2 < 8 && !placedO; ko2++) {
+            var so = rw1.w / 2 + rw1.sw + 0.55 + ko2 * 0.45;
+            var pxo = bxO + ty1 * so * sdo, pyo = byO - tx1 * so * sdo;
+            if (!strictGround(pxo, pyo, 0.1) || bldAt(pxo, pyo, 0.3).length || inWater(pxo, pyo)) { continue; }
+            if (signNear(pxo, pyo, 8.0)) { continue; }
+            // faces a driver travelling INTO the one-way (normal = -travel)
+            onewaySigns.push({ x: pxo, y: pyo, tx: -tx1, ty: -ty1, h: 2.9 });
+            placedO = true;
+          }
+        }
+      }
+    }
+    var back = otherRoadAt(xx1, xy1, i);
+    if (back) {
+      var placedN = false;
+      for (var inN = 0; inN <= 4 && !placedN; inN += 2) {
+        var bxN = xx1 + ux1 * inN, byN = xy1 + uy1 * inN;
+        for (var sdn = 1; sdn >= -1 && !placedN; sdn -= 2) {
+          for (var kn2 = 0; kn2 < 8 && !placedN; kn2++) {
+            var sn = rw1.w / 2 + rw1.sw + 0.55 + kn2 * 0.45;
+            var pxn = bxN + uy1 * sn * sdn, pyn = byN - ux1 * sn * sdn;
+            if (!strictGround(pxn, pyn, 0.1) || bldAt(pxn, pyn, 0.3).length || inWater(pxn, pyn)) { continue; }
+            if (signNear(pxn, pyn, 8.0)) { continue; }
+            // faces a driver approaching the EXIT from outside (wrong-way): normal = travel direction
+            noEntrySigns.push({ x: pxn, y: pyn, tx: ux1, ty: uy1, h: 2.75 });
+            placedN = true;
+          }
+        }
+      }
+    }
+  }
+
+  /* round 6: roundabout entries — yield line location + yield sign + roundabout direction sign */
+  var rbsF = M.roundabouts || [];
+  for (var rbi = 0; rbi < rbsF.length; rbi++) {
+    var rbF = rbsF[rbi];
+    for (i = 0; i < roads.length; i++) {
+      var re = roads[i];
+      if (re.rk || re.pk || re.al || re.tn) { continue; }
+      var npe = re.pts.length >> 1;
+      var d0 = Math.hypot(re.pts[0] - rbF.x, re.pts[1] - rbF.y), d1 = Math.hypot(re.pts[2 * npe - 2] - rbF.x, re.pts[2 * npe - 1] - rbF.y);
+      var endI = d0 < d1 ? 0 : 1, dm = Math.min(d0, d1), dxm = Math.max(d0, d1);
+      if (dm > rbF.ro + 14 || dm < rbF.ri - 2 || dxm < dm + 3) { continue; }
+      var epx, epy, ux2, uy2;
+      if (endI === 0) { epx = re.pts[0]; epy = re.pts[1]; ux2 = re.pts[0] - re.pts[2]; uy2 = re.pts[1] - re.pts[3]; }
+      else { epx = re.pts[2 * npe - 2]; epy = re.pts[2 * npe - 1]; ux2 = re.pts[2 * npe - 2] - re.pts[2 * npe - 4]; uy2 = re.pts[2 * npe - 1] - re.pts[2 * npe - 3]; }
+      var ul2 = Math.hypot(ux2, uy2) || 1; ux2 /= ul2; uy2 /= ul2;
+      var ox2 = (epx - rbF.x), oy2 = (epy - rbF.y), ol2 = Math.hypot(ox2, oy2) || 1; ox2 /= ol2; oy2 /= ol2;
+      if (ux2 * ox2 + uy2 * oy2 > 0) { ux2 = -ux2; uy2 = -uy2; }   // inbound = toward the ring centre
+      var ylx = rbF.x + ox2 * (rbF.ro - 0.2), yly = rbF.y + oy2 * (rbF.ro - 0.2);
+      yieldLocs.push({ x: ylx, y: yly, ux: ux2, uy: uy2, w: re.w, rb: rbi });
+      // signs at the kerb, right of the inbound direction, just outside the yield line
+      var rvx = uy2, rvy = -ux2;
+      var placedY = false;
+      for (var sd = 1; sd >= -1 && !placedY; sd -= 2) {
+        for (var ky = 0; ky < 12 && !placedY; ky++) {
+          var sy2 = re.w / 2 + re.sw + 0.55 + ky * 0.45;
+          var px2 = ylx + rvx * sy2 * sd, py2 = yly + rvy * sy2 * sd;
+          if (!strictGround(px2, py2, 0.1) || bldAt(px2, py2, 0.3).length || inWater(px2, py2)) { continue; }
+          if (Math.hypot(px2 - rbF.x, py2 - rbF.y) < rbF.ro + 0.5) { continue; }
+          var dupY = false;
+          for (var qy2 = 0; qy2 < yieldSigns.length; qy2++) { if (Math.hypot(yieldSigns[qy2].x - px2, yieldSigns[qy2].y - py2) < 4.5) { dupY = true; break; } }
+          for (var qy3 = 0; qy3 < roadSigns.length; qy3++) { if (Math.hypot(roadSigns[qy3].x - px2, roadSigns[qy3].y - py2) < 6.0) { dupY = true; break; } }
+          for (var qy4 = 0; qy4 < onewaySigns.length; qy4++) { if (Math.hypot(onewaySigns[qy4].x - px2, onewaySigns[qy4].y - py2) < 2.5) { dupY = true; break; } }
+          for (var qy5 = 0; qy5 < noEntrySigns.length; qy5++) { if (Math.hypot(noEntrySigns[qy5].x - px2, noEntrySigns[qy5].y - py2) < 2.5) { dupY = true; break; } }
+          if (dupY) { continue; }
+          yieldSigns.push({ x: px2, y: py2, tx: ox2, ty: oy2, h: 3.05 });
+          rbSigns.push({ x: px2, y: py2, tx: ox2, ty: oy2, h: 2.05 });
+          placedY = true;
+        }
+      }
+    }
+  }
 }
 
 /* ================= landmark identity (round 3): approximations at real landmark coordinates only ================= */
@@ -1249,7 +1422,17 @@ function initLandmarks() {
 /* ================= moving traffic (round 3): simple cars on primary / secondary roads, right-hand lanes ================= */
 var traffic = [], trafficSeed = 20261228, trafficTotal = 16;
 function trRand() { trafficSeed = (trafficSeed * 1664525 + 1013904223) >>> 0; return trafficSeed / 4294967296; }
-function laneOff(r) { var o = r.w * 0.25; if (o < 1.5) { o = 1.5; } var mx = r.w * 0.5 - 1.05; if (o > mx) { o = mx; } return o; }
+function laneOff(r) {
+  // round 6: centre of the right-most lane of the travel direction, from the real lane count
+  var lanes = r.ln || Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
+  var lw, off;
+  if (r.o) { lw = (r.w - 0.8) / lanes; off = r.w * 0.5 - 0.4 - lw * 0.5; }
+  else { var per = Math.max(1, Math.floor(lanes / 2)); lw = (r.w - 1.4) / (per * 2); off = 0.7 + lw * (per - 0.5); }
+  var mx = r.w * 0.5 - 1.05;
+  if (off > mx) { off = mx; }
+  if (off < 1.15) { off = Math.min(1.15, mx); }
+  return off;
+}
 function roadAtDist(r, dir, s) {
   // point at distance s along the road polygon, travelling with dir (+1 from pts[0], -1 from the last point)
   var p = r.pts, n = p.length >> 1, j;
@@ -1308,10 +1491,17 @@ function initTraffic() {
   for (var i = 0; i < roads.length; i++) {
     var r = roads[i];
     if (r.c !== 'primary' && r.c !== 'secondary') { continue; }
+    if (r.rk || r.pk || r.al || r.tn) { continue; }
     if (!r.trLen) { var L = 0; for (var j = 0; j + 3 < r.pts.length; j += 2) { L += Math.hypot(r.pts[j + 2] - r.pts[j], r.pts[j + 3] - r.pts[j + 1]); } r.trLen = L; }
     if (r.trLen > 30) { elig.push(r); }
     // endpoint adjacency (junction nodes): other eligible roads with an endpoint within 16 m
     r.trEnds = [null, null];
+  }
+  function dirAllowed(road, dir) {
+    // round 6: a one-way road only allows travel along its 'o' direction
+    if (road.o === 1) { return dir === 1; }
+    if (road.o === -1) { return dir === -1; }
+    return true;
   }
   for (var a = 0; a < elig.length; a++) {
     var ra = elig[a], na = ra.pts.length;
@@ -1323,18 +1513,19 @@ function initTraffic() {
         var rb = elig[b], nb = rb.pts.length;
         var d0 = Math.hypot(rb.pts[0] - ends[e][0], rb.pts[1] - ends[e][1]);
         var d1 = Math.hypot(rb.pts[nb - 2] - ends[e][0], rb.pts[nb - 1] - ends[e][1]);
-        if (d0 < 8.5 && d0 <= d1) { list.push([rb, 1, d0]); }
-        else if (d1 < 8.5) { list.push([rb, -1, d1]); }
+        if (d0 < 8.5 && d0 <= d1) { if (dirAllowed(rb, 1)) { list.push([rb, 1, d0]); } }
+        else if (d1 < 8.5) { if (dirAllowed(rb, -1)) { list.push([rb, -1, d1]); } }
       }
       ra.trEnds[e] = list;
     }
   }
-  // spawn trafficTotal cars spread over the network (min 30 m apart)
+  // spawn trafficTotal cars spread over the network (min 30 m apart), respecting one-way direction
   var tries = 0;
   while (traffic.length < trafficTotal && tries < 4000) {
     tries++;
     var rr = elig[Math.floor(trRand() * elig.length)];
-    var dir = trRand() < 0.5 ? 1 : -1;
+    var dir = rr.o === 1 ? 1 : (rr.o === -1 ? -1 : (trRand() < 0.5 ? 1 : -1));
+    if (!dirAllowed(rr, dir)) { continue; }
     var s = trRand() * rr.trLen;
     var q = roadAtDist(rr, dir, s);
     var off = laneOff(rr);
@@ -1385,12 +1576,35 @@ function updateTraffic(dt) {
     var pdx = S.car.x - tc.x, pdy = S.car.y - tc.y;
     var pAhead = pdx * sn + pdy * cs;
     if (pAhead > 0.5 && pAhead < 25.5 && Math.abs(pdx * cs - pdy * sn) < 2.0 && pAhead < leadD) { leadD = pAhead; }
+    // round 6: obey a signalised crossing ahead — stop at the stop line on red, go on green
+    var sigGap = 1e9, sigRed = 0, sigPh = 0;
+    var crossN = M.crossings || [];
+    for (var cj = 0; cj < crossN.length; cj++) {
+      var crN = crossN[cj];
+      if (!crN[2]) { continue; }
+      if (Math.abs(crN[0] - tc.x) > 44 || Math.abs(crN[1] - tc.y) > 44) { continue; }
+      var scN = roadDistAlong(tc.r, tc.dir, crN[0], crN[1]);      // distance along travel direction from the road start
+      if (scN <= tc.s + 0.5 || scN > tc.s + 34) { continue; }
+      var qN = roadAtDist(tc.r, tc.dir, scN);
+      if (Math.hypot(qN[0] - crN[0], qN[1] - crN[1]) > tc.r.w * 0.5 + 2.2) { continue; }
+      var phN = hsh(crN[0], crN[1], 51) * 22;
+      var stN = sigState(phN, S.t);
+      var gapN = (scN - 5.3 - CAR_HL - 0.4) - tc.s;            // car front at the stop line
+      if (gapN < sigGap) { sigGap = gapN; sigPh = phN; sigRed = (stN === 2 || (stN === 1 && gapN > 5)) ? 1 : 0; }
+    }
+    tc.sigRed = sigRed; tc.sigGap = sigGap < 1e8 ? sigGap : -1; tc.sigPh = sigPh;
     var want = tc.base;
     if (leadD < 7.5) { want = 0; }
     else if (leadD < 22) { want = tc.base * (leadD - 7.5) / 14.5; }
+    if (sigRed && sigGap > -3) {
+      var wantS = sigGap < 1.0 ? 0 : tc.base * Math.min(1, (sigGap - 1.0) / 11) * 0.92;
+      if (wantS < want) { want = wantS; }
+    }
     // brake a little harder when the gap is already short (e.g. the player cut in close ahead)
-    tc.v += (want - tc.v) * Math.min(1, dt * (want < tc.v && leadD < 9 ? 4.2 : 2.2));
+    tc.v += (want - tc.v) * Math.min(1, dt * ((want < tc.v && (leadD < 9 || (sigRed && sigGap < 9))) ? 4.2 : 2.2));
     if (tc.v < 0.02) { tc.v = 0; }
+    // do not creep past the stop line while red (creeping acceleration around v~0)
+    if (sigRed && sigGap < 1.0 && sigGap > -0.8) { tc.v = 0; }
     tc.s += tc.v * dt;
     if (tc.s >= tc.r.trLen) {
       // junction: pick a random onward road from the roads that meet at this end; dead end → U-turn
@@ -1409,7 +1623,12 @@ function updateTraffic(dt) {
         trafficPlace(tc);
         tc.blendT = 0.6;
       } else {
-        tc.s = tc.r.trLen; tc.turn = 1.6; tc.turnDur = 1.6; tc.turnFrom = tc.a; tc.v = 0;
+        if (tc.r.o) {
+          // one-way dead end: never U-turn against the arrow — wrap to the allowed start point
+          tc.dir = tc.r.o > 0 ? 1 : -1; tc.s = 0; tc.turn = 0; tc.v = Math.max(tc.v, 2); trafficPlace(tc);
+        } else {
+          tc.s = tc.r.trLen; tc.turn = 1.6; tc.turnDur = 1.6; tc.turnFrom = tc.a; tc.v = 0;
+        }
       }
     }
     if (tc.turn <= 0) { trafficPlace(tc); }
@@ -1945,6 +2164,17 @@ function OD_step(dt) {
   var offroad = !drivableSurface;
   c.onRoad = drivableSurface;
   c.road = (onRoad && nb.s.n) ? nb.s.n : '';
+  c.limit = onRoad ? roadLimit(nb.s) : 0;
+  // round 6: wrong-way warning when driving against a one-way street for 3+ s
+  var wwv = 0;
+  if (onRoad && nb.s.o && Math.abs(c.v) > 1.5) {
+    var wdx = nb.s.x2 - nb.s.x1, wdy = nb.s.y2 - nb.s.y1, wdl = Math.hypot(wdx, wdy) || 1;
+    var wdot = (Math.sin(c.a) * wdx + Math.cos(c.a) * wdy) / wdl * nb.s.o;
+    if (wdot < -0.25) { wwv = 1; }
+  }
+  if (wwv) { S.wrongT = (S.wrongT || 0) + dt; } else { S.wrongT = Math.max(0, (S.wrongT || 0) - dt * 2.5); }
+  if (S.wrongCd > 0) { S.wrongCd -= dt; }
+  if (S.wrongT >= 3 && !(S.wrongCd > 0)) { notice('일방통행 역주행입니다 · 돌아가세요', 2.2); S.wrongCd = 6; S.wrongT = 0; }
 
   // ---- physics ----
   var v = c.v;
@@ -3126,6 +3356,48 @@ function buildSignAtlases() {
       });
     })(lk);
   }
+  // round 6: one-way / no-entry / yield / roundabout direction sign faces (square plate with light metal border, like the speed circles)
+  A.add('oneway', 128, 112, function (g, w, h) {
+    g.fillStyle = '#eceae4'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#1e56a8'; g.fillRect(8, 8, w - 16, h - 16);
+    g.strokeStyle = '#ffffff'; g.lineWidth = 4; g.strokeRect(12, 12, w - 24, h - 24);
+    // white arrow pointing right (travel direction of the one-way)
+    g.fillStyle = '#ffffff';
+    g.fillRect(24, 48, 52, 16);
+    g.beginPath(); g.moveTo(70, 34); g.lineTo(104, 56); g.lineTo(70, 78); g.closePath(); g.fill();
+    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = '700 22px ' + FONT_KR; g.fillText('일방통행', w / 2, 24);
+  });
+  A.add('noentry', 128, 128, function (g, w, h) {
+    g.fillStyle = '#eceae4'; g.fillRect(0, 0, w, h);
+    g.beginPath(); g.arc(64, 64, 52, 0, 6.283); g.fillStyle = '#d42a24'; g.fill();
+    g.fillStyle = '#ffffff'; g.fillRect(22, 54, 84, 20);
+    g.strokeStyle = '#ffffff'; g.lineWidth = 5; g.beginPath(); g.arc(64, 64, 52, 0, 6.283); g.stroke();
+  });
+  A.add('yield', 128, 128, function (g, w, h) {
+    g.fillStyle = '#eceae4'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#d42a24'; g.beginPath(); g.moveTo(10, 16); g.lineTo(118, 16); g.lineTo(64, 116); g.closePath(); g.fill();
+    g.fillStyle = '#ffffff'; g.beginPath(); g.moveTo(34, 30); g.lineTo(94, 30); g.lineTo(64, 88); g.closePath(); g.fill();
+    g.fillStyle = '#d42a24'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '800 22px ' + FONT_KR; g.fillText('양보', 64, 44);
+  });
+  A.add('roundabout', 128, 128, function (g, w, h) {
+    g.fillStyle = '#eceae4'; g.fillRect(0, 0, w, h);
+    g.beginPath(); g.arc(64, 64, 52, 0, 6.283); g.fillStyle = '#1e56a8'; g.fill();
+    g.strokeStyle = '#ffffff'; g.lineWidth = 5; g.beginPath(); g.arc(64, 64, 52, 0, 6.283); g.stroke();
+    // three curved arrows turning counter-clockwise around the centre
+    g.strokeStyle = '#ffffff'; g.lineWidth = 9; g.lineCap = 'round';
+    for (var q3 = 0; q3 < 3; q3++) {
+      var a01 = q3 * 2.094 - 0.5, a11 = a01 + 1.35;
+      g.beginPath(); g.arc(64, 64, 30, a01, a11); g.stroke();
+      var hx3 = 64 + Math.cos(a11) * 30, hy3 = 64 + Math.sin(a11) * 30;
+      var tgx = -Math.sin(a11), tgy = Math.cos(a11), nrx = Math.cos(a11), nry = Math.sin(a11);
+      g.fillStyle = '#ffffff'; g.beginPath();
+      g.moveTo(hx3 + tgx * 16, hy3 + tgy * 16);
+      g.lineTo(hx3 + nrx * 13, hy3 + nry * 13);
+      g.lineTo(hx3 - nrx * 13, hy3 - nry * 13);
+      g.closePath(); g.fill();
+    }
+  });
   // landmark plates: blue panel white name
   var lms = {};
   for (i = 0; i < landmarkSigns.length; i++) { lms[landmarkSigns[i].n] = 1; }
@@ -3654,7 +3926,7 @@ function areaColor(t) {
   if (t === 'ped') { return '#b7b1a4'; }
   if (t === 'park' || t === 'wood' || t === 'green') { return '#6d8759'; }
   if (t === 'pitch') { return '#7b8a62'; }
-  if (t === 'parking') { return '#606266'; }
+  if (t === 'parking') { return '#86878a'; }
   if (t === 'lu:residential') { return '#8b9474'; }
   if (t === 'lu:commercial') { return '#8f8a82'; }
   if (t === 'lu:retail') { return '#8f8a82'; }
@@ -3699,6 +3971,9 @@ function buildAreas() {
    ROADS, SIDEWALKS, MARKINGS
    ========================================================================================= */
 function roadBaseColor(r) {
+  if (r.pk) { return r.seed < 0.5 ? '#8e8f92' : '#929396'; }     // parking aisle: bright asphalt / concrete
+  if (r.al) { return '#6c6d70'; }                                // alley: plain darker asphalt
+  if (r.tn) { return '#55575b'; }                                // tunnel interior roadway
   if (r.b) { return '#5a5b5f'; }
   if (r.c === 'service' || r.c === 'track') { return '#636468'; }
   if (r.c === 'pedestrian') { return '#8f8b82'; }
@@ -3707,7 +3982,10 @@ function roadBaseColor(r) {
 }
 function roadY(r) {
   var y = 0.06;
-  if (r.b) { y = 0.074; }
+  if (r.pk) { y = 0.052; }
+  else if (r.al) { y = 0.048; }
+  else if (r.tn) { y = 0.058; }
+  else if (r.b) { y = 0.074; }
   else if (r.c === 'service' || r.c === 'track') { y = 0.050; }
   else if (r.c === 'pedestrian' || r.c === 'living_street') { y = 0.054; }
   else if (r.c === 'primary' || r.c === 'primary_link' || r.c === 'trunk') { y = 0.070; }
@@ -3729,18 +4007,65 @@ function buildRoads() {
   var m = g.toMesh(matA, false, true);
   addToScene(m); W3.mats.road = matA;
 
-  // sidewalks + kerbs
+  // sidewalks + kerbs (round 6: any sidewalk/kerb quad touching a roundabout zone is dropped, so sidewalks never cross the ring)
   var texS = texSidewalk();
   var gs = new Geo(), gk = new Geo();
+  var rbsW = M.roundabouts || [];
   for (var j = 0; j < roads.length; j++) {
     var rd = roads[j];
     if (!(rd.sw > 0.05)) { continue; }
     var y = 0.145;
     var col = tint3('#d6d1c6', 0.94 + (rd.seed || 0) * 0.1);
-    ribbon(gs, rd.pts, rd.w / 2 + rd.sw, rd.w / 2, y, 1 / 2, 1 / 2, col);
-    ribbon(gs, rd.pts, -rd.w / 2, -rd.w / 2 - rd.sw, y, 1 / 2, 1 / 2, col);
-    curbFace(gk, rd.pts, rd.w / 2, roadY(rd), y, C3('#a9a49a'));
-    curbFace(gk, rd.pts, -rd.w / 2, roadY(rd), y, C3('#a9a49a'));
+    var pS = rd.pts, nS = pS.length >> 1;
+    var blocked = new Array(Math.max(0, nS - 1));
+    var offA = rd.w / 2 + rd.sw, offB = rd.w / 2;
+    var cornerAt = function (ii, off) {
+      var i0 = ii > 0 ? ii - 1 : 0, i1 = ii < nS - 1 ? ii + 1 : nS - 1;
+      var tx = pS[i1 * 2] - pS[i0 * 2], ty = pS[i1 * 2 + 1] - pS[i0 * 2 + 1], l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
+      return [pS[ii * 2] - ty * off, pS[ii * 2 + 1] + tx * off];
+    };
+    for (var i2 = 0; i2 < nS - 1; i2++) {
+      blocked[i2] = false;
+      var cs = [cornerAt(i2, offA), cornerAt(i2, offB), cornerAt(i2, -offA), cornerAt(i2, -offB), cornerAt(i2 + 1, offA), cornerAt(i2 + 1, offB), cornerAt(i2 + 1, -offA), cornerAt(i2 + 1, -offB)];
+      // 1) never inside a roundabout zone (sidewalks must not cross the ring)
+      for (var q = 0; q < rbsW.length && !blocked[i2]; q++) {
+        for (var c2 = 0; c2 < 8; c2++) {
+          if (Math.hypot(cs[c2][0] - rbsW[q].x, cs[c2][1] - rbsW[q].y) < rbsW[q].ro + 0.6) { blocked[i2] = true; break; }
+        }
+      }
+      // 2) never on another road's carriageway (e.g. the sidewalk between the two carriageways of a divided avenue)
+      for (var c3 = 0; c3 < 8 && !blocked[i2]; c3++) {
+        var qx = cs[c3][0], qy = cs[c3][1];
+        var ci2 = Math.floor(qx / CELL), cj2 = Math.floor(qy / CELL);
+        for (var gx2 = ci2 - 1; gx2 <= ci2 + 1 && !blocked[i2]; gx2++) {
+          for (var gy2 = cj2 - 1; gy2 <= cj2 + 1 && !blocked[i2]; gy2++) {
+            var arr2 = getGrid(segGrid, gx2, gy2); if (!arr2) { continue; }
+            for (var ai2 = 0; ai2 < arr2.length; ai2++) {
+              var sg2 = arr2[ai2]; if (sg2.ri === rd.i) { continue; }
+              if (sg2.c === 'service' || sg2.c === 'track' || sg2.c === 'pedestrian' || sg2.pk || sg2.al) { continue; }
+              var dx2 = sg2.x2 - sg2.x1, dy2 = sg2.y2 - sg2.y1, l22 = dx2 * dx2 + dy2 * dy2;
+              var t2 = l22 > 1e-6 ? clamp(((qx - sg2.x1) * dx2 + (qy - sg2.y1) * dy2) / l22, 0, 1) : 0;
+              if (Math.hypot(qx - (sg2.x1 + dx2 * t2), qy - (sg2.y1 + dy2 * t2)) < sg2.w / 2 + 0.15) { blocked[i2] = true; break; }
+            }
+          }
+        }
+      }
+    }
+    var sk = blocked ? function (k) { return blocked[k]; } : null;
+    ribbon(gs, rd.pts, rd.w / 2 + rd.sw, rd.w / 2, y, 1 / 2, 1 / 2, col, sk);
+    ribbon(gs, rd.pts, -rd.w / 2, -rd.w / 2 - rd.sw, y, 1 / 2, 1 / 2, col, sk);
+    var yk0 = roadY(rd), kerbCol = C3('#a9a49a');
+    for (var sideK = -1; sideK <= 1; sideK += 2) {
+      var offK = sideK * rd.w / 2;
+      for (var i3 = 0; i3 < nS - 1; i3++) {
+        if (blocked && blocked[i3]) { continue; }
+        var k0 = i3 > 0 ? i3 - 1 : 0, k1 = i3 < nS - 1 ? i3 + 1 : nS - 1;
+        var ktx = pS[k1 * 2] - pS[k0 * 2], kty = pS[k1 * 2 + 1] - pS[k0 * 2 + 1], kl = Math.hypot(ktx, kty) || 1; ktx /= kl; kty /= kl;
+        var kax = pS[i3 * 2] - kty * offK, kay = pS[i3 * 2 + 1] + ktx * offK;
+        var kbx = pS[(i3 + 1) * 2] - kty * offK, kby = pS[(i3 + 1) * 2 + 1] + ktx * offK;
+        gk.quad([kax, yk0, -kay], [kbx, yk0, -kby], [kbx, y, -kby], [kax, y, -kay], null, kerbCol);
+      }
+    }
   }
   var matS = new THREE.MeshLambertMaterial({ map: texS, vertexColors: true, side: THREE.DoubleSide });
   applyGroundFade(matS, 11, 34, 0.80);
@@ -3778,12 +4103,12 @@ function buildRoadDetails(texA) {
   }
   for (var i = 0; i < roads.length; i++) {
     var r = roads[i];
-    if (r.b || r.c === 'service' || r.c === 'track' || r.c === 'pedestrian' || r.w < 5.5) { continue; }
+    if (r.b || r.pk || r.al || r.c === 'service' || r.c === 'track' || r.c === 'pedestrian' || r.w < 5.5) { continue; }
     var y0 = roadY(r);
     var base = C3(roadBaseColor(r));
     var pts = r.pts, n = pts.length >> 1;
-    // 1) wheel tracks: two slightly darker bands per lane
-    var lanes = Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
+    // 1) wheel tracks: two slightly darker bands per lane (round 6: real lane count)
+    var lanes = r.ln || Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
     var trA = tint3Arr(base, 0.86), trB = tint3Arr(base, 0.82);
     for (var ln = 0; ln < lanes; ln++) {
       var off = -r.w / 2 + (ln + 0.5) * r.w / lanes;
@@ -3884,6 +4209,7 @@ function buildMarkings() {
   var g = new Geo();       // white / yellow paint, vertex colours
   var colY = C3('#dcb73a'), colW = C3('#cbc8be'), colD = C3('#c3c0b6');
   var i, j;
+  W3.stats.laneArrows = 0; W3.stats.crossingBars = 0; W3.stats.crossingLines = 0; W3.stats.parkingStalls = 0;
   function paintTape(ax, ay, bx, by, w, y, col) {
     if (!isFinite(ax + ay + bx + by)) { return; }
     var dx = bx - ax, dy = by - ay, l = Math.hypot(dx, dy); if (l < 1e-3) { return; }
@@ -3897,97 +4223,434 @@ function buildMarkings() {
     var c0 = [col[0] * f0, col[1] * f0, col[2] * f0], c1 = [col[0] * f1, col[1] * f1, col[2] * f1];
     g.quad(a, b, c, d, null, [c0, c0, c1, c1], [0, 1, 0]);
   }
-  function polyQuad(p) {
+  function polyQuad(p, y) {
     // p: [x0,y0, x1,y1, x2,y2, x3,y3] map coords
-    var pts = [[p[0], 0.094, -p[1]], [p[2], 0.094, -p[3]], [p[4], 0.094, -p[5]], [p[6], 0.094, -p[7]]];
+    var yy = y === undefined ? 0.094 : y;
+    var pts = [[p[0], yy, -p[1]], [p[2], yy, -p[3]], [p[4], yy, -p[5]], [p[6], yy, -p[7]]];
     g.quad(pts[0], pts[1], pts[2], pts[3], null, colW, [0, 1, 0]);
   }
+  function segNear(x, y, maxD, allowRk) {
+    var ci = Math.floor(x / CELL), cj = Math.floor(y / CELL), best = null, bd = 1e9;
+    for (var gx = ci - 1; gx <= ci + 1; gx++) {
+      for (var gy = cj - 1; gy <= cj + 1; gy++) {
+        var arr = getGrid(segGrid, gx, gy); if (!arr) { continue; }
+        for (var ai = 0; ai < arr.length; ai++) {
+          var s = arr[ai];
+          if (s.c === 'track' || s.c === 'pedestrian' || s.pk || s.al) { continue; }
+          if (s.rk && !allowRk) { continue; }
+          var dx = s.x2 - s.x1, dy = s.y2 - s.y1, l2 = dx * dx + dy * dy;
+          var t = l2 > 1e-6 ? clamp(((x - s.x1) * dx + (y - s.y1) * dy) / l2, 0, 1) : 0;
+          var qx = s.x1 + dx * t, qy = s.y1 + dy * t, d = Math.hypot(x - qx, y - qy);
+          if (d < bd) { bd = d; best = { d: d, s: s, qx: qx, qy: qy, tx: dx / (Math.sqrt(l2) || 1), ty: dy / (Math.sqrt(l2) || 1) }; }
+        }
+      }
+    }
+    return (best && bd <= maxD) ? best : null;
+  }
+  function onOtherRoad(x, y, ri) {
+    var ci = Math.floor(x / CELL), cj = Math.floor(y / CELL);
+    for (var gx = ci - 1; gx <= ci + 1; gx++) {
+      for (var gy = cj - 1; gy <= cj + 1; gy++) {
+        var arr = getGrid(segGrid, gx, gy); if (!arr) { continue; }
+        for (var ai = 0; ai < arr.length; ai++) {
+          var s = arr[ai]; if (s.ri === ri) { continue; }
+          var dx = s.x2 - s.x1, dy = s.y2 - s.y1, l2 = dx * dx + dy * dy;
+          var t = l2 > 1e-6 ? clamp(((x - s.x1) * dx + (y - s.y1) * dy) / l2, 0, 1) : 0;
+          if (Math.hypot(x - (s.x1 + dx * t), y - (s.y1 + dy * t)) <= s.w / 2 + 0.25) { return true; }
+        }
+      }
+    }
+    return false;
+  }
+
+  /* ---- road paint: edge lines; centre line (1 lane/dir = dashed yellow, 2+ = double solid); white lane dividers ---- */
   for (i = 0; i < roads.length; i++) {
     var r = roads[i];
+    if (r.rk) { continue; }                     // roundabout ring: circles drawn below
+    if (r.pk || r.al) { continue; }             // parking aisles / alleys: no road markings
     var pts = r.pts, n = pts.length >> 1;
-    var main = (r.c === 'primary' || r.c === 'secondary' || r.c === 'tertiary' || r.c === 'primary_link' || r.c === 'secondary_link' || r.c === 'tertiary_link');
     // edge lines
-    if (r.c !== 'service' && r.c !== 'track' && r.c !== 'pedestrian' && !r.b && r.w >= 5) {
+    if (r.c !== 'service' && r.c !== 'track' && r.c !== 'pedestrian' && !r.b && !r.tn && r.w >= 5) {
       for (var side = -1; side <= 1; side += 2) {
         var runs = edgeRuns(r, side);
-        for (var ri = 0; ri < runs.length; ri++) {
-          var run = runs[ri];
+        for (var ri2 = 0; ri2 < runs.length; ri2++) {
+          var run = runs[ri2];
           for (var k = 0; k + 3 < run.length; k += 4) { paintTape(run[k], run[k + 1], run[k + 2], run[k + 3], 0.16, 0.092, colD); }
         }
       }
     }
     // centre / lane lines
     if (r.w >= 5.6 && r.c !== 'pedestrian' && r.c !== 'service' && r.c !== 'track' && !r.b) {
-      var lanes = Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
+      var lanes = r.ln || Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
       var gaps = roadGaps(r);
+      var perDir = r.o ? lanes : Math.max(1, Math.floor(lanes / 2));
+      var laneW = r.o ? (r.w - 0.8) / lanes : (r.w - 1.4) / (perDir * 2);
+      var divOffs = [], kk;
+      if (r.o) { for (kk = 1; kk < lanes; kk++) { divOffs.push(-r.w / 2 + 0.4 + kk * laneW); } }
+      else if (perDir >= 2) { for (kk = 1; kk < perDir; kk++) { divOffs.push(0.7 + kk * laneW); divOffs.push(-(0.7 + kk * laneW)); } }
       for (j = 0; j < n - 1; j++) {
         if (r.skipC && r.skipC[j]) { continue; }
         var x1 = pts[2 * j], y1 = pts[2 * j + 1], x2 = pts[2 * j + 2], y2 = pts[2 * j + 3];
         var dl = Math.hypot(x2 - x1, y2 - y1); if (dl < 0.5) { continue; }
         var tx = (x2 - x1) / dl, ty = (y2 - y1) / dl;
-        (function (x1, y1, tx, ty, dl, r, lanes) {
+        (function (x1, y1, tx, ty, dl, r, lanes, perDir, divOffs) {
           segVisible(gaps[j], function (ta, tb) {
             var ax = x1 + tx * dl * ta, ay = y1 + ty * dl * ta, bx = x1 + tx * dl * tb, by = y1 + ty * dl * tb;
+            var runLen = dl * (tb - ta);
             if (!r.o) {
-              for (var sgn = -1; sgn <= 1; sgn += 2) {
-                var ox = -ty * 0.13 * sgn, oy = tx * 0.13 * sgn;
-                paintTape(ax + ox, ay + oy, bx + ox, by + oy, 0.12, 0.094, colY);
-              }
-            } else if (lanes >= 2) {
-              var runLen = dl * (tb - ta);
-              for (var ln = 1; ln < lanes; ln++) {
-                var off = -r.w / 2 + ln * r.w / lanes;
-                var ox2 = -ty * off, oy2 = tx * off;
-                // 3 m dash / 5 m gap along the run
+              if (perDir <= 1) {
+                // 1 lane each way: dashed yellow centre line (3 m dash / 3 m gap)
                 var s = 0;
                 while (s < runLen) {
                   var e = Math.min(runLen, s + 3.0);
-                  paintTape(ax + (bx - ax) * (s / runLen) + ox2, ay + (by - ay) * (s / runLen) + oy2, ax + (bx - ax) * (e / runLen) + ox2, ay + (by - ay) * (e / runLen) + oy2, 0.13, 0.093, colW);
-                  s += 8.0;
+                  paintTape(ax + (bx - ax) * (s / runLen), ay + (by - ay) * (s / runLen), ax + (bx - ax) * (e / runLen), ay + (by - ay) * (e / runLen), 0.13, 0.094, colY);
+                  s += 6.0;
+                }
+              } else {
+                for (var sgn = -1; sgn <= 1; sgn += 2) {
+                  var ox = -ty * 0.13 * sgn, oy = tx * 0.13 * sgn;
+                  paintTape(ax + ox, ay + oy, bx + ox, by + oy, 0.12, 0.094, colY);
                 }
               }
             }
+            // white dashed lane dividers (3 m dash / 5 m gap)
+            for (var di = 0; di < divOffs.length; di++) {
+              var off = divOffs[di], ox2 = -ty * off, oy2 = tx * off;
+              var s2 = 0;
+              while (s2 < runLen) {
+                var e2 = Math.min(runLen, s2 + 3.0);
+                paintTape(ax + (bx - ax) * (s2 / runLen) + ox2, ay + (by - ay) * (s2 / runLen) + oy2, ax + (bx - ax) * (e2 / runLen) + ox2, ay + (by - ay) * (e2 / runLen) + oy2, 0.13, 0.093, colW);
+                s2 += 8.0;
+              }
+            }
           });
-        })(x1, y1, tx, ty, dl, r, lanes);
+        })(x1, y1, tx, ty, dl, r, lanes, perDir, divOffs);
       }
     }
   }
-  // crosswalks + stop lines (same rule as round 6)
+
+  /* ---- zebra crossings from the real footway=crossing lines (140) ---- */
+  var drawnCross = [];
+  function zebra(cx0, cy0, bdx, bdy, wdx, wdy, span, yC, seedI) {
+    var barLen = 4.0, barW = 0.5, pitch = 1.0;
+    var nbars = Math.max(2, Math.floor((span - 0.1) / pitch));
+    var startU = -(nbars * pitch - (pitch - barW)) / 2;
+    for (var bj = 0; bj < nbars; bj++) {
+      var u0 = startU + bj * pitch, u1 = u0 + barW, hl = barLen / 2;
+      var ax = cx0 + wdx * u0 - bdx * hl, ay = cy0 + wdy * u0 - bdy * hl;
+      var bx = cx0 + wdx * u0 + bdx * hl, by = cy0 + wdy * u0 + bdy * hl;
+      var cx2 = cx0 + wdx * u1 + bdx * hl, cy2 = cy0 + wdy * u1 + bdy * hl;
+      var dx2 = cx0 + wdx * u1 - bdx * hl, dy2 = cy0 + wdy * u1 - bdy * hl;
+      var cwf = 0.80 + rnd1(seedI * 7.1 + bj * 3.3) * 0.20;
+      if (rnd1(seedI * 2.9 + bj * 5.7) < 0.12) { cwf *= 0.72; }
+      var cwC = [colW[0] * cwf, colW[1] * cwf, colW[2] * cwf];
+      g.quad([ax, yC, -ay], [bx, yC, -by], [cx2, yC, -cy2], [dx2, yC, -dy2], null, cwC, [0, 1, 0]);
+    }
+    W3.stats.crossingBars += nbars;
+  }
+  var cLines = M.crossingLines || [];
+  for (var cli = 0; cli < cLines.length; cli++) {
+    var cl = cLines[cli];
+    if (cl.u) { continue; }                      // unmarked crossing: no zebra paint
+    var cp = cl.p, cn = cp.length >> 1;
+    if (cn < 2) { continue; }
+    var mx = 0, my = 0;
+    for (j = 0; j < cn; j++) { mx += cp[2 * j]; my += cp[2 * j + 1]; }
+    mx /= cn; my /= cn;
+    var nb = segNear(mx, my, 12, false);
+    if (!nb) { continue; }
+    var wdx = cp[2 * cn - 2] - cp[0], wdy = cp[2 * cn - 1] - cp[1];
+    var wl = Math.hypot(wdx, wdy) || 1; wdx /= wl; wdy /= wl;
+    // clip the walking line to the carriageway strip (across offset within ±w/2)
+    var nx0 = nb.ty, ny0 = -nb.tx;
+    var clip = [], span = 0;
+    for (j = 0; j < cn; j++) {
+      var px = cp[2 * j], py = cp[2 * j + 1];
+      var u = (px - nb.qx) * nx0 + (py - nb.qy) * ny0;
+      if (Math.abs(u) <= nb.s.w / 2 - 0.25) { clip.push([px, py]); }
+    }
+    if (clip.length < 2) {
+      var p0x = cp[0], p0y = cp[1], p1x = cp[2 * cn - 2], p1y = cp[2 * cn - 1];
+      var uA = (p0x - nb.qx) * nx0 + (p0y - nb.qy) * ny0, uB = (p1x - nb.qx) * nx0 + (p1y - nb.qy) * ny0;
+      var lim = nb.s.w / 2 - 0.3;
+      if ((uA > lim && uB > lim) || (uA < -lim && uB < -lim)) { continue; }
+      var t0 = 0, t1 = 1;
+      if (uA < -lim) { t0 = (-lim - uA) / (uB - uA); } else if (uA > lim) { t0 = (lim - uA) / (uB - uA); }
+      if (uB < -lim) { t1 = (-lim - uA) / (uB - uA); } else if (uB > lim) { t1 = (lim - uA) / (uB - uA); }
+      if (t1 < t0) { var tt0 = t0; t0 = t1; t1 = tt0; }
+      clip = [[p0x + (p1x - p0x) * t0, p0y + (p1y - p0y) * t0], [p0x + (p1x - p0x) * t1, p0y + (p1y - p0y) * t1]];
+    }
+    var cxm = 0, cym = 0;
+    for (j = 0; j < clip.length; j++) { cxm += clip[j][0]; cym += clip[j][1]; }
+    cxm /= clip.length; cym /= clip.length;
+    for (j = 0; j + 1 < clip.length; j++) { span += Math.hypot(clip[j + 1][0] - clip[j][0], clip[j + 1][1] - clip[j][1]); }
+    span = Math.min(span, nb.s.w - 0.5);
+    // bar axis = road tangent made perpendicular to the walking direction
+    var bdx = nb.tx - (nb.tx * wdx + nb.ty * wdy) * wdx, bdy = nb.ty - (nb.tx * wdx + nb.ty * wdy) * wdy;
+    var bl = Math.hypot(bdx, bdy);
+    if (bl < 0.4) { bdx = nb.tx; bdy = nb.ty; bl = 1; }
+    bdx /= bl; bdy /= bl;
+    var cwdx = clip[clip.length - 1][0] - clip[0][0], cwdy = clip[clip.length - 1][1] - clip[0][1];
+    var cwl = Math.hypot(cwdx, cwdy) || 1; wdx = cwdx / cwl; wdy = cwdy / cwl;
+    if (span >= 1.2) {
+      zebra(cxm, cym, bdx, bdy, wdx, wdy, span, roadY(nb.s) + 0.014, cli + 3);
+      drawnCross.push([cxm, cym]);
+      W3.stats.crossingLines++;
+    }
+  }
+  /* node crossings with no crossing line nearby keep the round-6 rule (clipped to the carriageway) */
   for (i = 0; i < M.crossings.length; i++) {
     var cr = M.crossings[i];
-    var nb = nearestSeg(cr[0], cr[1], 1);
-    if (!nb || nb.d > 16) { continue; }
-    var tx = nb.tx, ty = nb.ty, nx = ty, ny = -tx;
-    var w = Math.min(nb.s.w, 22);
-    var barLen = 4.0, barW = 0.5, pitch = 1.0;
-    var nbars = Math.max(2, Math.floor((w - 0.8) / pitch));
-    var startU = -(nbars * pitch - (pitch - barW)) / 2;
-    var colX = nb.qx, colY = nb.qy;
-    var yC = roadY(nb.s) + 0.012;
-    for (j = 0; j < nbars; j++) {
-      var u0 = startU + j * pitch, u1 = u0 + barW;
-      var ax = colX + tx * (-barLen / 2) + nx * u0, ay = colY + ty * (-barLen / 2) + ny * u0;
-      var bx = colX + tx * (-barLen / 2) + nx * u1, by = colY + ty * (-barLen / 2) + ny * u1;
-      var cxx = colX + tx * (barLen / 2) + nx * u1, cyy = colY + ty * (barLen / 2) + ny * u1;
-      var dxx = colX + tx * (barLen / 2) + nx * u0, dyy = colY + ty * (barLen / 2) + ny * u0;
-      var cwf = 0.80 + rnd1(i * 7.1 + j * 3.3) * 0.20;
-      if (rnd1(i * 2.9 + j * 5.7) < 0.12) { cwf *= 0.72; }
-      var cwC = [colW[0] * cwf, colW[1] * cwf, colW[2] * cwf];
-      g.quad([ax, yC, -ay], [bx, yC, -by], [cxx, yC, -cyy], [dxx, yC, -dyy], null, cwC, [0, 1, 0]);
+    var covered = false;
+    for (var dc = 0; dc < drawnCross.length; dc++) { if (Math.hypot(drawnCross[dc][0] - cr[0], drawnCross[dc][1] - cr[1]) < 7.5) { covered = true; break; } }
+    if (covered) { continue; }
+    var nb2 = segNear(cr[0], cr[1], 16, false);
+    if (!nb2) { continue; }
+    var w2 = Math.min(nb2.s.w, 22);
+    var tpx = cr[0] - nb2.qx, tpy = cr[1] - nb2.qy;
+    var along = clamp(tpx * nb2.tx + tpy * nb2.ty, -(w2 / 2), (w2 / 2));
+    var ccx = nb2.qx + nb2.tx * along, ccy = nb2.qy + nb2.ty * along;
+    var nbx = nb2.ty, nby = -nb2.tx;
+    zebra(ccx, ccy, nb2.tx, nb2.ty, nbx, nby, w2 - 0.6, roadY(nb2.s) + 0.014, i + 1);
+  }
+  /* stop lines at signalised crossings + lane arrows (2+ lanes per direction; positions approximated) */
+  function paintArrow(bx0, by0, hx, hy, rx, ry, kind, y) {
+    function P(u, v) { return [bx0 + hx * u + rx * v, y, -(by0 + hy * u + ry * v)]; }
+    function Q(u0, v0, u1, v1, u2, v2, u3, v3) { g.quad(P(u0, v0), P(u1, v1), P(u2, v2), P(u3, v3), null, colW, [0, 1, 0]); }
+    function T(u0, v0, u1, v1, u2, v2) { g.tri(P(u0, v0), P(u1, v1), P(u2, v2), null, colW, [0, 1, 0]); }
+    var hl = 1.3;
+    if (kind === 'straight') {
+      Q(-hl, -0.085, -hl, 0.085, 0.5, 0.085, 0.5, -0.085);
+      T(0.5, -0.36, 0.5, 0.36, hl, 0);
+    } else {
+      Q(-hl, -0.085, -hl, 0.085, 0.05, 0.085, 0.05, -0.085);
+      Q(0.05, 0.085, 0.05, -0.085, 0.58, -0.52, 0.76, -0.38);
+      T(0.46, -0.84, 0.98, -0.90, 0.58, -0.30);
     }
-    if (cr[2]) {
-      var slOff = 4.0 + 1.3;
-      for (var sd = -1; sd <= 1; sd += 2) {
-        polyQuad([colX + tx * slOff * sd + nx * (-w / 2), colY + ty * slOff * sd + ny * (-w / 2),
-          colX + tx * (slOff - 0.45) * sd + nx * (-w / 2), colY + ty * (slOff - 0.45) * sd + ny * (-w / 2),
-          colX + tx * (slOff - 0.45) * sd + nx * (w / 2), colY + ty * (slOff - 0.45) * sd + ny * (w / 2),
-          colX + tx * slOff * sd + nx * (w / 2), colY + ty * slOff * sd + ny * (w / 2)]);
+  }
+  for (i = 0; i < M.crossings.length; i++) {
+    var crs = M.crossings[i];
+    if (!crs[2]) { continue; }
+    var nbS = segNear(crs[0], crs[1], 16, false);
+    if (!nbS) { continue; }
+    var txS = nbS.tx, tyS = nbS.ty, nxS = tyS, nyS = -txS;
+    var wS = Math.min(nbS.s.w, 22);
+    var colX = nbS.qx, colY = nbS.qy;
+    var slOff = 4.0 + 1.3;
+    for (var sds = -1; sds <= 1; sds += 2) {
+      // round 6: on a one-way carriageway only the allowed approach side gets a stop line / arrows
+      if (nbS.s.o && (-sds) !== nbS.s.o) { continue; }
+      polyQuad([colX + txS * slOff * sds + nxS * (-wS / 2), colY + tyS * slOff * sds + nyS * (-wS / 2),
+        colX + txS * (slOff - 0.45) * sds + nxS * (-wS / 2), colY + tyS * (slOff - 0.45) * sds + nyS * (-wS / 2),
+        colX + txS * (slOff - 0.45) * sds + nxS * (wS / 2), colY + tyS * (slOff - 0.45) * sds + nyS * (wS / 2),
+        colX + txS * slOff * sds + nxS * (wS / 2), colY + tyS * slOff * sds + nyS * (wS / 2)]);
+    }
+    var lnS = nbS.s.ln || 2;
+    var perS = nbS.s.o ? lnS : Math.max(1, Math.floor(lnS / 2));
+    if (perS >= 2 && nbS.s.w >= 10.0 && nbS.s.c !== 'service') {
+      var laneWS = nbS.s.o ? (nbS.s.w - 0.8) / lnS : (nbS.s.w - 1.4) / (perS * 2);
+      for (var sda = -1; sda <= 1; sda += 2) {
+        if (nbS.s.o && (-sda) !== nbS.s.o) { continue; }
+        var hxa = -sda * txS, hya = -sda * tyS, rxa = hya, rya = -hxa;
+        var dCA = slOff + 4.3, ax0 = colX + txS * dCA * sda, ay0 = colY + tyS * dCA * sda;
+        for (var la = 0; la < perS; la++) {
+          // two-way: lane 0 nearest the centre line (left-turn lane); one-way: lanes span the full width, lane 0 at the left edge
+          var loffa = nbS.s.o ? -((nbS.s.w - 0.8) / 2 - laneWS * (la + 0.5)) : (0.7 + laneWS * (la + 0.5));
+          var axa = ax0 + rxa * loffa, aya = ay0 + rya * loffa;
+          paintArrow(axa, aya, hxa, hya, rxa, rya, la === 0 ? 'left' : 'straight', roadY(nbS.s) + 0.016);
+          W3.stats.laneArrows++;
+        }
       }
     }
   }
+
+  /* ---- roundabout ring paint: dashed lane divider circle + edge circles + entry yield dashes ---- */
+  var rbsP = M.roundabouts || [];
+  for (var rbp = 0; rbp < rbsP.length; rbp++) {
+    var rb = rbsP[rbp];
+    var nDash = Math.max(12, Math.round(2 * Math.PI * rb.rc / 4.0));
+    for (var kd = 0; kd < nDash; kd++) {
+      var a0 = 2 * Math.PI * kd / nDash, a1 = a0 + (2 * Math.PI / nDash) * 0.5;
+      paintTape(rb.x + Math.cos(a0) * rb.rc, rb.y + Math.sin(a0) * rb.rc, rb.x + Math.cos(a1) * rb.rc, rb.y + Math.sin(a1) * rb.rc, 0.13, 0.094, colW);
+    }
+    var nEdge = 40;
+    for (var ke = 0; ke < nEdge; ke++) {
+      var b0 = 2 * Math.PI * ke / nEdge, b1 = 2 * Math.PI * (ke + 1) / nEdge;
+      paintTape(rb.x + Math.cos(b0) * rb.ro, rb.y + Math.sin(b0) * rb.ro, rb.x + Math.cos(b1) * rb.ro, rb.y + Math.sin(b1) * rb.ro, 0.15, 0.092, colD);
+      var rinE = rb.ri + 0.28;
+      paintTape(rb.x + Math.cos(b0) * rinE, rb.y + Math.sin(b0) * rinE, rb.x + Math.cos(b1) * rinE, rb.y + Math.sin(b1) * rinE, 0.15, 0.092, colD);
+    }
+  }
+  for (var yi = 0; yi < yieldLocs.length; yi++) {
+    var yl = yieldLocs[yi];
+    var rvx = yl.uy, rvy = -yl.ux;
+    for (var od = 0.4; od < yl.w / 2 - 0.1; od += 0.85) {
+      var qx = yl.x + rvx * od, qy = yl.y + rvy * od;
+      paintTape(qx - rvx * 0.2, qy - rvy * 0.2, qx + rvx * 0.2, qy + rvy * 0.2, 0.45, 0.094, colW);
+    }
+  }
+
+  /* ---- parking aisles: white stall dividers (approx 2.5 x 5.0 m) on both sides where the ground is clear ---- */
+  for (i = 0; i < roads.length; i++) {
+    var rpk = roads[i];
+    if (!rpk.pk) { continue; }
+    var pp = rpk.pts, np = pp.length >> 1, acc = 0;
+    for (j = 0; j < np - 1; j++) {
+      var axp = pp[2 * j], ayp = pp[2 * j + 1], bxp = pp[2 * j + 2], byp = pp[2 * j + 3];
+      var dlp = Math.hypot(bxp - axp, byp - ayp); if (dlp < 0.5) { continue; }
+      var txp = (bxp - axp) / dlp, typ = (byp - ayp) / dlp, nxp = -typ, nyp = txp;
+      var dstart = (2.5 - (acc % 2.5)) % 2.5;
+      for (var dp = dstart; dp <= dlp + 0.01; dp += 2.5) {
+        var sx = axp + txp * dp, sy = ayp + typ * dp;
+        for (var sdP = -1; sdP <= 1; sdP += 2) {
+          var e0x = sx + nxp * sdP * (rpk.w / 2 + 0.12), e0y = sy + nyp * sdP * (rpk.w / 2 + 0.12);
+          var e1x = sx + nxp * sdP * (rpk.w / 2 + 5.0), e1y = sy + nyp * sdP * (rpk.w / 2 + 5.0);
+          var okP = true;
+          for (var sp3 = 0; sp3 <= 2; sp3++) {
+            var tq = sp3 / 2, qxp = e0x + (e1x - e0x) * tq, qyp = e0y + (e1y - e0y) * tq;
+            if (onOtherRoad(qxp, qyp, rpk.i) || inBuilding(qxp, qyp) || inWater(qxp, qyp) || bldAt(qxp, qyp, 0.1).length) { okP = false; break; }
+            if (sp3 === 2 && inDrivableArea(qxp, qyp) !== 'parking') { okP = false; break; }
+          }
+          if (!okP) { continue; }
+          paintTape(e0x, e0y, e1x, e1y, 0.10, 0.088, colW);
+          paintTape(e1x - txp * 0.55, e1y - typ * 0.55, e1x + txp * 0.55, e1y + typ * 0.55, 0.10, 0.088, colW);
+          W3.stats.parkingStalls++;
+        }
+      }
+      acc += dlp;
+    }
+  }
+
   var mat = new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide });
   addToScene(g.toMesh(mat, false, true));
   W3.mats.mark = mat;
+}
+
+/* ---- round 6: roundabout central island (kerb + concrete apron + grass/planting) ---- */
+function buildRoundabouts() {
+  var rbs = M.roundabouts || [];
+  if (!rbs.length) { return; }
+  var gK = new Geo(), gA = new Geo(), gI = new Geo(), gS = new Geo();
+  var N = 48;
+  W3.stats.roundabouts = [];
+  for (var ri = 0; ri < rbs.length; ri++) {
+    var rb = rbs[ri], cx = rb.x, cy = rb.y;
+    var rIn = rb.ri, rOut = rb.rc - rb.w / 2 + 0.18, rG = rIn - 0.32;
+    for (var k = 0; k < N; k++) {
+      var a0 = 2 * Math.PI * k / N, a1 = 2 * Math.PI * (k + 1) / N;
+      var c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+      // concrete apron between kerb and carriageway (top at 0.150, same as sidewalk)
+      gA.quad([cx + c0 * rIn, 0.150, -(cy + s0 * rIn)], [cx + c0 * rOut, 0.150, -(cy + s0 * rOut)],
+        [cx + c1 * rOut, 0.150, -(cy + s1 * rOut)], [cx + c1 * rIn, 0.150, -(cy + s1 * rIn)], null, C3('#b6b1a5'), [0, 1, 0]);
+      // kerb ring: outer vertical face (0.06..0.16) + top ring (rIn-0.26..rIn at 0.165)
+      gK.quad([cx + c0 * rIn, 0.058, -(cy + s0 * rIn)], [cx + c1 * rIn, 0.058, -(cy + s1 * rIn)],
+        [cx + c1 * rIn, 0.160, -(cy + s1 * rIn)], [cx + c0 * rIn, 0.160, -(cy + s0 * rIn)], null, C3('#a9a49a'));
+      gK.quad([cx + c0 * (rIn - 0.26), 0.165, -(cy + s0 * (rIn - 0.26))], [cx + c0 * rIn, 0.165, -(cy + s0 * rIn)],
+        [cx + c1 * rIn, 0.165, -(cy + s1 * rIn)], [cx + c1 * (rIn - 0.26), 0.165, -(cy + s1 * (rIn - 0.26))], null, C3('#c2bdb1'), [0, 1, 0]);
+      // grass / planting bed inside the kerb
+      gI.tri([cx, 0.172, -cy], [cx + c1 * rG, 0.172, -(cy + s1 * rG)], [cx + c0 * rG, 0.172, -(cy + s0 * rG)], null, C3('#5f7d49'), [0, 1, 0]);
+    }
+    // low shrubs / planting mounds on the island (low-poly domes)
+    for (var sb = 0; sb < 6; sb++) {
+      var ang = sb * 1.05 + ri * 0.9, rr = Math.max(1.5, rG * (0.28 + 0.26 * Math.abs(Math.sin(sb * 2.3 + ri * 1.7))));
+      var bx = cx + Math.cos(ang) * rr, by = cy + Math.sin(ang) * rr;
+      var br = Math.min(1.5, rG * 0.24) * (0.8 + 0.4 * Math.abs(Math.sin(sb * 1.3 + ri)));
+      var bh = br * 0.75;
+      for (var kk = 0; kk < 8; kk++) {
+        var t0 = 2 * Math.PI * kk / 8, t1 = 2 * Math.PI * (kk + 1) / 8;
+        gS.tri([bx + Math.cos(t0) * br, 0.20, -(by + Math.sin(t0) * br)], [bx + Math.cos(t1) * br, 0.20, -(by + Math.sin(t1) * br)], [bx, 0.20 + bh, -by], null, C3(kk % 2 ? '#3f5e35' : '#48693b'), null);
+      }
+    }
+    W3.stats.roundabouts.push({ x: cx, y: cy, rc: rb.rc, ri: rb.ri, ro: rb.ro, w: rb.w });
+  }
+  var matK = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gK.toMesh(matK, true, true));
+  var matA = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gA.toMesh(matA, false, true));
+  var matI = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gI.toMesh(matI, false, true));
+  var matS = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gS.toMesh(matS, true, false));
+}
+
+/* ---- round 6: tunnels (walls, ceiling, portals, interior lights) ---- */
+function buildTunnels() {
+  var gW = new Geo(), gC = new Geo(), gL = new Geo(), gP = new Geo();
+  var H = 4.6, TH = 0.35, nT = 0, minY = 1e9, maxY = -1e9;
+  for (var i = 0; i < roads.length; i++) {
+    var r = roads[i];
+    if (!r.tn) { continue; }
+    nT++;
+    var p = r.pts, n = p.length >> 1, hw = r.w / 2;
+    var y0 = roadY(r);
+    var colW = C3('#8d8d88'), colC = C3('#787976'), colP = C3('#99988f');
+    function addBox(x, y, z0, a, hl, hwc, h0, h1, col) { obbBox(gP, x, y, z0, a, hl, hwc, h0, h1, col); }
+    // walls: inner faces along both carriageway edges, plus a thin top lip (concrete)
+    for (var j = 0; j < n - 1; j++) {
+      var ax = p[2 * j], ay = p[2 * j + 1], bx = p[2 * j + 2], by = p[2 * j + 3];
+      var dl = Math.hypot(bx - ax, by - ay); if (dl < 0.2) { continue; }
+      var tx = (bx - ax) / dl, ty = (by - ay) / dl, nx = -ty, ny = tx;
+      for (var side = -1; side <= 1; side += 2) {
+        var o = hw + 0.12;
+        var a0x = ax + nx * o * side, a0y = ay + ny * o * side, b0x = bx + nx * o * side, b0y = by + ny * o * side;
+        // inner wall face (normal toward the road centre)
+        gW.quad([a0x, y0, -a0y], [b0x, y0, -b0y], [b0x, H, -b0y], [a0x, H, -a0y], null, colW, [-nx * side, 0, ny * side]);
+        // wall thickness (top strip 0.34 m wide) at H
+        var a1x = ax + nx * (o + TH) * side, a1y = ay + ny * (o + TH) * side, b1x = bx + nx * (o + TH) * side, b1y = by + ny * (o + TH) * side;
+        gW.quad([a0x, H, -a0y], [b0x, H, -b0y], [b1x, H, -b1y], [a1x, H, -a1y], null, colP, [0, 1, 0]);
+      }
+      // ceiling slab spanning the full width (facing down)
+      var cxq = [ax - nx * (hw + TH), H + 0.02, -(ay - ny * (hw + TH))], dxq = [ax + nx * (hw + TH), H + 0.02, -(ay + ny * (hw + TH))];
+      var exq = [bx + nx * (hw + TH), H + 0.02, -(by + ny * (hw + TH))], fxq = [bx - nx * (hw + TH), H + 0.02, -(by - ny * (hw + TH))];
+      gC.quad(cxq, dxq, exq, fxq, null, colC, [0, -1, 0]);
+    }
+    // portals: header wall + two side pillars at both ends + name plate strip
+    for (var e = 0; e < 2; e++) {
+      var idx = e === 0 ? 0 : n - 1, pdx = e === 0 ? 1 : -1;
+      var qx = p[2 * idx], qy = p[2 * idx + 1];
+      var q2 = p[2 * (e === 0 ? 1 : Math.max(0, n - 2))], q2y = p[2 * (e === 0 ? 1 : Math.max(0, n - 2)) + 1];
+      var dtx = (q2 - qx) * pdx, dty = (q2y - qy) * pdx, dtl = Math.hypot(dtx, dty) || 1;
+      var ntx = dtx / dtl, nty = dty / dtl;           // pointing into the tunnel
+      var pnx = -nty, pny = ntx;
+      var ang = Math.atan2(ntx, nty);
+      // header wall above the opening (from H to H+2.2)
+      obbBox(gP, qx, qy, H + 0.02, ang, 0.35, hw + TH + 0.45, 0, 2.1, colP);
+      // side pillars
+      for (var ps = -1; ps <= 1; ps += 2) {
+        var px3 = qx + pnx * (hw + TH * 0.5 + 0.25) * ps, py3 = qy + pny * (hw + TH * 0.5 + 0.25) * ps;
+        obbBox(gP, px3, py3, y0, ang, 0.38, 0.42, 0, H + 0.5, colP);
+      }
+    }
+    // interior ceiling lights: small warm boxes every ~9 m along the centre line
+    var acc = 0;
+    for (var jl = 0; jl < n - 1; jl++) {
+      var lx1 = p[2 * jl], ly1 = p[2 * jl + 1], lx2 = p[2 * jl + 2], ly2 = p[2 * jl + 3];
+      var len = Math.hypot(lx2 - lx1, ly2 - ly1);
+      var stepL = 9.0, d0 = (stepL - (acc % stepL)) % stepL;
+      for (var dl2 = d0; dl2 <= len; dl2 += stepL) {
+        var t = dl2 / (len || 1), mx = lx1 + (lx2 - lx1) * t, my = ly1 + (ly2 - ly1) * t;
+        var la = Math.atan2(lx2 - lx1, ly2 - ly1);
+        obbBox(gL, mx, my, H - 0.16, la, 0.55, 0.15, 0, 0.08, C3('#ffe8b0'));
+      }
+      acc += len;
+    }
+    minY = Math.min(minY, y0); maxY = Math.max(maxY, H + 2.2);
+  }
+  if (!nT) { return; }
+  var matW = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gW.toMesh(matW, true, true));
+  var matC = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  var meshC = gC.toMesh(matC, true, true);
+  addToScene(meshC);
+  var matP = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gP.toMesh(matP, true, true));
+  var matL = new THREE.MeshBasicMaterial({ vertexColors: true });
+  addToScene(gL.toMesh(matL, false, false));
+  // stats for the browser verification: ceiling slab height and tunnel count
+  var bbC = new THREE.Box3().setFromBufferAttribute(meshC.geometry.attributes.position);
+  W3.stats.tunnels = nT;
+  W3.stats.tunnelCeilY = [Math.round(bbC.min.y * 100) / 100, Math.round(bbC.max.y * 100) / 100];
+  W3.stats.tunnelLightCount = gL.nv / 20;
 }
 
 /* =========================================================================================
@@ -4731,6 +5394,10 @@ function buildPolesWires() {
 
   // traffic signal poles: vertical pole at (x,y) + horizontal arm (ax,ay) + head at arm end
   var gs = new Geo(), gsh = new Geo();
+  W3.signalLamps = [];
+  var SIG_ON = ['#ff4636', '#f2c93c', '#35e070'], SIG_OFF = ['#3a1512', '#3a3210', '#143a22'];
+  W3.sigOn = [C3(SIG_ON[0]), C3(SIG_ON[1]), C3(SIG_ON[2])];
+  W3.sigOff = [C3(SIG_OFF[0]), C3(SIG_OFF[1]), C3(SIG_OFF[2])];
   for (i = 0; i < sigF.length; i++) {
     var S0 = sigF[i];
     var sx = S0.x, sy = S0.y, sl = Math.hypot(S0.ax, S0.ay), sdx = S0.ax / sl, sdy = S0.ay / sl;
@@ -4747,13 +5414,13 @@ function buildPolesWires() {
     // signal head hanging near the arm end: long axis along the arm (across the lanes), faces up/down the road
     var hxm = ex - sdx * 0.55, hym = ey - sdy * 0.55;
     obbBox(gsh, hxm, hym, az - 0.52, armAng, 0.62, 0.20, 0, 0.40, C3('#2b2f34'));
-    // three lamps on the face toward the road (-sdx,-sdy side of head): red / amber / green (phase per pole)
-    var phase = Math.floor(S0.ph) % 3;
-    var lamCols = phase === 0 ? ['#3a1512', '#3a3210', '#35d06a'] : (phase === 1 ? ['#3a1512', '#e8c33a', '#143a22'] : ['#ff4636', '#3a3210', '#143a22']);
-    var fillCols = phase === 0 ? ['#7a4a44', '#6a6240', '#9affd0'] : (phase === 1 ? ['#7a4a44', '#ffe27a', '#3a7a5a'] : ['#ff9a8a', '#6a6240', '#3a7a5a']);
+    // three lamps on the face toward the road (-sdx,-sdy side of head): red / amber / green — animated from the shared cycle
+    var st0 = sigState(S0.ph, 0), act0 = st0 === 0 ? 2 : (st0 === 1 ? 1 : 0);
     for (var li = 0; li < 3; li++) {
       var lx3 = hxm + sdx * (0.34 - li * 0.34), ly3 = hym + sdy * (0.34 - li * 0.34);
-      obbBox(gsh, lx3, ly3, az - 0.42, armAng, 0.105, 0.19, 0, 0.24, C3(lamCols[li]));
+      var v0 = gsh.nv;
+      obbBox(gsh, lx3, ly3, az - 0.42, armAng, 0.105, 0.19, 0, 0.24, li === act0 ? W3.sigOn[li] : W3.sigOff[li]);
+      W3.signalLamps.push({ p: i, l: li, v0: v0, n: gsh.nv - v0 });
     }
   }
   addToScene(gs.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, false));
@@ -4761,9 +5428,34 @@ function buildPolesWires() {
   var gshMesh = gsh.toMesh(sigMat, false, false);
   addToScene(gshMesh, false, false);
   W3.mats.signal = sigMat;
+  W3.signalHead = gshMesh;
+  W3.signalStates = new Int8Array(sigF.length);
+  for (i = 0; i < sigF.length; i++) { W3.signalStates[i] = sigState(sigF[i].ph, 0); }
   // round-3 guard: signal heads/lamps must hang at arm height (~5.2..5.7 m), never on the ground
   var bbSH = new THREE.Box3().setFromBufferAttribute(gshMesh.geometry.attributes.position);
   W3.stats.signalHeadY = [Math.round(bbSH.min.y * 100) / 100, Math.round(bbSH.max.y * 100) / 100];
+}
+
+/* round 6: signal lamps follow the same 24 s cycle (11 green / 3 amber / 10 red) the AI cars obey */
+function updateSignals(t) {
+  var mesh = W3.signalHead, lamps = W3.signalLamps;
+  if (!mesh || !lamps || !lamps.length) { return; }
+  var states = W3.signalStates, changed = false;
+  for (var i = 0; i < sigF.length; i++) {
+    var st = sigState(sigF[i].ph, t);
+    if (st !== states[i]) { states[i] = st; changed = true; }
+  }
+  if (!changed) { return; }
+  var colAttr = mesh.geometry.attributes.color;
+  if (!colAttr) { return; }
+  var arr = colAttr.array;
+  for (var k = 0; k < lamps.length; k++) {
+    var L = lamps[k], act = states[L.p] === 0 ? 2 : (states[L.p] === 1 ? 1 : 0);
+    var cc = (L.l === act) ? W3.sigOn[L.l] : W3.sigOff[L.l];
+    for (var v = L.v0; v < L.v0 + L.n; v++) { arr[v * 3] = cc[0]; arr[v * 3 + 1] = cc[1]; arr[v * 3 + 2] = cc[2]; }
+  }
+  colAttr.needsUpdate = true;
+  W3.stats.signalDynUpdates = (W3.stats.signalDynUpdates || 0) + 1;
 }
 
 /* =========================================================================================
@@ -4832,6 +5524,39 @@ function buildSigns() {
     poles.tri([sp.x - 0.045, 0, -sp.y + 0.045], [sp.x - 0.045, 0, -sp.y - 0.045], [sp.x, sp.h + 0.1, -sp.y], null, C3('#8a8f96'));
     poles.tri([sp.x + 0.045, 0, -sp.y - 0.045], [sp.x + 0.045, 0, -sp.y + 0.045], [sp.x, sp.h + 0.1, -sp.y], null, C3('#7a7f86'));
   }
+  // round 6: one-way / no-entry / yield / roundabout signs
+  function simplePole(x, y, topY, colA, colB) {
+    poles.tri([x - 0.05, 0, -y + 0.05], [x - 0.05, 0, -y - 0.05], [x, topY, -y], null, C3(colA));
+    poles.tri([x + 0.05, 0, -y - 0.05], [x + 0.05, 0, -y + 0.05], [x, topY, -y], null, C3(colB));
+  }
+  var nOne = 0, nNoe = 0, nYie = 0, nRb = 0;
+  var ouv = signAtlasTile('oneway'), nuv = signAtlasTile('noentry'), yuv = signAtlasTile('yield'), ruv = signAtlasTile('roundabout');
+  for (i = 0; i < onewaySigns.length; i++) {
+    var ow = onewaySigns[i];
+    if (!ouv) { break; }
+    addSignQuad(g1, ow.x, ow.y, 0, ow.tx, ow.ty, 1.2, 1.05, ouv, ow.h - 0.5, back);
+    simplePole(ow.x, ow.y, ow.h + 0.22, '#8a8f96', '#7a7f86'); nOne++;
+  }
+  for (i = 0; i < noEntrySigns.length; i++) {
+    var ne = noEntrySigns[i];
+    if (!nuv) { break; }
+    addSignQuad(g1, ne.x, ne.y, 0, ne.tx, ne.ty, 1.0, 1.0, nuv, ne.h - 0.5, back);
+    simplePole(ne.x, ne.y, ne.h + 0.22, '#8a8f96', '#7a7f86'); nNoe++;
+  }
+  for (i = 0; i < yieldSigns.length; i++) {
+    var ys = yieldSigns[i];
+    if (!yuv) { break; }
+    addSignQuad(g1, ys.x, ys.y, 0, ys.tx, ys.ty, 1.05, 1.0, yuv, ys.h - 0.5, back);
+    simplePole(ys.x, ys.y, ys.h + 0.28, '#8a8f96', '#7a7f86'); nYie++;
+  }
+  for (i = 0; i < rbSigns.length; i++) {
+    var rbs2 = rbSigns[i];
+    if (!ruv) { break; }
+    addSignQuad(g1, rbs2.x, rbs2.y, 0, rbs2.tx, rbs2.ty, 0.92, 0.92, ruv, rbs2.h - 0.46, back);
+    if (nRb >= 0) { simplePole(rbs2.x, rbs2.y, rbs2.h + 0.2, '#8a8f96', '#7a7f86'); }
+    nRb++;
+  }
+  W3.stats.signOneWay = nOne; W3.stats.signNoEntry = nNoe; W3.stats.signYield = nYie; W3.stats.signRoundabout = nRb;
   // bus stops: pole + plate + small bench/roof shelter hint
   for (i = 0; i < busF.length; i++) {
     var bs = busF[i];
@@ -5844,6 +6569,8 @@ function initRenderer3D(cv) {
   buildRoads();
   buildRoadDetails(W3.texAsphalt);
   buildMarkings();
+  buildRoundabouts();
+  buildTunnels();
   buildSignAtlases();
   buildBuildings();
   buildTrees();
@@ -6154,6 +6881,7 @@ function render3D(dt) {
   updatePlayerCarVisual(dt);
   updateTrafficVisual();
   updateTrainVisual();
+  updateSignals(S.t);
   setupCameraForView();
   var cx = S.car.x, cz = -S.car.y;
   updatePedestrianVisual(RND.cam.position.x, RND.cam.position.z);
@@ -6278,6 +7006,7 @@ function buildHudDOM() {
   var sb = elC('div', 'speedBox', hud);
   DOM3.el.speedNum = elC('b', '', sb); DOM3.el.speedNum.textContent = '0';
   var su = elC('small', '', sb); su.textContent = 'km/h';
+  DOM3.el.speedLim = elC('small', 'speedLim', sb);
   DOM3.el.speedBox = sb;
   DOM3.el.hint = elC('div', 'hintLine', hud);
   var mw = elC('div', 'miniWrap', hud);
@@ -6413,8 +7142,10 @@ function buildHudDOM() {
     '</svg>' +
     '<div class="clSpeed"><b id="clSpeed">0</b><small>km/h</small></div>' +
     '<div class="clGear" id="clGear">P</div>' +
-    '<div class="clOdo" id="clOdo">12,458 km</div>';
+    '<div class="clOdo" id="clOdo">12,458 km</div>' +
+    '<div class="clLimit" id="clLimit"></div>';
   DOM3.el.cluster = cl;
+  DOM3.el.clLimit = cl.querySelector('#clLimit');
   DOM3.el.clSpeed = cl.querySelector('#clSpeed');
   DOM3.el.clGear = cl.querySelector('#clGear');
   DOM3.el.clOdo = cl.querySelector('#clOdo');
@@ -6542,77 +7273,162 @@ function destInfo() {
   return { name: destN, x: destX, y: destY, has: hasDest, dist: ddst, hint: hint, harr: harr };
 }
 
-/* ---------- canvas maps ---------- */
-function drawMiniMapCanvas(cv, R, night) {
+/* ---------- canvas maps (round 6: real road classes, names, building footprints, areas, destination, car arrow) ---------- */
+function mapPalette(night, nav) {
+  if (nav && !night) {
+    return { bg: '#e9edf1', water: '#b9d7ee', green: '#cfe2c3', ped: '#dde3e8', park: '#d2d6db', bld: '#d4d9df', bldE: '#c2c8cf',
+      primary: '#f6c445', secondary: '#ffffff', tertiary: '#ffffff', res: '#ffffff', svc: '#f1f3f5', casing: '#c3c9d0',
+      text: '#2a2f36', halo: 'rgba(255,255,255,0.9)', dest: '#1f63d0', car: '#e8402e', edge: '#aeb6c0', route: '#2f7fd0' };
+  }
+  if (nav && night) {
+    return { bg: '#0d1626', water: '#143450', green: '#16301f', ped: '#1b2532', park: '#182230', bld: '#1a2432', bldE: '#243144',
+      primary: '#b8973f', secondary: '#4a6178', tertiary: '#3a4e63', res: '#2c3d50', svc: '#213040', casing: '#0a111c',
+      text: '#cfd9e6', halo: 'rgba(8,12,20,0.85)', dest: '#ffd24a', car: '#ff5a4a', edge: '#5a6c80', route: '#4f9be0' };
+  }
+  if (!night) {
+    return { bg: '#141b24', water: '#1d3b55', green: '#22341f', ped: '#2b2c30', park: '#2f3036', bld: '#242c36', bldE: '#1a2129',
+      primary: '#d2b45e', secondary: '#a9b6c4', tertiary: '#8b98a6', res: '#5f6c7a', svc: '#3d4854', casing: '#0e141b',
+      text: '#e8edf2', halo: 'rgba(10,14,20,0.85)', dest: '#ffd24a', car: '#ff5a4a', edge: '#5a6c80', route: '#4f9be0' };
+  }
+  return { bg: '#0b111a', water: '#142c44', green: '#18261a', ped: '#20242a', park: '#22252b', bld: '#1a222d', bldE: '#121821',
+    primary: '#a58f4d', secondary: '#7d8da0', tertiary: '#66778a', res: '#44525f', svc: '#2c3743', casing: '#070b11',
+    text: '#dfe7ef', halo: 'rgba(5,8,14,0.85)', dest: '#ffd24a', car: '#ff5a4a', edge: '#3d4a58', route: '#3a7ab8' };
+}
+
+function drawMapCanvas(cv, R, night, nav) {
   var g = cv.getContext('2d'), W = cv.width, H = cv.height, c = S.car;
+  var pal = mapPalette(night, nav);
   g.clearRect(0, 0, W, H);
-  g.fillStyle = night ? 'rgba(8,12,20,0.80)' : 'rgba(14,18,24,0.72)';
-  g.fillRect(0, 0, W, H);
-  var cx = W / 2, cy = H / 2, sc = (W / 2) / R;
+  g.fillStyle = pal.bg; g.fillRect(0, 0, W, H);
+  var cx = nav ? W * 0.42 : W / 2, cy = nav ? H * 0.55 : H / 2, sc = (nav ? Math.min(W, H) * 0.52 : (W / 2)) / R;
+  var x0 = c.x - R, x1 = c.x + R, y0 = c.y - R, y1 = c.y + R;
+  function X(wx) { return cx + (wx - c.x) * sc; }
+  function Y(wy) { return cy - (wy - c.y) * sc; }
   g.save(); g.beginPath(); g.rect(0, 0, W, H); g.clip();
-  for (var mi = 0; mi < miniSegs.length; mi++) {
-    var ms = miniSegs[mi];
-    if (Math.abs(ms.x1 - c.x) > R + 20 && Math.abs(ms.x2 - c.x) > R + 20) { continue; }
-    if (Math.abs(ms.y1 - c.y) > R + 20 && Math.abs(ms.y2 - c.y) > R + 20) { continue; }
-    g.strokeStyle = ms.major ? (night ? '#5c7ea6' : '#8ea7c4') : (night ? '#2f4459' : '#4a6076');
-    g.lineWidth = ms.major ? Math.max(2, W * 0.016) : Math.max(1.2, W * 0.009);
-    g.lineCap = 'round';
-    g.beginPath();
-    g.moveTo(cx + (ms.x1 - c.x) * sc, cy - (ms.y1 - c.y) * sc);
-    g.lineTo(cx + (ms.x2 - c.x) * sc, cy - (ms.y2 - c.y) * sc);
-    g.stroke();
+  // areas: water / park / green / ped / parking / inst
+  var ai, ap, k2;
+  for (ai = 0; ai < miniAreas.length; ai++) {
+    var a = miniAreas[ai];
+    if (a.maxx < x0 || a.minx > x1 || a.maxy < y0 || a.miny > y1) { continue; }
+    var acol = a.t === 'water' ? pal.water : ((a.t === 'park' || a.t === 'green' || a.t === 'wood' || a.t === 'pitch') ? pal.green : (a.t === 'ped' ? pal.ped : pal.park));
+    g.fillStyle = acol; g.beginPath();
+    ap = a.p;
+    for (k2 = 0; k2 + 1 < ap.length; k2 += 2) { var px2 = X(ap[k2]), py2 = Y(ap[k2 + 1]); if (k2 === 0) { g.moveTo(px2, py2); } else { g.lineTo(px2, py2); } }
+    g.closePath(); g.fill();
   }
-  // destination dot
+  // building footprints (real + approximate infill)
+  g.fillStyle = pal.bld; g.strokeStyle = pal.bldE; g.lineWidth = nav ? 1 : 0.6;
+  for (var bi = 0; bi < miniBlds.length; bi++) {
+    var b = miniBlds[bi];
+    if (b.maxx < x0 || b.minx > x1 || b.maxy < y0 || b.miny > y1) { continue; }
+    var bp = b.p; g.beginPath();
+    for (var k3 = 0; k3 + 1 < bp.length; k3 += 2) { var px3 = X(bp[k3]), py3 = Y(bp[k3 + 1]); if (k3 === 0) { g.moveTo(px3, py3); } else { g.lineTo(px3, py3); } }
+    g.closePath(); g.fill(); if (nav) { g.stroke(); }
+  }
+  // roads: by class, thick -> narrow (primary avenue wide down to service alleys) using real widths
+  function roadCol(ms) {
+    var cc = ms.c;
+    if (cc === 'primary' || cc === 'primary_link' || cc === 'trunk' || cc === 'motorway') { return pal.primary; }
+    if (cc === 'secondary' || cc === 'secondary_link') { return pal.secondary; }
+    if (cc === 'tertiary' || cc === 'tertiary_link') { return pal.tertiary; }
+    if (cc === 'service' || cc === 'pedestrian') { return pal.svc; }
+    return pal.res;
+  }
+  function roadPx(ms) {
+    var wpx = ms.w * sc * (nav ? 0.9 : 0.85);
+    var tiny = (ms.c === 'service' || ms.c === 'pedestrian');
+    var minpx = tiny ? (nav ? 2.2 : 1.4) : (nav ? 3.0 : 1.8);
+    return Math.max(minpx, wpx);
+  }
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  var mi, ms;
+  if (nav) {
+    g.strokeStyle = pal.casing;
+    for (mi = 0; mi < miniSegs.length; mi++) {
+      ms = miniSegs[mi];
+      if (Math.max(ms.x1, ms.x2) < x0 || Math.min(ms.x1, ms.x2) > x1 || Math.max(ms.y1, ms.y2) < y0 || Math.min(ms.y1, ms.y2) > y1) { continue; }
+      g.lineWidth = roadPx(ms) + (ms.c === 'primary' || ms.c === 'primary_link' ? 2.6 : 1.8);
+      g.beginPath(); g.moveTo(X(ms.x1), Y(ms.y1)); g.lineTo(X(ms.x2), Y(ms.y2)); g.stroke();
+    }
+  }
+  var ORDER = ['service', 'pedestrian', 'residential', 'unclassified', 'living_street', 'tertiary', 'tertiary_link', 'secondary', 'secondary_link', 'primary_link', 'primary'];
+  for (var oi = 0; oi < ORDER.length; oi++) {
+    var cls = ORDER[oi]; g.strokeStyle = roadCol({ c: cls });
+    for (mi = 0; mi < miniSegs.length; mi++) {
+      ms = miniSegs[mi]; if (ms.c !== cls) { continue; }
+      if (Math.max(ms.x1, ms.x2) < x0 || Math.min(ms.x1, ms.x2) > x1 || Math.max(ms.y1, ms.y2) < y0 || Math.min(ms.y1, ms.y2) > y1) { continue; }
+      g.lineWidth = roadPx(ms);
+      g.beginPath(); g.moveTo(X(ms.x1), Y(ms.y1)); g.lineTo(X(ms.x2), Y(ms.y2)); g.stroke();
+    }
+  }
+  // destination + route hint
   var di = destInfo();
-  if (di.has) {
-    var dx = cx + (di.x - c.x) * sc, dy = cy - (di.y - c.y) * sc;
-    var cl = Math.max(-R * sc, Math.min(R * sc, (di.x - c.x) * sc));
-    var cr = (x2) => Math.max(0, Math.min(W, x2));
-    var px = Math.max(4, Math.min(W - 4, dx)), py = Math.max(4, Math.min(H - 4, dy));
-    g.fillStyle = '#ffd24a'; g.beginPath(); g.arc(px, py, W * 0.028, 0, 6.283); g.fill();
+  if (nav && di.has) {
+    var rdx = di.x - c.x, rdy = di.y - c.y, rl = Math.hypot(rdx, rdy) || 1, rr = Math.min(rl, 70);
+    g.strokeStyle = pal.route; g.lineWidth = Math.max(3, 5 * sc * 0.4); g.lineCap = 'round';
+    g.beginPath(); g.moveTo(cx, cy); g.lineTo(X(c.x + rdx / rl * rr), Y(c.y + rdy / rl * rr)); g.stroke();
   }
-  // car arrow (heading up)
-  var fa = -c.a, afx = Math.sin(fa), afy = -Math.cos(fa), afrx = Math.cos(fa), afry = Math.sin(fa), al = W * 0.055;
-  g.fillStyle = '#ff5a4a';
+  // road name labels: major named roads in view, one label per name, nearest first
+  var seenNm = {}, labels = [];
+  for (var li2 = 0; li2 < miniSegs.length; li2++) {
+    var msl = miniSegs[li2];
+    if (!msl.n || !msl.major) { continue; }
+    var mxm = (msl.x1 + msl.x2) / 2, mym = (msl.y1 + msl.y2) / 2;
+    if (mxm < x0 || mxm > x1 || mym < y0 || mym > y1) { continue; }
+    var dm = Math.hypot(mxm - c.x, mym - c.y);
+    if (seenNm[msl.n] === undefined || dm < seenNm[msl.n].d) { seenNm[msl.n] = { n: msl.n, mx: mxm, my: mym, d: dm }; }
+  }
+  for (var nk2 in seenNm) { labels.push(seenNm[nk2]); }
+  labels.sort(function (a, b2) { return a.d - b2.d; });
+  var fontPx = nav ? 11 : 10;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = '700 ' + fontPx + 'px ' + (typeof FONT_KR !== 'undefined' ? FONT_KR : 'sans-serif');
+  var placed = [];
+  for (var lb = 0; lb < labels.length && placed.length < (nav ? 5 : 4); lb++) {
+    var L = labels[lb], tx3 = X(L.mx), ty3 = Y(L.my);
+    if (tx3 < 26 || tx3 > W - 26 || ty3 < 16 || ty3 > H - 26) { continue; }
+    var ov = false;
+    for (var q = 0; q < placed.length; q++) { if (Math.hypot(placed[q][0] - tx3, placed[q][1] - ty3) < (nav ? 46 : 54)) { ov = true; break; } }
+    if (ov) { continue; }
+    placed.push([tx3, ty3]);
+    g.lineWidth = 3; g.strokeStyle = pal.halo; g.strokeText(L.n, tx3, ty3);
+    g.fillStyle = pal.text; g.fillText(L.n, tx3, ty3);
+  }
+  if (di.has) {
+    var dpx = Math.max(6, Math.min(W - 6, X(di.x))), dpy = Math.max(6, Math.min(H - 6, Y(di.y)));
+    g.fillStyle = pal.dest; g.beginPath(); g.arc(dpx, dpy, nav ? 6 : Math.max(4, W * 0.022), 0, 6.283); g.fill();
+    g.strokeStyle = pal.halo; g.lineWidth = 1.6; g.stroke();
+  }
+  // car arrow at the map centre (north-up), heading = car.a
+  var fa = -c.a, afx = Math.sin(fa), afy = -Math.cos(fa), afrx = Math.cos(fa), afry = Math.sin(fa), al = nav ? 12 : Math.max(8, W * 0.05);
+  g.fillStyle = pal.car; g.strokeStyle = nav ? (night ? '#0b111a' : '#ffffff') : '#ffffff'; g.lineWidth = 1.4;
   g.beginPath();
   g.moveTo(cx + afx * al, cy + afy * al);
   g.lineTo(cx - afx * al * 0.6 + afrx * al * 0.62, cy - afy * al * 0.6 + afry * al * 0.62);
   g.lineTo(cx - afx * al * 0.25, cy - afy * al * 0.25);
   g.lineTo(cx - afx * al * 0.6 - afrx * al * 0.62, cy - afy * al * 0.6 - afry * al * 0.62);
-  g.closePath(); g.fill();
+  g.closePath(); g.fill(); g.stroke();
   g.restore();
-  g.strokeStyle = 'rgba(120,140,160,0.45)'; g.lineWidth = 2; g.strokeRect(1, 1, W - 2, H - 2);
+  // current road name strip at the bottom-left of the map
+  if (c.road) {
+    g.font = '700 ' + (nav ? 12 : 11) + 'px ' + (typeof FONT_KR !== 'undefined' ? FONT_KR : 'sans-serif');
+    g.textAlign = 'left'; g.textBaseline = 'bottom';
+    var rw2 = Math.min(W, 18 + c.road.length * (nav ? 13 : 12));
+    g.globalAlpha = 0.72; g.fillStyle = pal.bg; g.fillRect(0, H - 22, rw2, 22); g.globalAlpha = 1;
+    g.fillStyle = pal.text; g.fillText(c.road, 8, H - 5);
+  }
+  g.strokeStyle = pal.edge; g.lineWidth = 2; g.strokeRect(1, 1, W - 2, H - 2);
+  DOM3.mapInfo = { R: R, nav: !!nav, night: !!night, labels: placed.length, segs: miniSegs.length, blds: miniBlds.length, areas: miniAreas.length };
+}
+
+function drawMiniMapCanvas(cv, R, night) {
+  drawMapCanvas(cv, R, night, false);
 }
 
 function drawNavMap() {
   var cv = DOM3.nav; if (!cv) { return; }
-  var g = cv.getContext('2d'), W = cv.width, H = cv.height, c = S.car, night = S.night || S.dusk;
-  g.fillStyle = night ? '#0d1626' : '#dfe7ee'; g.fillRect(0, 0, W, H);
-  var R = 75, cx = W * 0.42, cy = H * 0.55, sc = (Math.min(W, H) * 0.52) / R;
-  // road blocks (green patches) - skipped; draw roads
-  for (var mi = 0; mi < miniSegs.length; mi++) {
-    var ms = miniSegs[mi];
-    if (Math.abs(ms.x1 - c.x) > R + 15 && Math.abs(ms.x2 - c.x) > R + 15) { continue; }
-    if (Math.abs(ms.y1 - c.y) > R + 15 && Math.abs(ms.y2 - c.y) > R + 15) { continue; }
-    g.strokeStyle = ms.major ? (night ? '#4f7fb8' : '#9fb4c8') : (night ? '#2c4763' : '#c3ced8');
-    g.lineWidth = ms.major ? 9 : 4; g.lineCap = 'round';
-    g.beginPath(); g.moveTo(cx + (ms.x1 - c.x) * sc, cy - (ms.y1 - c.y) * sc); g.lineTo(cx + (ms.x2 - c.x) * sc, cy - (ms.y2 - c.y) * sc); g.stroke();
-  }
-  // route hint line toward destination
-  var di = destInfo();
-  if (di.has) {
-    var rdx = di.x - c.x, rdy = di.y - c.y, rl = Math.hypot(rdx, rdy) || 1, rr = Math.min(rl, 60);
-    g.strokeStyle = '#2f7fd0'; g.lineWidth = 7; g.lineCap = 'round';
-    g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + rdx / rl * rr * sc, cy - rdy / rl * rr * sc); g.stroke();
-  }
-  // car arrow (north-up)
-  var fa = -c.a, afx = Math.sin(fa), afy = -Math.cos(fa), afrx = Math.cos(fa), afry = Math.sin(fa), al = 17;
-  g.fillStyle = '#e8402e'; g.beginPath();
-  g.moveTo(cx + afx * al, cy + afy * al);
-  g.lineTo(cx - afx * al * 0.6 + afrx * al * 0.62, cy - afy * al * 0.6 + afry * al * 0.62);
-  g.lineTo(cx - afx * al * 0.25, cy - afy * al * 0.25);
-  g.lineTo(cx - afx * al * 0.6 - afrx * al * 0.62, cy - afy * al * 0.6 - afry * al * 0.62);
-  g.closePath(); g.fill();
+  var night = S.night || S.dusk;
+  drawMapCanvas(cv, 75, night, true);
 }
 
 /* ---------- per-frame HUD update ---------- */
@@ -6629,6 +7445,7 @@ function updateHud(dt) {
   DOM3.el.speedBox.style.display = (showSpeed && S.state !== 'start') ? '' : 'none';
   DOM3.el.speedBox.style.top = ''; DOM3.el.speedBox.style.bottom = '';
   DOM3.el.speedNum.textContent = String(kmh);
+  if (DOM3.el.speedLim) { DOM3.el.speedLim.textContent = c.limit ? ('제한 ' + c.limit + ' km/h') : ''; }
   // offroad
   if (!c.onRoad && driving) { DOM3.el.offroad.classList.remove('hidden'); } else { DOM3.el.offroad.classList.add('hidden'); }
   // landmark approach banner
@@ -6660,14 +7477,24 @@ function updateHud(dt) {
   // hint line
   if (driving && !narrow && !DOM3.short && S.view !== 2) { DOM3.el.hint.textContent = 'C 시점 · M 미니맵 · R 복귀 · N 시간대(' + (S.night ? '밤' : (S.dusk ? '저녁' : '낮')) + ') · P 일시정지'; DOM3.el.hint.style.display = ''; }
   else { DOM3.el.hint.style.display = 'none'; }
-  // minimap
+  // minimap (round 6: redraw only when the car moved/turned or the map state changed; throttled)
   var cpOn0 = (S.view === 2 && S.state === 'drive');
-  if (S.minimap && S.state !== 'start' && !(cpOn0 && narrow)) { DOM3.el.miniWrap.style.display = ''; drawMiniMapCanvas(DOM3.mini, narrow ? 130 : 185, S.night || S.dusk); }
-  else { DOM3.el.miniWrap.style.display = 'none'; }
+  if (S.minimap && S.state !== 'start' && !(cpOn0 && narrow)) {
+    DOM3.el.miniWrap.style.display = '';
+    var Rm = narrow ? 130 : 185;
+    var nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : (S.t * 1000);
+    var mk = Math.round(c.x * 1.5) + ',' + Math.round(c.y * 1.5) + ',' + Math.round((c.a || 0) * 30) + ',' + (S.night || S.dusk ? 1 : 0) + ',' + Rm + ',' + (c.road || '') + ',' + (c.v > 0.1 || c.v < -0.1 ? Math.round(S.t * 2) : 0);
+    if (mk !== DOM3._miniKey && nowMs - (DOM3._miniMs || 0) > 110) {
+      DOM3._miniKey = mk; DOM3._miniMs = nowMs;
+      drawMiniMapCanvas(DOM3.mini, Rm, S.night || S.dusk);
+      DOM3.statsMiniDraws = (DOM3.statsMiniDraws || 0) + 1;
+    }
+  } else { DOM3.el.miniWrap.style.display = 'none'; DOM3._miniKey = ''; }
 
   // ---------- cockpit ----------
   var cpOn = (S.view === 2 && (S.state === 'drive'));
   DOM3.el.cockpit.classList.toggle('hidden', !cpOn);
+  if (!cpOn) { DOM3._navKey = ''; }
   if (cpOn) {
     DOM3.el.clSpeed.textContent = kmh + '';
     var gear = 'P';
@@ -6692,7 +7519,15 @@ function updateHud(dt) {
     DOM3.el.navDest.textContent = di.has ? di.name : '—';
     DOM3.el.navTurn.textContent = di.has ? (di.harr + ' ' + di.hint + ' · ' + Math.round(di.dist) + 'm') : '';
     DOM3.el.navRoad.textContent = c.road || '';
-    drawNavMap();
+    if (DOM3.el.clLimit) { DOM3.el.clLimit.textContent = c.limit ? ('제한 ' + c.limit) : ''; }
+    // round 6: redraw the nav map only when the car moved/turned or the guidance changed (throttled)
+    var nowMs2 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : (S.t * 1000);
+    var nk = Math.round(c.x * 1.5) + ',' + Math.round(c.y * 1.5) + ',' + Math.round((c.a || 0) * 30) + ',' + (S.night || S.dusk ? 1 : 0) + ',' + (c.road || '') + ',' + (di.has ? (di.name + Math.round(di.dist / 5)) : '');
+    if (nk !== DOM3._navKey && nowMs2 - (DOM3._navMs || 0) > 110) {
+      DOM3._navKey = nk; DOM3._navMs = nowMs2;
+      drawNavMap();
+      DOM3.statsNavDraws = (DOM3.statsNavDraws || 0) + 1;
+    }
   }
 }
 
@@ -6718,6 +7553,9 @@ function syncUI() {
   el = document.getElementById('fill-note'); if (el) { el.classList.toggle('hidden', !S.fillOn); }
   if (typeof DOM3 !== 'undefined' && DOM3.built) { layoutHud(); }
 }
+
+/* round 6: tests can force a minimap/nav redraw and read the map stats */
+function forceMapRedraw() { DOM3._miniKey = ''; DOM3._navKey = ''; }
 
 /* [07_boot] init, preferences, keyboard / pointer input, resize, frame loop, OD API */
 
@@ -6777,9 +7615,22 @@ var OD = window.OD = {
   landmarkInfo: function () {
     return { pads: landmarkPads.map(function (p) { return { x: p.x, y: p.y, hw: p.hw, hd: p.hd }; }), structs: landmarkStructs.map(function (s) { return { type: s.type, x: s.x, y: s.y, z0: s.z0 || 0, z1: s.z1 || s.h || 0, hl: s.hl || s.r || 0 }; }) };
   },
-  signsInfo: function () { return { road: roadSigns.length, speed: speedSigns.length, landmark: landmarkSigns.length, drains: drains.length, tour: roadSigns.filter(function (s) { return !!s.tour; }).length, guide: roadSigns.filter(function (s) { return !!s.guide; }).length, arches: arches.length, stoneWalls: walls.filter(function (w) { return !!w.stone; }).length }; },
-  signList: function () { return { road: roadSigns, speed: speedSigns, landmark: landmarkSigns }; },
-  counts: function () { return { roads: roads.length, buildings: buildings.length, realBuildings: buildings.filter(function (b) { return !b.f; }).length, fillBuildings: buildings.filter(function (b) { return b.f; }).length, areas: areas.length, streams: streams.length, pois: pois.length, trees: trees.length, poles: poles.length, wires: wires.length, signals: sigF.length, bus: busF.length, parked: parked.length, lamps: lampsF.length, pedestrians: pedestrians.length, traffic: traffic.length, arches: arches.length, roadSigns: roadSigns.length, speedSigns: speedSigns.length, landmarkSigns: landmarkSigns.length, walls: walls.length }; },
+  signsInfo: function () { return { road: roadSigns.length, speed: speedSigns.length, landmark: landmarkSigns.length, drains: drains.length, tour: roadSigns.filter(function (s) { return !!s.tour; }).length, guide: roadSigns.filter(function (s) { return !!s.guide; }).length, arches: arches.length, stoneWalls: walls.filter(function (w) { return !!w.stone; }).length, oneway: onewaySigns.length, noEntry: noEntrySigns.length, yield: yieldSigns.length, roundabout: rbSigns.length }; },
+  signList: function () { return { road: roadSigns, speed: speedSigns, landmark: landmarkSigns, oneway: onewaySigns, noEntry: noEntrySigns, yield: yieldSigns, roundabout: rbSigns }; },
+  r6Info: function () {
+    return {
+      roundabouts: W3.stats.roundabouts || [], tunnels: W3.stats.tunnels || 0, tunnelCeilY: W3.stats.tunnelCeilY || null, tunnelLights: W3.stats.tunnelLightCount || 0,
+      laneArrows: W3.stats.laneArrows || 0, crossingBars: W3.stats.crossingBars || 0, crossingLines: W3.stats.crossingLines || 0, parkingStalls: W3.stats.parkingStalls || 0,
+      signOneWay: W3.stats.signOneWay || 0, signNoEntry: W3.stats.signNoEntry || 0, signYield: W3.stats.signYield || 0, signRoundabout: W3.stats.signRoundabout || 0,
+      signalLamps: (W3.signalLamps || []).length, signalDynUpdates: W3.stats.signalDynUpdates || 0, signalHead: !!W3.signalHead,
+      mapInfo: DOM3.mapInfo || null, miniDraws: DOM3.statsMiniDraws || 0, navDraws: DOM3.statsNavDraws || 0,
+      yieldLocs: yieldLocs.length, crossingLinesData: (M.crossingLines || []).length
+    };
+  },
+  sigState: sigState, roadLimit: roadLimit, forceMapRedraw: forceMapRedraw,
+  mapDataInfo: function () { return { blds: miniBlds.length, areas: miniAreas.length, segs: miniSegs.length, named: miniSegs.filter(function (s) { return !!s.n; }).length, rk: miniSegs.filter(function (s) { return !!s.rk; }).length, hwRoads: miniSegs.filter(function (s) { return s.c === 'primary' || s.c === 'secondary'; }).length }; },
+  yieldLocs: function () { return yieldLocs; },
+  counts: function () { return { roads: roads.length, buildings: buildings.length, realBuildings: buildings.filter(function (b) { return !b.f; }).length, fillBuildings: buildings.filter(function (b) { return b.f; }).length, areas: areas.length, streams: streams.length, pois: pois.length, trees: trees.length, poles: poles.length, wires: wires.length, signals: sigF.length, bus: busF.length, parked: parked.length, lamps: lampsF.length, pedestrians: pedestrians.length, traffic: traffic.length, arches: arches.length, roadSigns: roadSigns.length, speedSigns: speedSigns.length, landmarkSigns: landmarkSigns.length, walls: walls.length, onewaySigns: onewaySigns.length, noEntrySigns: noEntrySigns.length, yieldSigns: yieldSigns.length, rbSigns: rbSigns.length, roundabouts: (M.roundabouts || []).length, tunnels: roads.filter(function (r) { return r.tn; }).length, parkingAisles: roads.filter(function (r) { return r.pk; }).length, alleys: roads.filter(function (r) { return r.al; }).length }; },
   trainInfo: function () { return { active: train.active, s: train.s, total: train.total, timer: train.timer, hasPath: !!train.run }; },
   roadGaps: function (ri) { return roadGaps(roads[ri]); },
   plazaInfo: function () {

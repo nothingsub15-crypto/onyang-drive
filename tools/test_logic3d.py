@@ -503,7 +503,7 @@ def main():
     print('   signs:', {'road': len(sl['road']), 'speed': len(sl['speed']), 'landmark': len(sl['landmark']), 'drains': si['drains'], 'tour': si['tour'], 'guide': si['guide'], 'arches': si['arches'], 'stoneWalls': si['stoneWalls']})
     rnames = set(r['n'] for r in M['roads'] if r['n'])
     check(len(sl['road']) >= 40 and all(s['n'] in rnames for s in sl['road']), 'road-name plates stand at junctions (%d), all showing real OSM road names' % len(sl['road']))
-    check(len(sl['speed']) >= 40 and all(s['lim'] in (30, 50, 60) for s in sl['speed']) and len(set(s['lim'] for s in sl['speed'])) >= 2, 'speed-limit signs along roads (%d, limits %s)' % (len(sl['speed']), sorted(set(s['lim'] for s in sl['speed']))))
+    check(len(sl['speed']) >= 40 and all(s['lim'] in (30, 50, 60, 80) for s in sl['speed']) and len(set(s['lim'] for s in sl['speed'])) >= 2, 'speed-limit signs along roads (%d, limits %s)' % (len(sl['speed']), sorted(set(s['lim'] for s in sl['speed']))))
     lmnames = set(v[2] for k, v in M['landmarks'].items() if k != 'plaza')
     check(len(sl['landmark']) >= 8 and all(s['n'] in lmnames for s in sl['landmark']), 'landmark name plates use real OSM landmark names only (%d)' % len(sl['landmark']))
     badsign = json.loads(ctx.eval('''JSON.stringify((function(){ var L=OD.signList(), bad=0, tot=0;
@@ -618,6 +618,84 @@ def main():
           'round 5: leaf-clump cards face outward on a ragged shell around shrunken foliage-tiled core blobs (BSC 0.40, alphaTest 0.36)')
     check('bare branches stay under the crown' in src_w and 'W3.stats.bareLeafy = true' in src_w and 'W3.stats.leafClumps = true' in src_w,
           'round 5: no leafless trees — former bare trees keep branches under a leafy canopy; clump cards tracked in stats')
+    # round 6: real-road data & logic guards
+    print('== 12. round 6: real road widths, roundabouts, tunnels, crossings, one-way, signals ==')
+    R6 = M['roads']
+    check(len(R6) == 1041, 'roads 1041 = 1037 previous + 4 drivable tunnels (%d)' % len(R6))
+    pk = [r for r in R6 if r.get('pk')]; al = [r for r in R6 if r.get('al')]; tn = [r for r in R6 if r.get('tn')]; rk = [r for r in R6 if r.get('rk')]
+    check(len(pk) == 221 and len(al) == 6 and all(r['w'] == 3.0 for r in al) and all(r['w'] == 5.0 for r in pk), 'parking aisles %d (5.0 m, bright lot floor) and alleys %d (3.0 m)' % (len(pk), len(al)))
+    check(len(tn) == 4 and any(r['n'] == '남산터널' for r in tn) and all(r.get('sw', 0) == 0 for r in tn), 'four drivable tunnels incl. 남산터널, no sidewalk (%d)' % len(tn))
+    check(len(rk) == 9 and all(r['w'] == 7.0 and r.get('sw', 0) == 0 and r['o'] == 1 for r in rk), 'roundabout ring segments: 9 ways, 7.0 m one-way, no sidewalk')
+    check(len(M.get('roundabouts', [])) == 2 and abs(M['roundabouts'][0]['rc'] - 18.4) < 3 and abs(M['roundabouts'][1]['rc'] - 12.9) < 1, 'two roundabouts detected with centres/radii %s' % [(rb['x'], rb['y'], rb['rc']) for rb in M['roundabouts']])
+    check(len(M.get('crossingLines', [])) == 140 and all(len(c['p']) >= 4 for c in M['crossingLines']), 'footway=crossing lines 140 with geometry')
+    # width rules (from OSM tags held in the data): lane widths preserved, one-way defaults sane, two-way trimmed
+    ow_prim = [r for r in R6 if r['c'] == 'primary' and r['o'] and not r.get('rk')]
+    ow_sec = [r for r in R6 if r['c'] == 'secondary' and r['o'] and not r.get('rk')]
+    sec2 = [r for r in R6 if r['c'] == 'secondary' and not r['o']]
+    ter2 = [r for r in R6 if r['c'] == 'tertiary' and not r['o']]
+    check(max(r['w'] for r in ow_prim) <= 10.4 + 1e-6 and max(r['w'] for r in ow_sec) <= 10.4 + 1e-6, 'one-way primary/secondary no longer drawn 20/11 m wide (max %.1f / %.1f)' % (max(r['w'] for r in ow_prim), max(r['w'] for r in ow_sec)))
+    check(sorted(set(r['w'] for r in sec2)) == [8.0, 11.0] and sorted(set(r['w'] for r in ter2)) == [7.2], 'two-way secondary 8.0 m (lanes=3 -> 11.0) and tertiary 7.2 m defaults (%s / %s)' % (sorted(set(r['w'] for r in sec2)), sorted(set(r['w'] for r in ter2))))
+    check(all('ln' in r and r['ln'] >= 1 for r in R6), 'every road carries its real lane count for markings (ln)')
+    ms_roads = [(r['n'], r['ms']) for r in R6 if r.get('ms')]
+    check(any(n == '충무로' and v == 80 for n, v in ms_roads) and any(n == '충무로' and v == 60 for n, v in ms_roads) and any(n == '번영로' and v == 50 for n, v in ms_roads) and any(n == '온여고길' and v == 60 for n, v in ms_roads), 'OSM maxspeed tags kept (충무로 60/80, 번영로 50, 온여고길 60): %d segments' % len(ms_roads))
+    sl6 = json.loads(ctx.eval('JSON.stringify(OD.signList())'))
+    check(any(s['lim'] == 80 for s in sl6['speed']) and any(s['lim'] == 60 for s in sl6['speed']) and any(s['lim'] == 50 for s in sl6['speed']), 'speed-limit signs include the OSM 80/60/50 values (%s)' % sorted(set(s['lim'] for s in sl6['speed'])))
+    check(len(sl6['oneway']) >= 20 and len(sl6['noEntry']) >= 20 and len(sl6['yield']) >= 6 and len(sl6['roundabout']) >= 6, 'one-way entry %d, no-entry %d, yield %d, roundabout direction %d signs' % (len(sl6['oneway']), len(sl6['noEntry']), len(sl6['yield']), len(sl6['roundabout'])))
+    # signs stand on clear ground
+    bad6 = json.loads(ctx.eval('''JSON.stringify((function(){ var L=OD.signList(), bad=0, tot=0;
+      ["oneway","noEntry","yield","roundabout"].forEach(function(k){ L[k].forEach(function(s){ tot++; if (OD.groundAt(s.x,s.y)==="road" || OD.insideBuilding(s.x,s.y) || OD.inWaterAt(s.x,s.y)) bad++; }); });
+      return [bad,tot]; })())'''))
+    check(bad6[0] == 0, 'new signs stand off the carriageway, outside buildings and water (%d of %d bad)' % (bad6[0], bad6[1]))
+    # signal cycle: 11 green / 3 amber / 10 red
+    sv = [ctxd.eval('OD.sigState(0, %d)' % t) for t in (0, 10, 11, 12, 14, 15, 23, 24)]
+    check(sv == [0, 0, 1, 1, 2, 2, 2, 0], 'shared signal cycle 11 s green / 3 s amber / 10 s red (%s)' % sv)
+    # AI traffic: one-way direction + signal stop/go
+    ctxT = jsrun.new_ctx()
+    ai = json.loads(ctxT.eval("""(function(){
+      OD.startGame('free'); OD.placeCar(-1300,-1300,0);
+      var bad=0, redF=0, redHeld=0, redRun=0, grF=0, grGo=0, onRk=0, cars=OD.trafficList().length;
+      for (var f=0; f<60*60; f++) {
+        OD.step(1/60);
+        var tl=OD.trafficList();
+        for (var i=0;i<tl.length;i++){ var tc=tl[i];
+          if (!tc.r) continue;
+          if (tc.r.rk) onRk++;
+          if (tc.r.o===1 && tc.dir!==1) bad++; if (tc.r.o===-1 && tc.dir!==-1) bad++;
+          if (tc.sigRed && tc.sigGap<=1.3 && tc.sigGap>=-0.6){ redF++; if (tc.v<0.4) redHeld++; if (tc.v>1.5) redRun++; }
+          if (!tc.sigRed && tc.sigGap>=0 && tc.sigGap<14){ grF++; if (tc.v>1.5) grGo++; }
+        }
+      }
+      return JSON.stringify({cars:cars, bad:bad, onRk:onRk, redF:redF, redHeld:redHeld, redRun:redRun, grF:grF, grGo:grGo});
+    })()"""))
+    print('   AI traffic:', ai)
+    check(ai['cars'] == 16 and ai['bad'] == 0 and ai['onRk'] == 0, 'AI traffic keeps to allowed one-way directions and never enters the roundabout ring (violations %d)' % ai['bad'])
+    check(ai['redF'] > 30 and ai['redHeld'] >= ai['redF'] * 0.97 and ai['redRun'] == 0, 'AI cars hold at the red stop line (%d / %d frames, ran %d)' % (ai['redHeld'], ai['redF'], ai['redRun']))
+    check(ai['grF'] > 10 and ai['grGo'] >= ai['grF'] * 0.5, 'AI cars pass on green (%d / %d frames at speed)' % (ai['grGo'], ai['grF']))
+    # player: wrong-way notice after 3+ s against a one-way street; speed limit on the current road
+    ctxW = jsrun.new_ctx()
+    ww = json.loads(ctxW.eval("""(function(){
+      OD.startGame('free');
+      var ri=-1; for (var i=0;i<OD.M.roads.length;i++){ var r=OD.M.roads[i]; if (r.n==='충무로' && r.c==='primary' && r.o===1 && r.ln===2 && r.w===7.2){ ri=i; break; } }
+      var r=OD.M.roads[ri], p=r.p, a=Math.atan2(p[2]-p[0], p[3]-p[1]);
+      var nn=p.length>>1, jj=Math.floor((nn-1)*0.35), mx=p[2*jj], my=p[2*jj+1], a2=Math.atan2(p[2*jj+2]-mx, p[2*jj+3]-my);
+      OD.placeCar(mx, my, a2); OD.setKey('ArrowUp', true); for (var q=0;q<30;q++) OD.step(1/60);
+      var lim=OD.S.car.limit, road=OD.S.car.road;
+      OD.placeCar(mx, my, a2+Math.PI); OD.S.wrongT=0; OD.S.wrongCd=0; OD.S.notice=''; OD.S.noticeT=0;
+      var saw=''; for (var f=0; f<60*5; f++){ OD.step(1/60); if (OD.S.notice && OD.S.notice.indexOf('일방통행')>=0){ saw=OD.S.notice; break; } }
+      return JSON.stringify({lim:lim, road:road, saw:saw});
+    })()"""))
+    check(ww['road'] == '충무로' and ww['lim'] == 60 and '일방통행' in ww['saw'], 'player limit readout (충무로 maxspeed %s) and wrong-way notice after 3 s (%s)' % (ww['lim'], ww['saw']))
+    # map data (minimap / nav buildings and roads)
+    mm = json.loads(ctxd.eval('JSON.stringify(OD.mapDataInfo())'))
+    check(mm['blds'] == 3492 and mm['areas'] >= 100 and mm['segs'] > 5000 and mm['named'] > 200, 'minimap/nav data: %d building footprints, %d areas, %d road segments (%d named)' % (mm['blds'], mm['areas'], mm['segs'], mm['named']))
+    check('drawMapCanvas' in open(os.path.join(_root, 'src', '06_hud.js'), encoding='utf-8').read() and 'mapPalette' in open(os.path.join(_root, 'src', '06_hud.js'), encoding='utf-8').read()
+          and 'DOM3._miniKey' in open(os.path.join(_root, 'src', '06_hud.js'), encoding='utf-8').read() and 'DOM3._navKey' in open(os.path.join(_root, 'src', '06_hud.js'), encoding='utf-8').read(),
+          'round 6: minimap/nav draw real map layers and only redraw on movement (throttled cache keys)')
+    src_w6 = open(os.path.join(_root, 'src', '03_world.js'), encoding='utf-8').read()
+    check('function buildRoundabouts' in src_w6 and 'function buildTunnels' in src_w6 and 'function updateSignals' in src_w6 and 'outsideRuns' not in src_w6
+          and 'paintArrow' in src_w6 and 'parkingStalls' in src_w6 and 'dashed yellow centre line' in src_w6,
+          'round 6 world: roundabout island, tunnel walls/ceiling/portal, dynamic signals, lane arrows, parking stalls, dashed/solid centre rules')
+
     # headless 3D init does not touch WebGL (OD.lighting reports defaults without renderer)
     check(ctxd.eval('OD.RND.ready') is False, 'logic-only init keeps the WebGL renderer uninitialised (headless-safe)')
 

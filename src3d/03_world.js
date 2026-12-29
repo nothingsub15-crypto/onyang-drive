@@ -179,7 +179,7 @@ function areaColor(t) {
   if (t === 'ped') { return '#b7b1a4'; }
   if (t === 'park' || t === 'wood' || t === 'green') { return '#6d8759'; }
   if (t === 'pitch') { return '#7b8a62'; }
-  if (t === 'parking') { return '#606266'; }
+  if (t === 'parking') { return '#86878a'; }
   if (t === 'lu:residential') { return '#8b9474'; }
   if (t === 'lu:commercial') { return '#8f8a82'; }
   if (t === 'lu:retail') { return '#8f8a82'; }
@@ -224,6 +224,9 @@ function buildAreas() {
    ROADS, SIDEWALKS, MARKINGS
    ========================================================================================= */
 function roadBaseColor(r) {
+  if (r.pk) { return r.seed < 0.5 ? '#8e8f92' : '#929396'; }     // parking aisle: bright asphalt / concrete
+  if (r.al) { return '#6c6d70'; }                                // alley: plain darker asphalt
+  if (r.tn) { return '#55575b'; }                                // tunnel interior roadway
   if (r.b) { return '#5a5b5f'; }
   if (r.c === 'service' || r.c === 'track') { return '#636468'; }
   if (r.c === 'pedestrian') { return '#8f8b82'; }
@@ -232,7 +235,10 @@ function roadBaseColor(r) {
 }
 function roadY(r) {
   var y = 0.06;
-  if (r.b) { y = 0.074; }
+  if (r.pk) { y = 0.052; }
+  else if (r.al) { y = 0.048; }
+  else if (r.tn) { y = 0.058; }
+  else if (r.b) { y = 0.074; }
   else if (r.c === 'service' || r.c === 'track') { y = 0.050; }
   else if (r.c === 'pedestrian' || r.c === 'living_street') { y = 0.054; }
   else if (r.c === 'primary' || r.c === 'primary_link' || r.c === 'trunk') { y = 0.070; }
@@ -254,18 +260,65 @@ function buildRoads() {
   var m = g.toMesh(matA, false, true);
   addToScene(m); W3.mats.road = matA;
 
-  // sidewalks + kerbs
+  // sidewalks + kerbs (round 6: any sidewalk/kerb quad touching a roundabout zone is dropped, so sidewalks never cross the ring)
   var texS = texSidewalk();
   var gs = new Geo(), gk = new Geo();
+  var rbsW = M.roundabouts || [];
   for (var j = 0; j < roads.length; j++) {
     var rd = roads[j];
     if (!(rd.sw > 0.05)) { continue; }
     var y = 0.145;
     var col = tint3('#d6d1c6', 0.94 + (rd.seed || 0) * 0.1);
-    ribbon(gs, rd.pts, rd.w / 2 + rd.sw, rd.w / 2, y, 1 / 2, 1 / 2, col);
-    ribbon(gs, rd.pts, -rd.w / 2, -rd.w / 2 - rd.sw, y, 1 / 2, 1 / 2, col);
-    curbFace(gk, rd.pts, rd.w / 2, roadY(rd), y, C3('#a9a49a'));
-    curbFace(gk, rd.pts, -rd.w / 2, roadY(rd), y, C3('#a9a49a'));
+    var pS = rd.pts, nS = pS.length >> 1;
+    var blocked = new Array(Math.max(0, nS - 1));
+    var offA = rd.w / 2 + rd.sw, offB = rd.w / 2;
+    var cornerAt = function (ii, off) {
+      var i0 = ii > 0 ? ii - 1 : 0, i1 = ii < nS - 1 ? ii + 1 : nS - 1;
+      var tx = pS[i1 * 2] - pS[i0 * 2], ty = pS[i1 * 2 + 1] - pS[i0 * 2 + 1], l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
+      return [pS[ii * 2] - ty * off, pS[ii * 2 + 1] + tx * off];
+    };
+    for (var i2 = 0; i2 < nS - 1; i2++) {
+      blocked[i2] = false;
+      var cs = [cornerAt(i2, offA), cornerAt(i2, offB), cornerAt(i2, -offA), cornerAt(i2, -offB), cornerAt(i2 + 1, offA), cornerAt(i2 + 1, offB), cornerAt(i2 + 1, -offA), cornerAt(i2 + 1, -offB)];
+      // 1) never inside a roundabout zone (sidewalks must not cross the ring)
+      for (var q = 0; q < rbsW.length && !blocked[i2]; q++) {
+        for (var c2 = 0; c2 < 8; c2++) {
+          if (Math.hypot(cs[c2][0] - rbsW[q].x, cs[c2][1] - rbsW[q].y) < rbsW[q].ro + 0.6) { blocked[i2] = true; break; }
+        }
+      }
+      // 2) never on another road's carriageway (e.g. the sidewalk between the two carriageways of a divided avenue)
+      for (var c3 = 0; c3 < 8 && !blocked[i2]; c3++) {
+        var qx = cs[c3][0], qy = cs[c3][1];
+        var ci2 = Math.floor(qx / CELL), cj2 = Math.floor(qy / CELL);
+        for (var gx2 = ci2 - 1; gx2 <= ci2 + 1 && !blocked[i2]; gx2++) {
+          for (var gy2 = cj2 - 1; gy2 <= cj2 + 1 && !blocked[i2]; gy2++) {
+            var arr2 = getGrid(segGrid, gx2, gy2); if (!arr2) { continue; }
+            for (var ai2 = 0; ai2 < arr2.length; ai2++) {
+              var sg2 = arr2[ai2]; if (sg2.ri === rd.i) { continue; }
+              if (sg2.c === 'service' || sg2.c === 'track' || sg2.c === 'pedestrian' || sg2.pk || sg2.al) { continue; }
+              var dx2 = sg2.x2 - sg2.x1, dy2 = sg2.y2 - sg2.y1, l22 = dx2 * dx2 + dy2 * dy2;
+              var t2 = l22 > 1e-6 ? clamp(((qx - sg2.x1) * dx2 + (qy - sg2.y1) * dy2) / l22, 0, 1) : 0;
+              if (Math.hypot(qx - (sg2.x1 + dx2 * t2), qy - (sg2.y1 + dy2 * t2)) < sg2.w / 2 + 0.15) { blocked[i2] = true; break; }
+            }
+          }
+        }
+      }
+    }
+    var sk = blocked ? function (k) { return blocked[k]; } : null;
+    ribbon(gs, rd.pts, rd.w / 2 + rd.sw, rd.w / 2, y, 1 / 2, 1 / 2, col, sk);
+    ribbon(gs, rd.pts, -rd.w / 2, -rd.w / 2 - rd.sw, y, 1 / 2, 1 / 2, col, sk);
+    var yk0 = roadY(rd), kerbCol = C3('#a9a49a');
+    for (var sideK = -1; sideK <= 1; sideK += 2) {
+      var offK = sideK * rd.w / 2;
+      for (var i3 = 0; i3 < nS - 1; i3++) {
+        if (blocked && blocked[i3]) { continue; }
+        var k0 = i3 > 0 ? i3 - 1 : 0, k1 = i3 < nS - 1 ? i3 + 1 : nS - 1;
+        var ktx = pS[k1 * 2] - pS[k0 * 2], kty = pS[k1 * 2 + 1] - pS[k0 * 2 + 1], kl = Math.hypot(ktx, kty) || 1; ktx /= kl; kty /= kl;
+        var kax = pS[i3 * 2] - kty * offK, kay = pS[i3 * 2 + 1] + ktx * offK;
+        var kbx = pS[(i3 + 1) * 2] - kty * offK, kby = pS[(i3 + 1) * 2 + 1] + ktx * offK;
+        gk.quad([kax, yk0, -kay], [kbx, yk0, -kby], [kbx, y, -kby], [kax, y, -kay], null, kerbCol);
+      }
+    }
   }
   var matS = new THREE.MeshLambertMaterial({ map: texS, vertexColors: true, side: THREE.DoubleSide });
   applyGroundFade(matS, 11, 34, 0.80);
@@ -303,12 +356,12 @@ function buildRoadDetails(texA) {
   }
   for (var i = 0; i < roads.length; i++) {
     var r = roads[i];
-    if (r.b || r.c === 'service' || r.c === 'track' || r.c === 'pedestrian' || r.w < 5.5) { continue; }
+    if (r.b || r.pk || r.al || r.c === 'service' || r.c === 'track' || r.c === 'pedestrian' || r.w < 5.5) { continue; }
     var y0 = roadY(r);
     var base = C3(roadBaseColor(r));
     var pts = r.pts, n = pts.length >> 1;
-    // 1) wheel tracks: two slightly darker bands per lane
-    var lanes = Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
+    // 1) wheel tracks: two slightly darker bands per lane (round 6: real lane count)
+    var lanes = r.ln || Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
     var trA = tint3Arr(base, 0.86), trB = tint3Arr(base, 0.82);
     for (var ln = 0; ln < lanes; ln++) {
       var off = -r.w / 2 + (ln + 0.5) * r.w / lanes;
@@ -409,6 +462,7 @@ function buildMarkings() {
   var g = new Geo();       // white / yellow paint, vertex colours
   var colY = C3('#dcb73a'), colW = C3('#cbc8be'), colD = C3('#c3c0b6');
   var i, j;
+  W3.stats.laneArrows = 0; W3.stats.crossingBars = 0; W3.stats.crossingLines = 0; W3.stats.parkingStalls = 0;
   function paintTape(ax, ay, bx, by, w, y, col) {
     if (!isFinite(ax + ay + bx + by)) { return; }
     var dx = bx - ax, dy = by - ay, l = Math.hypot(dx, dy); if (l < 1e-3) { return; }
@@ -422,97 +476,434 @@ function buildMarkings() {
     var c0 = [col[0] * f0, col[1] * f0, col[2] * f0], c1 = [col[0] * f1, col[1] * f1, col[2] * f1];
     g.quad(a, b, c, d, null, [c0, c0, c1, c1], [0, 1, 0]);
   }
-  function polyQuad(p) {
+  function polyQuad(p, y) {
     // p: [x0,y0, x1,y1, x2,y2, x3,y3] map coords
-    var pts = [[p[0], 0.094, -p[1]], [p[2], 0.094, -p[3]], [p[4], 0.094, -p[5]], [p[6], 0.094, -p[7]]];
+    var yy = y === undefined ? 0.094 : y;
+    var pts = [[p[0], yy, -p[1]], [p[2], yy, -p[3]], [p[4], yy, -p[5]], [p[6], yy, -p[7]]];
     g.quad(pts[0], pts[1], pts[2], pts[3], null, colW, [0, 1, 0]);
   }
+  function segNear(x, y, maxD, allowRk) {
+    var ci = Math.floor(x / CELL), cj = Math.floor(y / CELL), best = null, bd = 1e9;
+    for (var gx = ci - 1; gx <= ci + 1; gx++) {
+      for (var gy = cj - 1; gy <= cj + 1; gy++) {
+        var arr = getGrid(segGrid, gx, gy); if (!arr) { continue; }
+        for (var ai = 0; ai < arr.length; ai++) {
+          var s = arr[ai];
+          if (s.c === 'track' || s.c === 'pedestrian' || s.pk || s.al) { continue; }
+          if (s.rk && !allowRk) { continue; }
+          var dx = s.x2 - s.x1, dy = s.y2 - s.y1, l2 = dx * dx + dy * dy;
+          var t = l2 > 1e-6 ? clamp(((x - s.x1) * dx + (y - s.y1) * dy) / l2, 0, 1) : 0;
+          var qx = s.x1 + dx * t, qy = s.y1 + dy * t, d = Math.hypot(x - qx, y - qy);
+          if (d < bd) { bd = d; best = { d: d, s: s, qx: qx, qy: qy, tx: dx / (Math.sqrt(l2) || 1), ty: dy / (Math.sqrt(l2) || 1) }; }
+        }
+      }
+    }
+    return (best && bd <= maxD) ? best : null;
+  }
+  function onOtherRoad(x, y, ri) {
+    var ci = Math.floor(x / CELL), cj = Math.floor(y / CELL);
+    for (var gx = ci - 1; gx <= ci + 1; gx++) {
+      for (var gy = cj - 1; gy <= cj + 1; gy++) {
+        var arr = getGrid(segGrid, gx, gy); if (!arr) { continue; }
+        for (var ai = 0; ai < arr.length; ai++) {
+          var s = arr[ai]; if (s.ri === ri) { continue; }
+          var dx = s.x2 - s.x1, dy = s.y2 - s.y1, l2 = dx * dx + dy * dy;
+          var t = l2 > 1e-6 ? clamp(((x - s.x1) * dx + (y - s.y1) * dy) / l2, 0, 1) : 0;
+          if (Math.hypot(x - (s.x1 + dx * t), y - (s.y1 + dy * t)) <= s.w / 2 + 0.25) { return true; }
+        }
+      }
+    }
+    return false;
+  }
+
+  /* ---- road paint: edge lines; centre line (1 lane/dir = dashed yellow, 2+ = double solid); white lane dividers ---- */
   for (i = 0; i < roads.length; i++) {
     var r = roads[i];
+    if (r.rk) { continue; }                     // roundabout ring: circles drawn below
+    if (r.pk || r.al) { continue; }             // parking aisles / alleys: no road markings
     var pts = r.pts, n = pts.length >> 1;
-    var main = (r.c === 'primary' || r.c === 'secondary' || r.c === 'tertiary' || r.c === 'primary_link' || r.c === 'secondary_link' || r.c === 'tertiary_link');
     // edge lines
-    if (r.c !== 'service' && r.c !== 'track' && r.c !== 'pedestrian' && !r.b && r.w >= 5) {
+    if (r.c !== 'service' && r.c !== 'track' && r.c !== 'pedestrian' && !r.b && !r.tn && r.w >= 5) {
       for (var side = -1; side <= 1; side += 2) {
         var runs = edgeRuns(r, side);
-        for (var ri = 0; ri < runs.length; ri++) {
-          var run = runs[ri];
+        for (var ri2 = 0; ri2 < runs.length; ri2++) {
+          var run = runs[ri2];
           for (var k = 0; k + 3 < run.length; k += 4) { paintTape(run[k], run[k + 1], run[k + 2], run[k + 3], 0.16, 0.092, colD); }
         }
       }
     }
     // centre / lane lines
     if (r.w >= 5.6 && r.c !== 'pedestrian' && r.c !== 'service' && r.c !== 'track' && !r.b) {
-      var lanes = Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
+      var lanes = r.ln || Math.max(1, Math.round((r.w - (r.o ? 0.8 : 1.4)) / 3.2));
       var gaps = roadGaps(r);
+      var perDir = r.o ? lanes : Math.max(1, Math.floor(lanes / 2));
+      var laneW = r.o ? (r.w - 0.8) / lanes : (r.w - 1.4) / (perDir * 2);
+      var divOffs = [], kk;
+      if (r.o) { for (kk = 1; kk < lanes; kk++) { divOffs.push(-r.w / 2 + 0.4 + kk * laneW); } }
+      else if (perDir >= 2) { for (kk = 1; kk < perDir; kk++) { divOffs.push(0.7 + kk * laneW); divOffs.push(-(0.7 + kk * laneW)); } }
       for (j = 0; j < n - 1; j++) {
         if (r.skipC && r.skipC[j]) { continue; }
         var x1 = pts[2 * j], y1 = pts[2 * j + 1], x2 = pts[2 * j + 2], y2 = pts[2 * j + 3];
         var dl = Math.hypot(x2 - x1, y2 - y1); if (dl < 0.5) { continue; }
         var tx = (x2 - x1) / dl, ty = (y2 - y1) / dl;
-        (function (x1, y1, tx, ty, dl, r, lanes) {
+        (function (x1, y1, tx, ty, dl, r, lanes, perDir, divOffs) {
           segVisible(gaps[j], function (ta, tb) {
             var ax = x1 + tx * dl * ta, ay = y1 + ty * dl * ta, bx = x1 + tx * dl * tb, by = y1 + ty * dl * tb;
+            var runLen = dl * (tb - ta);
             if (!r.o) {
-              for (var sgn = -1; sgn <= 1; sgn += 2) {
-                var ox = -ty * 0.13 * sgn, oy = tx * 0.13 * sgn;
-                paintTape(ax + ox, ay + oy, bx + ox, by + oy, 0.12, 0.094, colY);
-              }
-            } else if (lanes >= 2) {
-              var runLen = dl * (tb - ta);
-              for (var ln = 1; ln < lanes; ln++) {
-                var off = -r.w / 2 + ln * r.w / lanes;
-                var ox2 = -ty * off, oy2 = tx * off;
-                // 3 m dash / 5 m gap along the run
+              if (perDir <= 1) {
+                // 1 lane each way: dashed yellow centre line (3 m dash / 3 m gap)
                 var s = 0;
                 while (s < runLen) {
                   var e = Math.min(runLen, s + 3.0);
-                  paintTape(ax + (bx - ax) * (s / runLen) + ox2, ay + (by - ay) * (s / runLen) + oy2, ax + (bx - ax) * (e / runLen) + ox2, ay + (by - ay) * (e / runLen) + oy2, 0.13, 0.093, colW);
-                  s += 8.0;
+                  paintTape(ax + (bx - ax) * (s / runLen), ay + (by - ay) * (s / runLen), ax + (bx - ax) * (e / runLen), ay + (by - ay) * (e / runLen), 0.13, 0.094, colY);
+                  s += 6.0;
+                }
+              } else {
+                for (var sgn = -1; sgn <= 1; sgn += 2) {
+                  var ox = -ty * 0.13 * sgn, oy = tx * 0.13 * sgn;
+                  paintTape(ax + ox, ay + oy, bx + ox, by + oy, 0.12, 0.094, colY);
                 }
               }
             }
+            // white dashed lane dividers (3 m dash / 5 m gap)
+            for (var di = 0; di < divOffs.length; di++) {
+              var off = divOffs[di], ox2 = -ty * off, oy2 = tx * off;
+              var s2 = 0;
+              while (s2 < runLen) {
+                var e2 = Math.min(runLen, s2 + 3.0);
+                paintTape(ax + (bx - ax) * (s2 / runLen) + ox2, ay + (by - ay) * (s2 / runLen) + oy2, ax + (bx - ax) * (e2 / runLen) + ox2, ay + (by - ay) * (e2 / runLen) + oy2, 0.13, 0.093, colW);
+                s2 += 8.0;
+              }
+            }
           });
-        })(x1, y1, tx, ty, dl, r, lanes);
+        })(x1, y1, tx, ty, dl, r, lanes, perDir, divOffs);
       }
     }
   }
-  // crosswalks + stop lines (same rule as round 6)
+
+  /* ---- zebra crossings from the real footway=crossing lines (140) ---- */
+  var drawnCross = [];
+  function zebra(cx0, cy0, bdx, bdy, wdx, wdy, span, yC, seedI) {
+    var barLen = 4.0, barW = 0.5, pitch = 1.0;
+    var nbars = Math.max(2, Math.floor((span - 0.1) / pitch));
+    var startU = -(nbars * pitch - (pitch - barW)) / 2;
+    for (var bj = 0; bj < nbars; bj++) {
+      var u0 = startU + bj * pitch, u1 = u0 + barW, hl = barLen / 2;
+      var ax = cx0 + wdx * u0 - bdx * hl, ay = cy0 + wdy * u0 - bdy * hl;
+      var bx = cx0 + wdx * u0 + bdx * hl, by = cy0 + wdy * u0 + bdy * hl;
+      var cx2 = cx0 + wdx * u1 + bdx * hl, cy2 = cy0 + wdy * u1 + bdy * hl;
+      var dx2 = cx0 + wdx * u1 - bdx * hl, dy2 = cy0 + wdy * u1 - bdy * hl;
+      var cwf = 0.80 + rnd1(seedI * 7.1 + bj * 3.3) * 0.20;
+      if (rnd1(seedI * 2.9 + bj * 5.7) < 0.12) { cwf *= 0.72; }
+      var cwC = [colW[0] * cwf, colW[1] * cwf, colW[2] * cwf];
+      g.quad([ax, yC, -ay], [bx, yC, -by], [cx2, yC, -cy2], [dx2, yC, -dy2], null, cwC, [0, 1, 0]);
+    }
+    W3.stats.crossingBars += nbars;
+  }
+  var cLines = M.crossingLines || [];
+  for (var cli = 0; cli < cLines.length; cli++) {
+    var cl = cLines[cli];
+    if (cl.u) { continue; }                      // unmarked crossing: no zebra paint
+    var cp = cl.p, cn = cp.length >> 1;
+    if (cn < 2) { continue; }
+    var mx = 0, my = 0;
+    for (j = 0; j < cn; j++) { mx += cp[2 * j]; my += cp[2 * j + 1]; }
+    mx /= cn; my /= cn;
+    var nb = segNear(mx, my, 12, false);
+    if (!nb) { continue; }
+    var wdx = cp[2 * cn - 2] - cp[0], wdy = cp[2 * cn - 1] - cp[1];
+    var wl = Math.hypot(wdx, wdy) || 1; wdx /= wl; wdy /= wl;
+    // clip the walking line to the carriageway strip (across offset within ±w/2)
+    var nx0 = nb.ty, ny0 = -nb.tx;
+    var clip = [], span = 0;
+    for (j = 0; j < cn; j++) {
+      var px = cp[2 * j], py = cp[2 * j + 1];
+      var u = (px - nb.qx) * nx0 + (py - nb.qy) * ny0;
+      if (Math.abs(u) <= nb.s.w / 2 - 0.25) { clip.push([px, py]); }
+    }
+    if (clip.length < 2) {
+      var p0x = cp[0], p0y = cp[1], p1x = cp[2 * cn - 2], p1y = cp[2 * cn - 1];
+      var uA = (p0x - nb.qx) * nx0 + (p0y - nb.qy) * ny0, uB = (p1x - nb.qx) * nx0 + (p1y - nb.qy) * ny0;
+      var lim = nb.s.w / 2 - 0.3;
+      if ((uA > lim && uB > lim) || (uA < -lim && uB < -lim)) { continue; }
+      var t0 = 0, t1 = 1;
+      if (uA < -lim) { t0 = (-lim - uA) / (uB - uA); } else if (uA > lim) { t0 = (lim - uA) / (uB - uA); }
+      if (uB < -lim) { t1 = (-lim - uA) / (uB - uA); } else if (uB > lim) { t1 = (lim - uA) / (uB - uA); }
+      if (t1 < t0) { var tt0 = t0; t0 = t1; t1 = tt0; }
+      clip = [[p0x + (p1x - p0x) * t0, p0y + (p1y - p0y) * t0], [p0x + (p1x - p0x) * t1, p0y + (p1y - p0y) * t1]];
+    }
+    var cxm = 0, cym = 0;
+    for (j = 0; j < clip.length; j++) { cxm += clip[j][0]; cym += clip[j][1]; }
+    cxm /= clip.length; cym /= clip.length;
+    for (j = 0; j + 1 < clip.length; j++) { span += Math.hypot(clip[j + 1][0] - clip[j][0], clip[j + 1][1] - clip[j][1]); }
+    span = Math.min(span, nb.s.w - 0.5);
+    // bar axis = road tangent made perpendicular to the walking direction
+    var bdx = nb.tx - (nb.tx * wdx + nb.ty * wdy) * wdx, bdy = nb.ty - (nb.tx * wdx + nb.ty * wdy) * wdy;
+    var bl = Math.hypot(bdx, bdy);
+    if (bl < 0.4) { bdx = nb.tx; bdy = nb.ty; bl = 1; }
+    bdx /= bl; bdy /= bl;
+    var cwdx = clip[clip.length - 1][0] - clip[0][0], cwdy = clip[clip.length - 1][1] - clip[0][1];
+    var cwl = Math.hypot(cwdx, cwdy) || 1; wdx = cwdx / cwl; wdy = cwdy / cwl;
+    if (span >= 1.2) {
+      zebra(cxm, cym, bdx, bdy, wdx, wdy, span, roadY(nb.s) + 0.014, cli + 3);
+      drawnCross.push([cxm, cym]);
+      W3.stats.crossingLines++;
+    }
+  }
+  /* node crossings with no crossing line nearby keep the round-6 rule (clipped to the carriageway) */
   for (i = 0; i < M.crossings.length; i++) {
     var cr = M.crossings[i];
-    var nb = nearestSeg(cr[0], cr[1], 1);
-    if (!nb || nb.d > 16) { continue; }
-    var tx = nb.tx, ty = nb.ty, nx = ty, ny = -tx;
-    var w = Math.min(nb.s.w, 22);
-    var barLen = 4.0, barW = 0.5, pitch = 1.0;
-    var nbars = Math.max(2, Math.floor((w - 0.8) / pitch));
-    var startU = -(nbars * pitch - (pitch - barW)) / 2;
-    var colX = nb.qx, colY = nb.qy;
-    var yC = roadY(nb.s) + 0.012;
-    for (j = 0; j < nbars; j++) {
-      var u0 = startU + j * pitch, u1 = u0 + barW;
-      var ax = colX + tx * (-barLen / 2) + nx * u0, ay = colY + ty * (-barLen / 2) + ny * u0;
-      var bx = colX + tx * (-barLen / 2) + nx * u1, by = colY + ty * (-barLen / 2) + ny * u1;
-      var cxx = colX + tx * (barLen / 2) + nx * u1, cyy = colY + ty * (barLen / 2) + ny * u1;
-      var dxx = colX + tx * (barLen / 2) + nx * u0, dyy = colY + ty * (barLen / 2) + ny * u0;
-      var cwf = 0.80 + rnd1(i * 7.1 + j * 3.3) * 0.20;
-      if (rnd1(i * 2.9 + j * 5.7) < 0.12) { cwf *= 0.72; }
-      var cwC = [colW[0] * cwf, colW[1] * cwf, colW[2] * cwf];
-      g.quad([ax, yC, -ay], [bx, yC, -by], [cxx, yC, -cyy], [dxx, yC, -dyy], null, cwC, [0, 1, 0]);
+    var covered = false;
+    for (var dc = 0; dc < drawnCross.length; dc++) { if (Math.hypot(drawnCross[dc][0] - cr[0], drawnCross[dc][1] - cr[1]) < 7.5) { covered = true; break; } }
+    if (covered) { continue; }
+    var nb2 = segNear(cr[0], cr[1], 16, false);
+    if (!nb2) { continue; }
+    var w2 = Math.min(nb2.s.w, 22);
+    var tpx = cr[0] - nb2.qx, tpy = cr[1] - nb2.qy;
+    var along = clamp(tpx * nb2.tx + tpy * nb2.ty, -(w2 / 2), (w2 / 2));
+    var ccx = nb2.qx + nb2.tx * along, ccy = nb2.qy + nb2.ty * along;
+    var nbx = nb2.ty, nby = -nb2.tx;
+    zebra(ccx, ccy, nb2.tx, nb2.ty, nbx, nby, w2 - 0.6, roadY(nb2.s) + 0.014, i + 1);
+  }
+  /* stop lines at signalised crossings + lane arrows (2+ lanes per direction; positions approximated) */
+  function paintArrow(bx0, by0, hx, hy, rx, ry, kind, y) {
+    function P(u, v) { return [bx0 + hx * u + rx * v, y, -(by0 + hy * u + ry * v)]; }
+    function Q(u0, v0, u1, v1, u2, v2, u3, v3) { g.quad(P(u0, v0), P(u1, v1), P(u2, v2), P(u3, v3), null, colW, [0, 1, 0]); }
+    function T(u0, v0, u1, v1, u2, v2) { g.tri(P(u0, v0), P(u1, v1), P(u2, v2), null, colW, [0, 1, 0]); }
+    var hl = 1.3;
+    if (kind === 'straight') {
+      Q(-hl, -0.085, -hl, 0.085, 0.5, 0.085, 0.5, -0.085);
+      T(0.5, -0.36, 0.5, 0.36, hl, 0);
+    } else {
+      Q(-hl, -0.085, -hl, 0.085, 0.05, 0.085, 0.05, -0.085);
+      Q(0.05, 0.085, 0.05, -0.085, 0.58, -0.52, 0.76, -0.38);
+      T(0.46, -0.84, 0.98, -0.90, 0.58, -0.30);
     }
-    if (cr[2]) {
-      var slOff = 4.0 + 1.3;
-      for (var sd = -1; sd <= 1; sd += 2) {
-        polyQuad([colX + tx * slOff * sd + nx * (-w / 2), colY + ty * slOff * sd + ny * (-w / 2),
-          colX + tx * (slOff - 0.45) * sd + nx * (-w / 2), colY + ty * (slOff - 0.45) * sd + ny * (-w / 2),
-          colX + tx * (slOff - 0.45) * sd + nx * (w / 2), colY + ty * (slOff - 0.45) * sd + ny * (w / 2),
-          colX + tx * slOff * sd + nx * (w / 2), colY + ty * slOff * sd + ny * (w / 2)]);
+  }
+  for (i = 0; i < M.crossings.length; i++) {
+    var crs = M.crossings[i];
+    if (!crs[2]) { continue; }
+    var nbS = segNear(crs[0], crs[1], 16, false);
+    if (!nbS) { continue; }
+    var txS = nbS.tx, tyS = nbS.ty, nxS = tyS, nyS = -txS;
+    var wS = Math.min(nbS.s.w, 22);
+    var colX = nbS.qx, colY = nbS.qy;
+    var slOff = 4.0 + 1.3;
+    for (var sds = -1; sds <= 1; sds += 2) {
+      // round 6: on a one-way carriageway only the allowed approach side gets a stop line / arrows
+      if (nbS.s.o && (-sds) !== nbS.s.o) { continue; }
+      polyQuad([colX + txS * slOff * sds + nxS * (-wS / 2), colY + tyS * slOff * sds + nyS * (-wS / 2),
+        colX + txS * (slOff - 0.45) * sds + nxS * (-wS / 2), colY + tyS * (slOff - 0.45) * sds + nyS * (-wS / 2),
+        colX + txS * (slOff - 0.45) * sds + nxS * (wS / 2), colY + tyS * (slOff - 0.45) * sds + nyS * (wS / 2),
+        colX + txS * slOff * sds + nxS * (wS / 2), colY + tyS * slOff * sds + nyS * (wS / 2)]);
+    }
+    var lnS = nbS.s.ln || 2;
+    var perS = nbS.s.o ? lnS : Math.max(1, Math.floor(lnS / 2));
+    if (perS >= 2 && nbS.s.w >= 10.0 && nbS.s.c !== 'service') {
+      var laneWS = nbS.s.o ? (nbS.s.w - 0.8) / lnS : (nbS.s.w - 1.4) / (perS * 2);
+      for (var sda = -1; sda <= 1; sda += 2) {
+        if (nbS.s.o && (-sda) !== nbS.s.o) { continue; }
+        var hxa = -sda * txS, hya = -sda * tyS, rxa = hya, rya = -hxa;
+        var dCA = slOff + 4.3, ax0 = colX + txS * dCA * sda, ay0 = colY + tyS * dCA * sda;
+        for (var la = 0; la < perS; la++) {
+          // two-way: lane 0 nearest the centre line (left-turn lane); one-way: lanes span the full width, lane 0 at the left edge
+          var loffa = nbS.s.o ? -((nbS.s.w - 0.8) / 2 - laneWS * (la + 0.5)) : (0.7 + laneWS * (la + 0.5));
+          var axa = ax0 + rxa * loffa, aya = ay0 + rya * loffa;
+          paintArrow(axa, aya, hxa, hya, rxa, rya, la === 0 ? 'left' : 'straight', roadY(nbS.s) + 0.016);
+          W3.stats.laneArrows++;
+        }
       }
     }
   }
+
+  /* ---- roundabout ring paint: dashed lane divider circle + edge circles + entry yield dashes ---- */
+  var rbsP = M.roundabouts || [];
+  for (var rbp = 0; rbp < rbsP.length; rbp++) {
+    var rb = rbsP[rbp];
+    var nDash = Math.max(12, Math.round(2 * Math.PI * rb.rc / 4.0));
+    for (var kd = 0; kd < nDash; kd++) {
+      var a0 = 2 * Math.PI * kd / nDash, a1 = a0 + (2 * Math.PI / nDash) * 0.5;
+      paintTape(rb.x + Math.cos(a0) * rb.rc, rb.y + Math.sin(a0) * rb.rc, rb.x + Math.cos(a1) * rb.rc, rb.y + Math.sin(a1) * rb.rc, 0.13, 0.094, colW);
+    }
+    var nEdge = 40;
+    for (var ke = 0; ke < nEdge; ke++) {
+      var b0 = 2 * Math.PI * ke / nEdge, b1 = 2 * Math.PI * (ke + 1) / nEdge;
+      paintTape(rb.x + Math.cos(b0) * rb.ro, rb.y + Math.sin(b0) * rb.ro, rb.x + Math.cos(b1) * rb.ro, rb.y + Math.sin(b1) * rb.ro, 0.15, 0.092, colD);
+      var rinE = rb.ri + 0.28;
+      paintTape(rb.x + Math.cos(b0) * rinE, rb.y + Math.sin(b0) * rinE, rb.x + Math.cos(b1) * rinE, rb.y + Math.sin(b1) * rinE, 0.15, 0.092, colD);
+    }
+  }
+  for (var yi = 0; yi < yieldLocs.length; yi++) {
+    var yl = yieldLocs[yi];
+    var rvx = yl.uy, rvy = -yl.ux;
+    for (var od = 0.4; od < yl.w / 2 - 0.1; od += 0.85) {
+      var qx = yl.x + rvx * od, qy = yl.y + rvy * od;
+      paintTape(qx - rvx * 0.2, qy - rvy * 0.2, qx + rvx * 0.2, qy + rvy * 0.2, 0.45, 0.094, colW);
+    }
+  }
+
+  /* ---- parking aisles: white stall dividers (approx 2.5 x 5.0 m) on both sides where the ground is clear ---- */
+  for (i = 0; i < roads.length; i++) {
+    var rpk = roads[i];
+    if (!rpk.pk) { continue; }
+    var pp = rpk.pts, np = pp.length >> 1, acc = 0;
+    for (j = 0; j < np - 1; j++) {
+      var axp = pp[2 * j], ayp = pp[2 * j + 1], bxp = pp[2 * j + 2], byp = pp[2 * j + 3];
+      var dlp = Math.hypot(bxp - axp, byp - ayp); if (dlp < 0.5) { continue; }
+      var txp = (bxp - axp) / dlp, typ = (byp - ayp) / dlp, nxp = -typ, nyp = txp;
+      var dstart = (2.5 - (acc % 2.5)) % 2.5;
+      for (var dp = dstart; dp <= dlp + 0.01; dp += 2.5) {
+        var sx = axp + txp * dp, sy = ayp + typ * dp;
+        for (var sdP = -1; sdP <= 1; sdP += 2) {
+          var e0x = sx + nxp * sdP * (rpk.w / 2 + 0.12), e0y = sy + nyp * sdP * (rpk.w / 2 + 0.12);
+          var e1x = sx + nxp * sdP * (rpk.w / 2 + 5.0), e1y = sy + nyp * sdP * (rpk.w / 2 + 5.0);
+          var okP = true;
+          for (var sp3 = 0; sp3 <= 2; sp3++) {
+            var tq = sp3 / 2, qxp = e0x + (e1x - e0x) * tq, qyp = e0y + (e1y - e0y) * tq;
+            if (onOtherRoad(qxp, qyp, rpk.i) || inBuilding(qxp, qyp) || inWater(qxp, qyp) || bldAt(qxp, qyp, 0.1).length) { okP = false; break; }
+            if (sp3 === 2 && inDrivableArea(qxp, qyp) !== 'parking') { okP = false; break; }
+          }
+          if (!okP) { continue; }
+          paintTape(e0x, e0y, e1x, e1y, 0.10, 0.088, colW);
+          paintTape(e1x - txp * 0.55, e1y - typ * 0.55, e1x + txp * 0.55, e1y + typ * 0.55, 0.10, 0.088, colW);
+          W3.stats.parkingStalls++;
+        }
+      }
+      acc += dlp;
+    }
+  }
+
   var mat = new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide });
   addToScene(g.toMesh(mat, false, true));
   W3.mats.mark = mat;
+}
+
+/* ---- round 6: roundabout central island (kerb + concrete apron + grass/planting) ---- */
+function buildRoundabouts() {
+  var rbs = M.roundabouts || [];
+  if (!rbs.length) { return; }
+  var gK = new Geo(), gA = new Geo(), gI = new Geo(), gS = new Geo();
+  var N = 48;
+  W3.stats.roundabouts = [];
+  for (var ri = 0; ri < rbs.length; ri++) {
+    var rb = rbs[ri], cx = rb.x, cy = rb.y;
+    var rIn = rb.ri, rOut = rb.rc - rb.w / 2 + 0.18, rG = rIn - 0.32;
+    for (var k = 0; k < N; k++) {
+      var a0 = 2 * Math.PI * k / N, a1 = 2 * Math.PI * (k + 1) / N;
+      var c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+      // concrete apron between kerb and carriageway (top at 0.150, same as sidewalk)
+      gA.quad([cx + c0 * rIn, 0.150, -(cy + s0 * rIn)], [cx + c0 * rOut, 0.150, -(cy + s0 * rOut)],
+        [cx + c1 * rOut, 0.150, -(cy + s1 * rOut)], [cx + c1 * rIn, 0.150, -(cy + s1 * rIn)], null, C3('#b6b1a5'), [0, 1, 0]);
+      // kerb ring: outer vertical face (0.06..0.16) + top ring (rIn-0.26..rIn at 0.165)
+      gK.quad([cx + c0 * rIn, 0.058, -(cy + s0 * rIn)], [cx + c1 * rIn, 0.058, -(cy + s1 * rIn)],
+        [cx + c1 * rIn, 0.160, -(cy + s1 * rIn)], [cx + c0 * rIn, 0.160, -(cy + s0 * rIn)], null, C3('#a9a49a'));
+      gK.quad([cx + c0 * (rIn - 0.26), 0.165, -(cy + s0 * (rIn - 0.26))], [cx + c0 * rIn, 0.165, -(cy + s0 * rIn)],
+        [cx + c1 * rIn, 0.165, -(cy + s1 * rIn)], [cx + c1 * (rIn - 0.26), 0.165, -(cy + s1 * (rIn - 0.26))], null, C3('#c2bdb1'), [0, 1, 0]);
+      // grass / planting bed inside the kerb
+      gI.tri([cx, 0.172, -cy], [cx + c1 * rG, 0.172, -(cy + s1 * rG)], [cx + c0 * rG, 0.172, -(cy + s0 * rG)], null, C3('#5f7d49'), [0, 1, 0]);
+    }
+    // low shrubs / planting mounds on the island (low-poly domes)
+    for (var sb = 0; sb < 6; sb++) {
+      var ang = sb * 1.05 + ri * 0.9, rr = Math.max(1.5, rG * (0.28 + 0.26 * Math.abs(Math.sin(sb * 2.3 + ri * 1.7))));
+      var bx = cx + Math.cos(ang) * rr, by = cy + Math.sin(ang) * rr;
+      var br = Math.min(1.5, rG * 0.24) * (0.8 + 0.4 * Math.abs(Math.sin(sb * 1.3 + ri)));
+      var bh = br * 0.75;
+      for (var kk = 0; kk < 8; kk++) {
+        var t0 = 2 * Math.PI * kk / 8, t1 = 2 * Math.PI * (kk + 1) / 8;
+        gS.tri([bx + Math.cos(t0) * br, 0.20, -(by + Math.sin(t0) * br)], [bx + Math.cos(t1) * br, 0.20, -(by + Math.sin(t1) * br)], [bx, 0.20 + bh, -by], null, C3(kk % 2 ? '#3f5e35' : '#48693b'), null);
+      }
+    }
+    W3.stats.roundabouts.push({ x: cx, y: cy, rc: rb.rc, ri: rb.ri, ro: rb.ro, w: rb.w });
+  }
+  var matK = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gK.toMesh(matK, true, true));
+  var matA = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gA.toMesh(matA, false, true));
+  var matI = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gI.toMesh(matI, false, true));
+  var matS = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gS.toMesh(matS, true, false));
+}
+
+/* ---- round 6: tunnels (walls, ceiling, portals, interior lights) ---- */
+function buildTunnels() {
+  var gW = new Geo(), gC = new Geo(), gL = new Geo(), gP = new Geo();
+  var H = 4.6, TH = 0.35, nT = 0, minY = 1e9, maxY = -1e9;
+  for (var i = 0; i < roads.length; i++) {
+    var r = roads[i];
+    if (!r.tn) { continue; }
+    nT++;
+    var p = r.pts, n = p.length >> 1, hw = r.w / 2;
+    var y0 = roadY(r);
+    var colW = C3('#8d8d88'), colC = C3('#787976'), colP = C3('#99988f');
+    function addBox(x, y, z0, a, hl, hwc, h0, h1, col) { obbBox(gP, x, y, z0, a, hl, hwc, h0, h1, col); }
+    // walls: inner faces along both carriageway edges, plus a thin top lip (concrete)
+    for (var j = 0; j < n - 1; j++) {
+      var ax = p[2 * j], ay = p[2 * j + 1], bx = p[2 * j + 2], by = p[2 * j + 3];
+      var dl = Math.hypot(bx - ax, by - ay); if (dl < 0.2) { continue; }
+      var tx = (bx - ax) / dl, ty = (by - ay) / dl, nx = -ty, ny = tx;
+      for (var side = -1; side <= 1; side += 2) {
+        var o = hw + 0.12;
+        var a0x = ax + nx * o * side, a0y = ay + ny * o * side, b0x = bx + nx * o * side, b0y = by + ny * o * side;
+        // inner wall face (normal toward the road centre)
+        gW.quad([a0x, y0, -a0y], [b0x, y0, -b0y], [b0x, H, -b0y], [a0x, H, -a0y], null, colW, [-nx * side, 0, ny * side]);
+        // wall thickness (top strip 0.34 m wide) at H
+        var a1x = ax + nx * (o + TH) * side, a1y = ay + ny * (o + TH) * side, b1x = bx + nx * (o + TH) * side, b1y = by + ny * (o + TH) * side;
+        gW.quad([a0x, H, -a0y], [b0x, H, -b0y], [b1x, H, -b1y], [a1x, H, -a1y], null, colP, [0, 1, 0]);
+      }
+      // ceiling slab spanning the full width (facing down)
+      var cxq = [ax - nx * (hw + TH), H + 0.02, -(ay - ny * (hw + TH))], dxq = [ax + nx * (hw + TH), H + 0.02, -(ay + ny * (hw + TH))];
+      var exq = [bx + nx * (hw + TH), H + 0.02, -(by + ny * (hw + TH))], fxq = [bx - nx * (hw + TH), H + 0.02, -(by - ny * (hw + TH))];
+      gC.quad(cxq, dxq, exq, fxq, null, colC, [0, -1, 0]);
+    }
+    // portals: header wall + two side pillars at both ends + name plate strip
+    for (var e = 0; e < 2; e++) {
+      var idx = e === 0 ? 0 : n - 1, pdx = e === 0 ? 1 : -1;
+      var qx = p[2 * idx], qy = p[2 * idx + 1];
+      var q2 = p[2 * (e === 0 ? 1 : Math.max(0, n - 2))], q2y = p[2 * (e === 0 ? 1 : Math.max(0, n - 2)) + 1];
+      var dtx = (q2 - qx) * pdx, dty = (q2y - qy) * pdx, dtl = Math.hypot(dtx, dty) || 1;
+      var ntx = dtx / dtl, nty = dty / dtl;           // pointing into the tunnel
+      var pnx = -nty, pny = ntx;
+      var ang = Math.atan2(ntx, nty);
+      // header wall above the opening (from H to H+2.2)
+      obbBox(gP, qx, qy, H + 0.02, ang, 0.35, hw + TH + 0.45, 0, 2.1, colP);
+      // side pillars
+      for (var ps = -1; ps <= 1; ps += 2) {
+        var px3 = qx + pnx * (hw + TH * 0.5 + 0.25) * ps, py3 = qy + pny * (hw + TH * 0.5 + 0.25) * ps;
+        obbBox(gP, px3, py3, y0, ang, 0.38, 0.42, 0, H + 0.5, colP);
+      }
+    }
+    // interior ceiling lights: small warm boxes every ~9 m along the centre line
+    var acc = 0;
+    for (var jl = 0; jl < n - 1; jl++) {
+      var lx1 = p[2 * jl], ly1 = p[2 * jl + 1], lx2 = p[2 * jl + 2], ly2 = p[2 * jl + 3];
+      var len = Math.hypot(lx2 - lx1, ly2 - ly1);
+      var stepL = 9.0, d0 = (stepL - (acc % stepL)) % stepL;
+      for (var dl2 = d0; dl2 <= len; dl2 += stepL) {
+        var t = dl2 / (len || 1), mx = lx1 + (lx2 - lx1) * t, my = ly1 + (ly2 - ly1) * t;
+        var la = Math.atan2(lx2 - lx1, ly2 - ly1);
+        obbBox(gL, mx, my, H - 0.16, la, 0.55, 0.15, 0, 0.08, C3('#ffe8b0'));
+      }
+      acc += len;
+    }
+    minY = Math.min(minY, y0); maxY = Math.max(maxY, H + 2.2);
+  }
+  if (!nT) { return; }
+  var matW = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gW.toMesh(matW, true, true));
+  var matC = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  var meshC = gC.toMesh(matC, true, true);
+  addToScene(meshC);
+  var matP = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  addToScene(gP.toMesh(matP, true, true));
+  var matL = new THREE.MeshBasicMaterial({ vertexColors: true });
+  addToScene(gL.toMesh(matL, false, false));
+  // stats for the browser verification: ceiling slab height and tunnel count
+  var bbC = new THREE.Box3().setFromBufferAttribute(meshC.geometry.attributes.position);
+  W3.stats.tunnels = nT;
+  W3.stats.tunnelCeilY = [Math.round(bbC.min.y * 100) / 100, Math.round(bbC.max.y * 100) / 100];
+  W3.stats.tunnelLightCount = gL.nv / 20;
 }
 
 /* =========================================================================================
@@ -1256,6 +1647,10 @@ function buildPolesWires() {
 
   // traffic signal poles: vertical pole at (x,y) + horizontal arm (ax,ay) + head at arm end
   var gs = new Geo(), gsh = new Geo();
+  W3.signalLamps = [];
+  var SIG_ON = ['#ff4636', '#f2c93c', '#35e070'], SIG_OFF = ['#3a1512', '#3a3210', '#143a22'];
+  W3.sigOn = [C3(SIG_ON[0]), C3(SIG_ON[1]), C3(SIG_ON[2])];
+  W3.sigOff = [C3(SIG_OFF[0]), C3(SIG_OFF[1]), C3(SIG_OFF[2])];
   for (i = 0; i < sigF.length; i++) {
     var S0 = sigF[i];
     var sx = S0.x, sy = S0.y, sl = Math.hypot(S0.ax, S0.ay), sdx = S0.ax / sl, sdy = S0.ay / sl;
@@ -1272,13 +1667,13 @@ function buildPolesWires() {
     // signal head hanging near the arm end: long axis along the arm (across the lanes), faces up/down the road
     var hxm = ex - sdx * 0.55, hym = ey - sdy * 0.55;
     obbBox(gsh, hxm, hym, az - 0.52, armAng, 0.62, 0.20, 0, 0.40, C3('#2b2f34'));
-    // three lamps on the face toward the road (-sdx,-sdy side of head): red / amber / green (phase per pole)
-    var phase = Math.floor(S0.ph) % 3;
-    var lamCols = phase === 0 ? ['#3a1512', '#3a3210', '#35d06a'] : (phase === 1 ? ['#3a1512', '#e8c33a', '#143a22'] : ['#ff4636', '#3a3210', '#143a22']);
-    var fillCols = phase === 0 ? ['#7a4a44', '#6a6240', '#9affd0'] : (phase === 1 ? ['#7a4a44', '#ffe27a', '#3a7a5a'] : ['#ff9a8a', '#6a6240', '#3a7a5a']);
+    // three lamps on the face toward the road (-sdx,-sdy side of head): red / amber / green — animated from the shared cycle
+    var st0 = sigState(S0.ph, 0), act0 = st0 === 0 ? 2 : (st0 === 1 ? 1 : 0);
     for (var li = 0; li < 3; li++) {
       var lx3 = hxm + sdx * (0.34 - li * 0.34), ly3 = hym + sdy * (0.34 - li * 0.34);
-      obbBox(gsh, lx3, ly3, az - 0.42, armAng, 0.105, 0.19, 0, 0.24, C3(lamCols[li]));
+      var v0 = gsh.nv;
+      obbBox(gsh, lx3, ly3, az - 0.42, armAng, 0.105, 0.19, 0, 0.24, li === act0 ? W3.sigOn[li] : W3.sigOff[li]);
+      W3.signalLamps.push({ p: i, l: li, v0: v0, n: gsh.nv - v0 });
     }
   }
   addToScene(gs.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), true, false));
@@ -1286,9 +1681,34 @@ function buildPolesWires() {
   var gshMesh = gsh.toMesh(sigMat, false, false);
   addToScene(gshMesh, false, false);
   W3.mats.signal = sigMat;
+  W3.signalHead = gshMesh;
+  W3.signalStates = new Int8Array(sigF.length);
+  for (i = 0; i < sigF.length; i++) { W3.signalStates[i] = sigState(sigF[i].ph, 0); }
   // round-3 guard: signal heads/lamps must hang at arm height (~5.2..5.7 m), never on the ground
   var bbSH = new THREE.Box3().setFromBufferAttribute(gshMesh.geometry.attributes.position);
   W3.stats.signalHeadY = [Math.round(bbSH.min.y * 100) / 100, Math.round(bbSH.max.y * 100) / 100];
+}
+
+/* round 6: signal lamps follow the same 24 s cycle (11 green / 3 amber / 10 red) the AI cars obey */
+function updateSignals(t) {
+  var mesh = W3.signalHead, lamps = W3.signalLamps;
+  if (!mesh || !lamps || !lamps.length) { return; }
+  var states = W3.signalStates, changed = false;
+  for (var i = 0; i < sigF.length; i++) {
+    var st = sigState(sigF[i].ph, t);
+    if (st !== states[i]) { states[i] = st; changed = true; }
+  }
+  if (!changed) { return; }
+  var colAttr = mesh.geometry.attributes.color;
+  if (!colAttr) { return; }
+  var arr = colAttr.array;
+  for (var k = 0; k < lamps.length; k++) {
+    var L = lamps[k], act = states[L.p] === 0 ? 2 : (states[L.p] === 1 ? 1 : 0);
+    var cc = (L.l === act) ? W3.sigOn[L.l] : W3.sigOff[L.l];
+    for (var v = L.v0; v < L.v0 + L.n; v++) { arr[v * 3] = cc[0]; arr[v * 3 + 1] = cc[1]; arr[v * 3 + 2] = cc[2]; }
+  }
+  colAttr.needsUpdate = true;
+  W3.stats.signalDynUpdates = (W3.stats.signalDynUpdates || 0) + 1;
 }
 
 /* =========================================================================================
@@ -1357,6 +1777,39 @@ function buildSigns() {
     poles.tri([sp.x - 0.045, 0, -sp.y + 0.045], [sp.x - 0.045, 0, -sp.y - 0.045], [sp.x, sp.h + 0.1, -sp.y], null, C3('#8a8f96'));
     poles.tri([sp.x + 0.045, 0, -sp.y - 0.045], [sp.x + 0.045, 0, -sp.y + 0.045], [sp.x, sp.h + 0.1, -sp.y], null, C3('#7a7f86'));
   }
+  // round 6: one-way / no-entry / yield / roundabout signs
+  function simplePole(x, y, topY, colA, colB) {
+    poles.tri([x - 0.05, 0, -y + 0.05], [x - 0.05, 0, -y - 0.05], [x, topY, -y], null, C3(colA));
+    poles.tri([x + 0.05, 0, -y - 0.05], [x + 0.05, 0, -y + 0.05], [x, topY, -y], null, C3(colB));
+  }
+  var nOne = 0, nNoe = 0, nYie = 0, nRb = 0;
+  var ouv = signAtlasTile('oneway'), nuv = signAtlasTile('noentry'), yuv = signAtlasTile('yield'), ruv = signAtlasTile('roundabout');
+  for (i = 0; i < onewaySigns.length; i++) {
+    var ow = onewaySigns[i];
+    if (!ouv) { break; }
+    addSignQuad(g1, ow.x, ow.y, 0, ow.tx, ow.ty, 1.2, 1.05, ouv, ow.h - 0.5, back);
+    simplePole(ow.x, ow.y, ow.h + 0.22, '#8a8f96', '#7a7f86'); nOne++;
+  }
+  for (i = 0; i < noEntrySigns.length; i++) {
+    var ne = noEntrySigns[i];
+    if (!nuv) { break; }
+    addSignQuad(g1, ne.x, ne.y, 0, ne.tx, ne.ty, 1.0, 1.0, nuv, ne.h - 0.5, back);
+    simplePole(ne.x, ne.y, ne.h + 0.22, '#8a8f96', '#7a7f86'); nNoe++;
+  }
+  for (i = 0; i < yieldSigns.length; i++) {
+    var ys = yieldSigns[i];
+    if (!yuv) { break; }
+    addSignQuad(g1, ys.x, ys.y, 0, ys.tx, ys.ty, 1.05, 1.0, yuv, ys.h - 0.5, back);
+    simplePole(ys.x, ys.y, ys.h + 0.28, '#8a8f96', '#7a7f86'); nYie++;
+  }
+  for (i = 0; i < rbSigns.length; i++) {
+    var rbs2 = rbSigns[i];
+    if (!ruv) { break; }
+    addSignQuad(g1, rbs2.x, rbs2.y, 0, rbs2.tx, rbs2.ty, 0.92, 0.92, ruv, rbs2.h - 0.46, back);
+    if (nRb >= 0) { simplePole(rbs2.x, rbs2.y, rbs2.h + 0.2, '#8a8f96', '#7a7f86'); }
+    nRb++;
+  }
+  W3.stats.signOneWay = nOne; W3.stats.signNoEntry = nNoe; W3.stats.signYield = nYie; W3.stats.signRoundabout = nRb;
   // bus stops: pole + plate + small bench/roof shelter hint
   for (i = 0; i < busF.length; i++) {
     var bs = busF[i];

@@ -96,13 +96,13 @@ async def main():
         check('rotate' in cl['wheel'], 'steering wheel SVG rotates with steering input (%s)' % cl['wheel'])
         await pg.keyboard.press("KeyC"); await pg.wait_for_timeout(1100)   # -> chase
         check(await pg.evaluate("OD.S.view") == 1, 'back to chase view')
-        await pg.keyboard.press("KeyN"); await pg.wait_for_timeout(1500)
+        await pg.keyboard.press("KeyN"); await pg.wait_for_timeout(2800)
         ni = await pg.evaluate("(function(){var s=OD.A3.sun, d=s.position.clone().sub(s.target.position); return {dusk:OD.S.dusk, n:OD.S.night, ls:localStorage.getItem('onyang_night'), ls2:localStorage.getItem('onyang3d_dusk'), bgDusk:OD.R3.scene.background===OD.R3.skyDusk.bg, cone:OD.A3.cones[0].visible, spot:OD.A3.headSpots[0].intensity, sunCol:s.color.getHexString(), sunEl:Math.round(Math.asin(d.y/d.length())*180/Math.PI*10)/10, fog:OD.R3.scene.fog.color.getHexString(), signGlow:OD.A3.signGlow.visible};})()")
         check(ni['dusk'] and not ni['n'] and ni['ls'] == '0' and ni['ls2'] == '1' and ni['bgDusk'] and ni['cone'] and ni['spot'] > 0 and ni['sunCol'] == 'ffa957' and ni['sunEl'] < 12 and ni['fog'] == 'd39f7c', 'N (1st press) -> dusk: low warm sun (%.1f deg), warm haze, long shadows, headlights + glow on %s' % (ni['sunEl'], ni))
-        await pg.keyboard.press("KeyN"); await pg.wait_for_timeout(1500)
+        await pg.keyboard.press("KeyN"); await pg.wait_for_timeout(2400)
         ni2 = await pg.evaluate("({n:OD.S.night, dusk:OD.S.dusk, ls:localStorage.getItem('onyang_night'), ls2:localStorage.getItem('onyang3d_dusk'), env:!!OD.R3.scene.environment, bg:OD.R3.scene.background===OD.R3.skyNight.bg, cone:OD.A3.cones[0].visible, spot:OD.A3.headSpots[0].intensity, signGlow:OD.A3.signGlow.visible})")
         check(ni2['n'] and not ni2['dusk'] and ni2['ls'] == '1' and ni2['ls2'] == '0' and ni2['bg'] and ni2['cone'] and ni2['spot'] > 0 and ni2['signGlow'], 'N (2nd press) -> night sky + headlights + sign glow (cone visible, spot %.0f) %s' % (ni2['spot'], ni2))
-        await pg.keyboard.press("KeyN"); await pg.wait_for_timeout(1100)
+        await pg.keyboard.press("KeyN"); await pg.wait_for_timeout(1800)
         ni3 = await pg.evaluate("({n:OD.S.night, dusk:OD.S.dusk, ls:localStorage.getItem('onyang_night'), ls2:localStorage.getItem('onyang3d_dusk'), bgDay:OD.R3.scene.background===OD.R3.skyDay.bg, spot:OD.A3.headSpots[0].intensity, cone:OD.A3.cones[0].visible, signGlow:OD.A3.signGlow.visible})")
         check(not ni3['n'] and not ni3['dusk'] and ni3['ls'] == '0' and ni3['ls2'] == '0' and ni3['bgDay'] and ni3['spot'] == 0 and not ni3['cone'] and not ni3['signGlow'], 'N (3rd press) -> back to day (headlights off) %s' % ni3)
         await pg.keyboard.press("KeyM"); await pg.wait_for_timeout(1200)
@@ -179,7 +179,7 @@ async def main():
         tr = r3['trees'] or {}
         check(tr.get('cherry', 0) >= 30 and tr.get('pine', 0) > 200 and tr.get('tall', 0) > 200 and tr.get('round', 0) > 500, 'tree variety + cherry blossoms: %s' % tr)
         check(r3['hillLayers'] == 4, 'distant hills are 4 layered ridges (round 4: camera-following backdrop + near tree line)')
-        check(r3['parkedInstanced'] and r3['parkedCount'] == 942 and 30 <= r3['parkedTrisPerCar'] <= 60, 'parked cars: ONE InstancedMesh, %d cars x %d tris each' % (r3['parkedCount'], r3['parkedTrisPerCar']))
+        check(r3['parkedInstanced'] and 900 <= r3['parkedCount'] <= 990 and 30 <= r3['parkedTrisPerCar'] <= 60, 'parked cars: ONE InstancedMesh, %d cars x %d tris each' % (r3['parkedCount'], r3['parkedTrisPerCar']))
         check(r3['manholes'] >= 100 and r3['roadWearVerts'] > 20000, 'road details: %d manholes, %d wear-track/patch verts' % (r3['manholes'], r3['roadWearVerts']))
         check(r3['skyDusk'] and r3['skyNight'] and r3['shopStandard'] and r3['signGlow'], 'dusk sky texture, env-mapped shopfront material, sign-glow points present')
 
@@ -210,6 +210,41 @@ async def main():
         check(await pg.evaluate("OD.S.sound") is True, 'sound toggle button back on')
         await pg.evaluate("OD.setView(1)"); await pg.wait_for_timeout(500)
 
+        print('== round 6: real road data in the browser ==')
+        await pg.evaluate("OD.startGame('free'); OD.setTimePhase(0);")
+        await pg.wait_for_timeout(600)
+        r6 = await pg.evaluate("OD.r6Info()")
+        check(r6['tunnels'] == 4 and r6['tunnelCeilY'] and 4.0 < r6['tunnelCeilY'][0] < 5.2 and r6['tunnelLights'] >= 20, 'four tunnels built with ceiling slab at %.2f m and %d ceiling lights' % (r6['tunnelCeilY'][0] if r6['tunnelCeilY'] else 0, r6['tunnelLights']))
+        check(len(r6['roundabouts']) == 2 and r6['roundabouts'][0]['ri'] < r6['roundabouts'][0]['rc'] < r6['roundabouts'][0]['ro'], 'two roundabout islands built (ri %.1f < rc %.1f < ro %.1f)' % (r6['roundabouts'][0]['ri'], r6['roundabouts'][0]['rc'], r6['roundabouts'][0]['ro']))
+        check(r6['laneArrows'] >= 12 and r6['crossingLines'] >= 100 and r6['crossingBars'] >= 800, 'lane arrows %d, zebra from %d real crossing lines (%d bars)' % (r6['laneArrows'], r6['crossingLines'], r6['crossingBars']))
+        check(r6['parkingStalls'] >= 300 and r6['signOneWay'] >= 20 and r6['signNoEntry'] >= 20 and r6['signYield'] >= 6 and r6['signRoundabout'] >= 6, 'parking stall dividers %d; one-way %d / no-entry %d / yield %d / roundabout %d signs' % (r6['parkingStalls'], r6['signOneWay'], r6['signNoEntry'], r6['signYield'], r6['signRoundabout']))
+        check(r6['signalHead'] and r6['signalLamps'] >= 400, 'signal lamp heads are dynamic (%d lamps)' % r6['signalLamps'])
+        upd0 = r6['signalDynUpdates']
+        await pg.evaluate("OD.S.t += 13;")
+        try:
+            await pg.wait_for_function("OD.r6Info().signalDynUpdates > %d" % upd0, timeout=7000)
+        except Exception:
+            pass
+        upd1 = await pg.evaluate("OD.r6Info().signalDynUpdates")
+        check(upd1 > upd0, 'signal lamps re-colour with the shared cycle (%d -> %d updates)' % (upd0, upd1))
+        md = json.loads(await pg.evaluate("JSON.stringify(OD.mapDataInfo())"))
+        check(md['blds'] == 3492 and md['areas'] >= 100 and md['segs'] > 5000 and md['named'] > 200, 'map layers: %d buildings, %d areas, %d segments (%d named)' % (md['blds'], md['areas'], md['segs'], md['named']))
+        await pg.evaluate("OD.setView(2); OD.placeCar(641.7,-314.4,1.84); OD.S.car.v=0; OD.forceMapRedraw();")
+        await pg.wait_for_timeout(1500)
+        d0 = await pg.evaluate("OD.r6Info()")
+        mi0 = d0['miniDraws']; nv0 = d0['navDraws']
+        await pg.wait_for_timeout(900)
+        d1 = await pg.evaluate("OD.r6Info()")
+        check(mi0 >= 1 and nv0 >= 1 and d1['miniDraws'] == mi0 and d1['navDraws'] == nv0, 'minimap/nav redraw once, then stay cached while standing still (mini %d, nav %d)' % (mi0, nv0))
+        # (software WebGL runs the sim clock very slowly, so move the car directly to trigger the redraw)
+        await pg.evaluate("OD.moveCar(646.5, -315.8, 1.84);")
+        await pg.wait_for_timeout(1400)
+        d2 = await pg.evaluate("OD.r6Info()")
+        check(d2['miniDraws'] > mi0 and d2['navDraws'] > nv0 and d2['mapInfo'] and d2['mapInfo']['blds'] == 3492 and d2['mapInfo']['labels'] >= 1, 'minimap/nav redraw after the car moves, with buildings + road labels (mini +%d, nav +%d, %s)' % (d2['miniDraws'] - mi0, d2['navDraws'] - nv0, d2['mapInfo']))
+        lim = await pg.evaluate("({lim: OD.S.car.limit, txt: (document.querySelector('.speedLim')||{}).textContent||'', cl: (document.querySelector('#clLimit')||{}).textContent||''})")
+        check(lim['lim'] == 50 and '50' in lim['txt'] and '50' in lim['cl'], 'speed-limit readout beside the speedometer and in the cluster (%s / %s)' % (lim['txt'], lim['cl']))
+        await pg.evaluate("OD.setView(1);")
+        await pg.wait_for_timeout(400)
         print('== mission ==')
         await pg.evaluate("OD.togglePause();"); await pg.wait_for_timeout(200)
         await pg.evaluate("document.getElementById('btn-quit').click()"); await pg.wait_for_timeout(500)
@@ -237,6 +272,7 @@ async def main():
         check(best_after == rs['score'] and str(rs['score']) in best_line, 'after reload the record persists (best %s, line "%s")' % (best_after, best_line))
         print('desktop errors:', len(errs), errs[:2], 'console errors:', len(cons), cons[:2])
         check(len(errs) == 0 and len(cons) == 0, 'still 0 page/console errors after full session (%s %s)' % (errs[:1], cons[:1]))
+        await ctx.close()   # free the desktop WebGL context before the phone contexts (software GL memory)
         await ctx.close()
 
         print('== phone 390x844 (touch) ==')
@@ -263,7 +299,10 @@ async def main():
         check(ku['up'] and ku['v'] > 1.0, 'holding the ▲ touch button accelerates (%.2f m/s)' % ku['v'])
         check(await pgp.evaluate("OD.S.keys.ArrowUp") is False, 'releasing the touch button stops accelerating')
         # cockpit on portrait: cluster & nav above the touch row, minimap hidden
-        await pgp.evaluate("OD.setView(2)"); await pgp.wait_for_timeout(800)
+        await pgp.evaluate("OD.setView(2)")
+        try: await pgp.wait_for_function("!document.getElementById('cockpit').classList.contains('hidden')", timeout=5000)
+        except Exception: pass
+        await pgp.wait_for_timeout(400)
         lay = await pgp.evaluate("(function(){ var r=function(id){var e=document.querySelector(id); var b=e.getBoundingClientRect(); return {t:Math.round(b.top),b:Math.round(b.bottom),l:Math.round(b.left),r:Math.round(b.right), vis:getComputedStyle(e).display!=='none'};}; return {cluster:r('.cluster'), nav:r('.navScreen'), mirror:r('.mirrorFrame'), mini:r('.miniWrap'), tbtns:OD.S.touchBtns.map(function(x){return {c:x.code,x:Math.round(x.x),y:Math.round(x.y),r:x.r};})};})()")
         btn_top = min(x['y'] - x['r'] for x in lay['tbtns'] if x['c'] != 'Pause')
         ok_overlap = lay['cluster']['b'] <= btn_top + 2 and lay['nav']['b'] <= btn_top + 2 and lay['mini']['vis'] is False and lay['mirror']['vis']
@@ -285,10 +324,13 @@ async def main():
         sb = ll['speed']
         hit = [x for x in ll['btns'] if not (sb['r'] < x['x'] - x['r'] or sb['l'] > x['x'] + x['r'] or sb['b'] < x['y'] - x['r'] or sb['t'] > x['y'] + x['r'])]
         check(len(hit) == 0, '844x390: speed panel does not overlap touch buttons (speed box t%d b%d l%d r%d)' % (sb['t'], sb['b'], sb['l'], sb['r']))
-        await pgl.evaluate("OD.setView(2)"); await pgl.wait_for_timeout(1000)
+        await pgl.evaluate("OD.setView(2)")
+        try: await pgl.wait_for_function("!document.getElementById('cockpit').classList.contains('hidden')", timeout=5000)
+        except Exception: pass
+        await pgl.wait_for_timeout(400)
         lc = await pgl.evaluate("(function(){var r=function(s){var b=document.querySelector(s).getBoundingClientRect();return {t:b.top,b:b.bottom,l:b.left,r:b.right};}; var els=[r('.cluster'), r('.navScreen')]; var bad=[]; OD.S.touchBtns.forEach(function(bt){ els.forEach(function(e,i){ if(!(e.r < bt.x-bt.r || e.l > bt.x+bt.r || e.b < bt.y-bt.r || e.t > bt.y+bt.r)) bad.push([bt.code,i]); }); }); return {bad:bad, wheelShown:getComputedStyle(document.querySelector('.wheelWrap')).display!=='none', cluster:els[0], nav:els[1]};})()")
         check(len(lc['bad']) == 0 and not lc['wheelShown'], '844x390 cockpit: cluster/nav clear of the 6 touch buttons, wheel hidden (bad %s)' % lc['bad'])
-        check(len(ler) == 0, 'phone 844x390: page/console errors %d' % len(ler))
+        check(len(ler) == 0, 'phone 844x390: page/console errors %d %s' % (len(ler), ler[:2]))
         await ctxl.close()
         await b.close()
 

@@ -24,6 +24,8 @@ function initRenderer3D(cv) {
   buildRoads();
   buildRoadDetails(W3.texAsphalt);
   buildMarkings();
+  buildRoundabouts();
+  buildTunnels();
   buildSignAtlases();
   buildBuildings();
   buildTrees();
@@ -334,6 +336,7 @@ function render3D(dt) {
   updatePlayerCarVisual(dt);
   updateTrafficVisual();
   updateTrainVisual();
+  updateSignals(S.t);
   setupCameraForView();
   var cx = S.car.x, cz = -S.car.y;
   updatePedestrianVisual(RND.cam.position.x, RND.cam.position.z);

@@ -848,6 +848,48 @@ function buildSignAtlases() {
       });
     })(lk);
   }
+  // round 6: one-way / no-entry / yield / roundabout direction sign faces (square plate with light metal border, like the speed circles)
+  A.add('oneway', 128, 112, function (g, w, h) {
+    g.fillStyle = '#eceae4'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#1e56a8'; g.fillRect(8, 8, w - 16, h - 16);
+    g.strokeStyle = '#ffffff'; g.lineWidth = 4; g.strokeRect(12, 12, w - 24, h - 24);
+    // white arrow pointing right (travel direction of the one-way)
+    g.fillStyle = '#ffffff';
+    g.fillRect(24, 48, 52, 16);
+    g.beginPath(); g.moveTo(70, 34); g.lineTo(104, 56); g.lineTo(70, 78); g.closePath(); g.fill();
+    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = '700 22px ' + FONT_KR; g.fillText('일방통행', w / 2, 24);
+  });
+  A.add('noentry', 128, 128, function (g, w, h) {
+    g.fillStyle = '#eceae4'; g.fillRect(0, 0, w, h);
+    g.beginPath(); g.arc(64, 64, 52, 0, 6.283); g.fillStyle = '#d42a24'; g.fill();
+    g.fillStyle = '#ffffff'; g.fillRect(22, 54, 84, 20);
+    g.strokeStyle = '#ffffff'; g.lineWidth = 5; g.beginPath(); g.arc(64, 64, 52, 0, 6.283); g.stroke();
+  });
+  A.add('yield', 128, 128, function (g, w, h) {
+    g.fillStyle = '#eceae4'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#d42a24'; g.beginPath(); g.moveTo(10, 16); g.lineTo(118, 16); g.lineTo(64, 116); g.closePath(); g.fill();
+    g.fillStyle = '#ffffff'; g.beginPath(); g.moveTo(34, 30); g.lineTo(94, 30); g.lineTo(64, 88); g.closePath(); g.fill();
+    g.fillStyle = '#d42a24'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '800 22px ' + FONT_KR; g.fillText('양보', 64, 44);
+  });
+  A.add('roundabout', 128, 128, function (g, w, h) {
+    g.fillStyle = '#eceae4'; g.fillRect(0, 0, w, h);
+    g.beginPath(); g.arc(64, 64, 52, 0, 6.283); g.fillStyle = '#1e56a8'; g.fill();
+    g.strokeStyle = '#ffffff'; g.lineWidth = 5; g.beginPath(); g.arc(64, 64, 52, 0, 6.283); g.stroke();
+    // three curved arrows turning counter-clockwise around the centre
+    g.strokeStyle = '#ffffff'; g.lineWidth = 9; g.lineCap = 'round';
+    for (var q3 = 0; q3 < 3; q3++) {
+      var a01 = q3 * 2.094 - 0.5, a11 = a01 + 1.35;
+      g.beginPath(); g.arc(64, 64, 30, a01, a11); g.stroke();
+      var hx3 = 64 + Math.cos(a11) * 30, hy3 = 64 + Math.sin(a11) * 30;
+      var tgx = -Math.sin(a11), tgy = Math.cos(a11), nrx = Math.cos(a11), nry = Math.sin(a11);
+      g.fillStyle = '#ffffff'; g.beginPath();
+      g.moveTo(hx3 + tgx * 16, hy3 + tgy * 16);
+      g.lineTo(hx3 + nrx * 13, hy3 + nry * 13);
+      g.lineTo(hx3 - nrx * 13, hy3 - nry * 13);
+      g.closePath(); g.fill();
+    }
+  });
   // landmark plates: blue panel white name
   var lms = {};
   for (i = 0; i < landmarkSigns.length; i++) { lms[landmarkSigns[i].n] = 1; }
