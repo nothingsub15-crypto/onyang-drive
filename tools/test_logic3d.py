@@ -535,8 +535,10 @@ def main():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src', '04_actors.js'), encoding='utf-8').read()
     import re as _re
     src_nc = _re.sub(r'/\*.*?\*/', '', src, flags=_re.S)
-    check('[[-2.30, 0.44]' in src_nc and '[2.31, 0.78]' in src_nc and ', 1.86, 0.055);' in src_nc, 'SUV body profile spans -2.30 .. +2.31 m (4.63 m long in 1:1 metres), width 1.86 m + bevel 0.055 = 1.87 m')
-    check('roof.position.set(0, 1.63, 0.44)' in src_nc and 'BoxGeometry(1.36, 0.08, 1.44)' in src_nc, 'SUV roof slab sits at 1.63..1.67 m (1.66 m tall) and wheels r=0.36 m at y=0.36 m')
+    check('var HW_K = [[-2.312, 0.72]' in src_nc and '[2.140, 0.856]]' in src_nc and 'var FRONT_YZ = [[0.32, -2.296]' in src_nc and 'var GH_YT = [[-0.990, 1.092]' in src_nc,
+          'round 8: SUV body is a lofted shell spanning -2.312 .. +2.140 m (+ bumpers to +-2.315 = 4.63 m long), half-width 0.86-0.92 m (1.87 m wide with arch flares)')
+    check('[0.500, 1.630]' in src_nc and '[0.500, 0.030]' in src_nc and 'pivot.position.set(x, 0.36, z)' in src_nc and 'addWheel(-0.80, -1.42, true, -1)' in src_nc and 'addWheel(-0.80, 1.36, false, -1)' in src_nc,
+          'round 8: roof centre crown 1.630 + 0.030 = 1.660 m tall, wheels r=0.36 m at y=0.36 m, axles z=-1.42 / +1.36 (2.78 m wheelbase)')
     # round 2 polish guards (source-level regressions)
     _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src_tex = open(os.path.join(_root, 'src', '02_textures.js'), encoding='utf-8').read()
@@ -732,6 +734,62 @@ def main():
     r7d = json.loads(ctx.eval('JSON.stringify(OD.r7Info())'))
     check(isinstance(r7d, dict) and 'pedLamps' in r7d and 'shelters' in r7d and 'wireSubSegs' in r7d,
           'round 7: OD.r7Info() diagnostics available (headless-safe)')
+
+    # round 8: photoreal-style SUV + steering / steering-wheel sync guards
+    print('== 14. round 8: SUV realism + steering sync ==')
+    src_a8 = open(os.path.join(_root, 'src', '04_actors.js'), encoding='utf-8').read()
+    src_l8 = open(os.path.join(_root, 'src', '01_logic.js'), encoding='utf-8').read()
+    src_r8 = open(os.path.join(_root, 'src', '05_render.js'), encoding='utf-8').read()
+    src_h8 = open(os.path.join(_root, 'src', '06_hud.js'), encoding='utf-8').read()
+    check('function GBuf()' in src_a8 and 'function drapedGrid(' in src_a8 and 'function bodyRing(z)' in src_a8 and 'function ghRing(z)' in src_a8 and 'capRing(gBody' in src_a8 and 'function suvArchY(z)' in src_a8,
+          'round 8: SUV body/greenhouse are multi-station lofted shells (ring stations, hard shoulder crease, wheel-arch cut-outs) instead of a boxy extrusion')
+    check('MeshPhysicalMaterial({ color: 0xeef1f4, metalness: 0.14, roughness: 0.24, clearcoat: 1.0, clearcoatRoughness: 0.08, envMapIntensity: 1.2 })' in src_a8
+          and 'clearcoatRoughness: 0.04' in src_a8 and 'texSuvGrille()' in src_a8 and 'texSuvPlate()' in src_a8 and 'texSuvTire()' in src_a8 and 'texSuvShadow()' in src_a8,
+          'round 8: PBR pearl-white clearcoat paint + clearcoat tinted glass, parametric jewel grille, fictional plate, tire + contact-shadow textures')
+    check("tailPart('tail', new THREE.BoxGeometry(1.04, 0.032, 0.020)" in src_a8 and "tailPart('brake'" in src_a8 and "tailPart('reverse'" in src_a8
+          and 'A3.carMats.tail.emissiveIntensity' in src_a8 and 'var braking = ' in src_a8 and 'A3.carMats.reverse.emissiveIntensity' in src_a8,
+          'round 8: full-width LED tail bar + twin outer clusters, brake-only segments, reverse lamps, live brake / reverse glow')
+    check('A3.bodyG' in src_a8 and 'A3.bodyG.rotation.z = dyn.r' in src_a8 and 'A3.bodyG.rotation.x = dyn.p' in src_a8 and 'var latAcc' in src_a8 and 'var tPitch' in src_a8
+          and 'carG.add(bodyG);' in src_a8,
+          'round 8: suspension lean (cornering roll + accelerate/brake pitch) on the body group only - wheels and physics untouched')
+    check('shadowMesh.position.set(0, 0.105, 0.02)' in src_a8 and 'renderOrder = 2' in src_a8 and 'depthWrite: false' in src_a8 and 'texSuvShadow()' in src_a8,
+          'round 8: grounded soft contact-shadow decal under the SUV (above road markings, depthWrite off)')
+    check('var steerMax = 0.56 / (1 + av * 0.125 + av * av * 0.024);' in src_l8 and 'var yawRate = (v / 2.78) * Math.tan(c.steer) * scrub;' in src_l8
+          and 'var sGain = toward ? 6.0 : 8.5;' in src_l8 and 'var camRate = 4.3 + Math.min(2.4, av * 0.09);' in src_l8 and 'c.slip += -(yawRate - (c.prevYaw || 0))' in src_l8,
+          'round 8: bicycle-model steering (yaw = v*tan(steer)/2.78 m wheelbase), speed-sensitive lock, smooth ramp-up + faster release, damped camera heading, transient slip')
+    check('camYaw = S.camYaw' in src_r8 and 'lookYaw = camYaw + lagY * 0.30' in src_r8 and 'cam.rotateZ(clamp(A3.carDyn.r * 0.45' in src_r8,
+          'round 8: chase camera orbits on the damped S.camYaw (car visibly swings into the turn); hood/cockpit get a subtle roll lean')
+    check("var wheelDeg = clamp((c.steer || 0) / sMax, -1, 1) * 110;" in src_h8 and "rotate(' + wheelDeg.toFixed(1) + 'deg)'" in src_h8 and '-(c.steer || 0) * 330' not in src_h8,
+          'round 8: cockpit steering wheel is driven straight from S.car.steer (right steer + -> clockwise +deg, left -> counter-clockwise, +-110 deg at full lock)')
+    # logic-level steering sign + sync checks (quickjs, headless)
+    ctxS = jsrun.new_ctx()
+    sr = json.loads(ctxS.eval("""(function(){
+      OD.startGame('free'); var c = OD.S.car;
+      OD.placeCar(641.7, -314.4, 1.84); c.v = 40 / 3.6; OD.setKey('ArrowRight', true);
+      var out = {};
+      for (var i = 0; i < 45; i++) OD.step(1/60);
+      out.right = { steer: c.steer, yaw: c.yawRate, da: c.a - 1.84, lag: c.a - OD.S.camYaw, deg: Math.max(-1, Math.min(1, c.steer / c.steerMax)) * 110 };
+      OD.setKey('ArrowRight', false);
+      for (var j = 0; j < 150; j++) OD.step(1/60);
+      out.rel = { steer: c.steer, yaw: c.yawRate, lag: c.a - OD.S.camYaw };
+      OD.placeCar(641.7, -314.4, 1.84); c.v = 40 / 3.6; OD.setKey('ArrowLeft', true);
+      for (var k = 0; k < 45; k++) OD.step(1/60);
+      out.left = { steer: c.steer, yaw: c.yawRate, da: c.a - 1.84, lag: c.a - OD.S.camYaw, deg: Math.max(-1, Math.min(1, c.steer / c.steerMax)) * 110 };
+      OD.setKey('ArrowLeft', false);
+      OD.placeCar(641.7, -314.4, 1.84); c.v = -3; OD.setKey('ArrowRight', true);
+      for (var q = 0; q < 40; q++) OD.step(1/60);
+      out.rev = { da: c.a - 1.84, yaw: c.yawRate, steer: c.steer };
+      OD.setKey('ArrowRight', false);
+      return JSON.stringify(out);
+    })()"""))
+    check(sr['right']['steer'] > 0.05 and sr['right']['yaw'] > 0.1 and sr['right']['da'] > 0.05 and sr['right']['deg'] > 20,
+          'round 8: holding RIGHT -> steer %.3f rad, yaw %.3f rad/s, heading +%.3f rad, steering wheel +%.0f deg (clockwise)' % (sr['right']['steer'], sr['right']['yaw'], sr['right']['da'], sr['right']['deg']))
+    check(sr['left']['steer'] < -0.05 and sr['left']['yaw'] < -0.1 and sr['left']['da'] < -0.05 and sr['left']['deg'] < -20,
+          'round 8: holding LEFT -> steer %.3f rad, yaw %.3f rad/s, heading %.3f rad, steering wheel %.0f deg (counter-clockwise)' % (sr['left']['steer'], sr['left']['yaw'], sr['left']['da'], sr['left']['deg']))
+    check(sr['right']['lag'] > 0.01 and sr['left']['lag'] < -0.01 and abs(sr['rel']['steer']) < 0.003 and abs(sr['rel']['yaw']) < 0.01 and abs(sr['rel']['lag']) < 0.01,
+          'round 8: chase camera lags the body in a turn (right +%.3f / left %.3f rad) and everything returns to centre on release (steer %.4f, yaw %.4f, lag %.4f)' % (sr['right']['lag'], sr['left']['lag'], sr['rel']['steer'], sr['rel']['yaw'], sr['rel']['lag']))
+    check(sr['rev']['steer'] > 0.05 and sr['rev']['yaw'] < -0.05 and sr['rev']['da'] < -0.02,
+          'round 8: reverse + steer right pivots the nose left (heading %.3f rad, yaw %.3f rad/s)' % (sr['rev']['da'], sr['rev']['yaw']))
 
     # headless 3D init does not touch WebGL (OD.lighting reports defaults without renderer)
     check(ctxd.eval('OD.RND.ready') is False, 'logic-only init keeps the WebGL renderer uninitialised (headless-safe)')

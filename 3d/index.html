@@ -248,7 +248,7 @@ var DEG = Math.PI / 180;
 var S = {
   state: 'start', mode: 'free', view: 0, night: false, dusk: false, sound: true, minimap: true, touch: false,
   t: 0, shake: 0, notice: '', noticeT: 0, collCd: 0,
-  car: { x: 0, y: 0, a: 0, v: 0, steer: 0, onRoad: true, offroad: false, road: '' },
+  car: { x: 0, y: 0, a: 0, v: 0, steer: 0, steerMax: 0.55, slip: 0, prevYaw: 0, accel: 0, yawRate: 0, onRoad: true, offroad: false, road: '' },
   lastRoad: { x: 0, y: 0, a: 0 }, keys: {},
   best: 0, mission: null, score: 0, touchBtns: [], resultTime: 0, fillOn: true, camYaw: 0, camLag: 0,
   noticeQ: [], newBest: false
@@ -2288,7 +2288,7 @@ function notice(msg, dur) {
 
 function placeCarAtStart() {
   var st = M.start;
-  S.car.x = st.x; S.car.y = st.y; S.car.a = st.a; S.car.v = 0; S.car.steer = 0;
+  S.car.x = st.x; S.car.y = st.y; S.car.a = st.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
   S.camYaw = st.a;
   S.lastRoad = { x: st.x, y: st.y, a: st.a };
   S.shake = 0;
@@ -2353,7 +2353,7 @@ function updateMission(dt) {
 
 function resetCar(msg) {
   var lr = S.lastRoad;
-  S.car.x = lr.x; S.car.y = lr.y; S.car.a = lr.a; S.car.v = 0;
+  S.car.x = lr.x; S.car.y = lr.y; S.car.a = lr.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
   S.camYaw = lr.a;
   S.shake = 0;
   notice(msg || '도로로 복귀했습니다', 2.0);
@@ -2399,7 +2399,7 @@ function OD_step(dt) {
   if (S.wrongT >= 3 && !(S.wrongCd > 0)) { notice('일방통행 역주행입니다 · 돌아가세요', 2.2); S.wrongCd = 6; S.wrongT = 0; }
 
   // ---- physics ----
-  var v = c.v;
+  var v = c.v, v0 = v;
   var maxV = offroad ? 8.3 : 34;
   if (thr) {
     if (v < 0) { v += 12 * dt; }
@@ -2419,18 +2419,39 @@ function OD_step(dt) {
   }
   if (Math.abs(v) > maxV) { if (offroad) { v = Math.sign(v) * maxV; } else { v -= Math.sign(v) * (Math.abs(v) - maxV) * 2.2 * dt; } }
   if (v < -9) { v = -9; }
-  // steering
-  var steerMax = 0.56 / (1 + Math.abs(v) * 0.30);
+  // round 8 steering: bicycle model — yaw rate = v * tan(steer) / wheelbase (2.78 m = 1.42 + 1.36 m axles)
+  // speed-sensitive lock: 32 deg parked, ~13.7 deg at 19 km/h, ~8.7 deg at 30 km/h, ~3.3 deg at 60 km/h, ~1.4 deg at 100 km/h
+  var av = Math.abs(v);
+  var steerMax = 0.56 / (1 + av * 0.125 + av * av * 0.024);
+  c.steerMax = steerMax;
   var targetSteer = st * steerMax;
-  c.steer += (targetSteer - c.steer) * Math.min(1, dt * 7.5);
-  var yawRate = (v / 2.7) * Math.tan(c.steer);
+  // smooth ramp-up on press (tau ~0.17 s), faster smooth return to centre on release / counter-steer (tau ~0.12 s)
+  var toward = (st !== 0) && (c.steer * st >= -1e-6);
+  var sGain = toward ? 6.0 : 8.5;
+  c.steer += (targetSteer - c.steer) * (1 - Math.exp(-dt * sGain));
+  if (st === 0 && Math.abs(c.steer) < 2e-4) { c.steer = 0; }
+  var scrub = 1 - 0.25 * Math.min(1, av / 34);        // mild high-speed understeer
+  var yawRate = (v / 2.78) * Math.tan(c.steer) * scrub;
   if (hand) { yawRate *= 1.55; }
-  // slight slip: heading changes a bit faster than velocity path at speed
+  c.yawRate = yawRate;
   c.a += yawRate * dt;
   if (c.a > Math.PI) { c.a -= 2 * Math.PI; } else if (c.a < -Math.PI) { c.a += 2 * Math.PI; }
+  // chase-camera heading follows the body on a damped spring (shortest angle): the car visibly swings into the corner,
+  // then the camera glides around behind it (rate rises a little with speed so the road ahead stays in view)
   var dyaw = c.a - S.camYaw; if (dyaw > Math.PI) { dyaw -= 2 * Math.PI; } else if (dyaw < -Math.PI) { dyaw += 2 * Math.PI; }
-  S.camYaw += dyaw * Math.min(1, dt * 7.5);
-  var nx = c.x + Math.sin(c.a) * v * dt, ny = c.y + Math.cos(c.a) * v * dt;
+  var camRate = 4.3 + Math.min(2.4, av * 0.09);
+  S.camYaw += dyaw * (1 - Math.exp(-dt * camRate));
+  if (S.camYaw > Math.PI) { S.camYaw -= 2 * Math.PI; } else if (S.camYaw < -Math.PI) { S.camYaw += 2 * Math.PI; }
+  // lateral grip easing: the travel direction lags quick yaw CHANGES (weighty turn-in / unwind), then settles to zero in a
+  // steady corner so the car never crabs wide; the handbrake adds a slide
+  c.slip += -(yawRate - (c.prevYaw || 0)) * (0.085 + (hand ? 0.16 : 0));
+  c.slip -= c.slip * (1 - Math.exp(-dt * 5.5));
+  if (av < 1.0) { c.slip *= Math.max(0, 1 - dt * 8); }
+  if (c.slip > 0.045) { c.slip = 0.045; } else if (c.slip < -0.045) { c.slip = -0.045; }
+  c.prevYaw = yawRate;
+  var travelA = c.a + c.slip;
+  var nx = c.x + Math.sin(travelA) * v * dt, ny = c.y + Math.cos(travelA) * v * dt;
+  c.accel += ((v - v0) / dt - c.accel) * Math.min(1, dt * 8);
 
   // ---- boundaries / water ----
   var bx = M.bbox, ox = M.origin;
@@ -3623,6 +3644,101 @@ function texGrille() {
   g.strokeStyle = '#3b3f47'; g.lineWidth = 1;
   for (var y = 8; y < 64; y += 12) { g.beginPath(); g.moveTo(0, y); g.lineTo(128, y); g.stroke(); }
   return cvTex(k.c, true, false);
+}
+
+/* ---------- round 8: player SUV textures (parametric jewel grille, fictional plate, tire, contact shadow) ---------- */
+function texSuvGrille() {
+  // dark "parametric jewel" grille: staggered rows of beveled parallelogram cells with cool edge highlights (no logo)
+  var W = 512, H = 256, k = mkCv(W, H), g = k.g;
+  var bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#1a1c21'); bg.addColorStop(0.45, '#0b0c0f'); bg.addColorStop(1, '#17191d');
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  var rows = 6, cols = 11, rh = H / rows, cw = W / cols;
+  for (var r = 0; r < rows; r++) {
+    var off = (r % 2) * 0.5;
+    for (var c = -1; c <= cols; c++) {
+      var cx = (c + off + 0.5) * cw, cy = (r + 0.5) * rh;
+      var hw2 = cw * 0.43, hh2 = rh * 0.37, skew = rh * 0.22;
+      g.beginPath();
+      g.moveTo(cx - hw2 + skew, cy - hh2);
+      g.lineTo(cx + hw2 + skew, cy - hh2);
+      g.lineTo(cx + hw2 - skew, cy + hh2);
+      g.lineTo(cx - hw2 - skew, cy + hh2);
+      g.closePath();
+      var gr = g.createLinearGradient(cx - hw2, cy - hh2, cx + hw2, cy + hh2);
+      gr.addColorStop(0, '#454b55'); gr.addColorStop(0.42, '#191c21'); gr.addColorStop(1, '#07080a');
+      g.fillStyle = gr; g.fill();
+      g.strokeStyle = 'rgba(158,172,190,0.55)'; g.lineWidth = 1.5; g.stroke();
+    }
+  }
+  g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(0, 0, W, 6); g.fillRect(0, H - 7, W, 7);
+  var t = cvTex(k.c, true, false); return t;
+}
+var _TEX_SUV_PLATE = null;
+function texSuvPlate() {
+  // generic Korean-style white plate with fictional text (not a real registration)
+  if (_TEX_SUV_PLATE) { return _TEX_SUV_PLATE; }
+  var W = 512, H = 112, k = mkCv(W, H), g = k.g;
+  g.fillStyle = '#f2f4f6'; g.fillRect(0, 0, W, H);
+  var gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(188,196,205,0.45)');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  g.strokeStyle = '#1b1e22'; g.lineWidth = 7; g.strokeRect(5, 5, W - 10, H - 10);
+  g.fillStyle = '#15181c'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = '800 72px ' + FONT_KR_B;
+  g.fillText('01가 0000', W / 2, H / 2 + 4);
+  _TEX_SUV_PLATE = cvTex(k.c, true, false);
+  return _TEX_SUV_PLATE;
+}
+function texSuvTire() {
+  // tire strip: canvas bottom = inner bead (v=0), middle = tread, top = outer sidewall (v=1)
+  var W = 1024, H = 256, k = mkCv(W, H), g = k.g;
+  g.fillStyle = '#15161a'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#181a1e'; g.fillRect(0, 190, W, 66);
+  g.fillStyle = '#0d0e11'; g.fillRect(0, 186, W, 5);
+  g.fillStyle = '#1b1d21'; g.fillRect(0, 78, W, 106);
+  for (var i = 0; i < 28; i++) {
+    var x = i * (W / 28);
+    g.strokeStyle = '#08090b'; g.lineWidth = 7;
+    g.beginPath(); g.moveTo(x + 8, 82); g.lineTo(x, 180); g.stroke();
+    g.strokeStyle = '#272b31'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(x + 15, 82); g.lineTo(x + 7, 180); g.stroke();
+  }
+  g.fillStyle = '#0a0b0d'; g.fillRect(0, 104, W, 7); g.fillRect(0, 148, W, 7);
+  g.fillStyle = '#2a2e34'; g.fillRect(0, 96, W, 2); g.fillRect(0, 162, W, 2);
+  g.fillStyle = '#181a1e'; g.fillRect(0, 0, W, 76);
+  g.fillStyle = '#0d0e11'; g.fillRect(0, 70, W, 5);
+  g.strokeStyle = '#24272c'; g.lineWidth = 3;
+  for (var r2 = 0; r2 < 3; r2++) { g.beginPath(); g.moveTo(0, 14 + r2 * 17); g.lineTo(W, 14 + r2 * 17); g.stroke(); }
+  g.fillStyle = 'rgba(126,134,146,0.30)';
+  for (var j = 0; j < 20; j++) { g.fillRect(j * (W / 20) + 14, 30, 18, 5); }
+  g.fillStyle = 'rgba(126,134,146,0.22)';
+  for (var j2 = 0; j2 < 10; j2++) { g.fillRect(j2 * (W / 10) + 30, 50, 40, 4); }
+  var t = cvTex(k.c, true, true); t.anisotropy = 4; return t;
+}
+var _TEX_SUV_SHADOW = null;
+function texSuvShadow() {
+  // soft elongated contact shadow under the SUV (alpha only)
+  if (_TEX_SUV_SHADOW) { return _TEX_SUV_SHADOW; }
+  var W = 256, H = 512, k = mkCv(W, H), g = k.g;
+  g.clearRect(0, 0, W, H);
+  for (var i = 0; i < 22; i++) {
+    var t = i / 21;
+    var padX = 46 * (1 - t) + 8, padY = 34 * (1 - t) + 6;
+    var a = 0.030 + t * t * 0.070;
+    var r = 62 - 16 * t;
+    var x = padX, y = padY, w = W - padX * 2, h = H - padY * 2;
+    g.beginPath();
+    g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+    g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+    g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y);
+    g.closePath();
+    g.fillStyle = 'rgba(6,8,12,' + a.toFixed(3) + ')';
+    g.fill();
+  }
+  _TEX_SUV_SHADOW = cvTex(k.c, true, false);
+  return _TEX_SUV_SHADOW;
 }
 function texHangulBanner(sub, big, navy) {
   var k = mkCv(1024, 192), g = k.g;
@@ -6871,204 +6987,703 @@ function partMatrix(x, y, z, rx, ry, rz, sx, sy, sz) {
   m.compose(new THREE.Vector3(x || 0, y || 0, z || 0), q, new THREE.Vector3(sx === undefined ? 1 : sx, sy === undefined ? 1 : sy, sz === undefined ? 1 : sz));
   return m;
 }
+/* ---------- ROUND 8: the player's white SUV (4.63 x 1.87 x 1.66 m, no logos) ----------
+   Sculpted lofted body shell (smooth normals; hard crease only on the shoulder line), PBR paint / clearcoat glass,
+   detailed front & rear fascias, two-tone 5-spoke alloys with brake rotors, soft contact-shadow decal. */
+/* ---------- ROUND 8: the player's white SUV (4.63 x 1.87 x 1.66 m, no logos) ----------
+   Sculpted lofted body shell (smooth normals; hard crease only on the shoulder line), PBR paint / clearcoat glass,
+   detailed front & rear fascias, two-tone 5-spoke alloys with brake rotors, soft contact-shadow decal. */
+/* ---------- ROUND 8: the player's white SUV (4.63 x 1.87 x 1.66 m, no logos) ----------
+   Sculpted lofted body shell (smooth normals; hard crease only on the shoulder line), PBR paint / clearcoat glass,
+   detailed front & rear fascias, two-tone 5-spoke alloys with brake rotors, soft contact-shadow decal. */
+/* ---------- ROUND 8: the player's white SUV (4.63 x 1.87 x 1.66 m, no logos) ----------
+   Sculpted lofted body shell (smooth normals; hard crease only on the shoulder line), PBR paint / clearcoat glass,
+   detailed front & rear fascias, two-tone 5-spoke alloys with brake rotors, soft contact-shadow decal. */
+/* ---------- ROUND 8: the player's white SUV (4.63 x 1.87 x 1.66 m, no logos) ----------
+   Sculpted lofted body shell (smooth normals; hard crease only on the shoulder line), PBR paint / clearcoat glass,
+   detailed front & rear fascias, two-tone 5-spoke alloys with brake rotors, soft contact-shadow decal. */
+/* ---------- ROUND 8: the player's white SUV (4.63 x 1.87 x 1.66 m, no logos) ----------
+   Sculpted lofted body shell (smooth normals; hard crease only on the shoulder line), PBR paint / clearcoat glass,
+   detailed front & rear fascias, two-tone 5-spoke alloys with brake rotors, soft contact-shadow decal. */
+/* ---------- ROUND 8: the player's white SUV (4.63 x 1.87 x 1.66 m, no logos) ----------
+   Sculpted lofted body shell (smooth normals; hard crease only on the shoulder line), PBR paint / clearcoat glass,
+   detailed front & rear fascias, two-tone 5-spoke alloys with brake rotors, soft contact-shadow decal. */
+/* ---------- ROUND 8: the player's white SUV (4.63 x 1.87 x 1.66 m, no logos) ----------
+   Sculpted lofted body shell (smooth normals; hard crease only on the shoulder line), PBR paint / clearcoat glass,
+   detailed front & rear fascias, two-tone 5-spoke alloys with brake rotors, soft contact-shadow decal. */
+/* ---------- ROUND 8: the player's white SUV (4.63 x 1.87 x 1.66 m, no logos) ----------
+   Sculpted lofted body shell (smooth normals; hard crease only on the shoulder line), PBR paint / clearcoat glass,
+   detailed front & rear fascias, two-tone 5-spoke alloys with brake rotors, soft contact-shadow decal. */
+function keyAt(v, keys) {
+  // piecewise-linear lookup over [[v, val], ...] sorted ascending by v
+  var n = keys.length;
+  if (v <= keys[0][0]) { return keys[0][1]; }
+  if (v >= keys[n - 1][0]) { return keys[n - 1][1]; }
+  for (var i = 1; i < n; i++) {
+    if (v <= keys[i][0]) {
+      var a = keys[i - 1], b = keys[i];
+      var t = (v - a[0]) / ((b[0] - a[0]) || 1);
+      return a[1] + (b[1] - a[1]) * t;
+    }
+  }
+  return keys[n - 1][1];
+}
+function GBuf() { this.p = []; this.i = []; this.uv = []; }
+GBuf.prototype.v = function (x, y, z) { this.p.push(x, y, z); return (this.p.length / 3) - 1; };
+GBuf.prototype.q = function (a, b, c, d) { this.i.push(a, b, c, a, c, d); };
+GBuf.prototype.geo = function () {
+  var g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
+  if (this.uv.length === (this.p.length / 3) * 2) { g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2)); }
+  g.setIndex(this.i);
+  g.computeVertexNormals();
+  g.computeBoundingSphere();
+  return g;
+};
+/* emit a quad (a,b,c,d = [x,y,z] corners in cyclic order) with its normal forced toward (nx,ny,nz) */
+function quadFacing(gb, a, b, c, d, nx, ny, nz) {
+  var ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+  var vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
+  var cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+  var ia = gb.v(a[0], a[1], a[2]), ib = gb.v(b[0], b[1], b[2]), ic = gb.v(c[0], c[1], c[2]), id = gb.v(d[0], d[1], d[2]);
+  if (cx * nx + cy * ny + cz * nz >= 0) { gb.q(ia, ib, ic, id); } else { gb.q(ia, id, ic, ib); }
+}
+/* draped grid on a surface z = f(x, y): shared vertices (smooth), uv 0..1; facing = -1 (toward -Z) or +1 (toward +Z) */
+function drapedGrid(gb, f, x0, x1, y0, y1, nx, ny, off, facing) {
+  var cols = nx + 1, rows = ny + 1, base = gb.p.length / 3;
+  for (var j = 0; j < rows; j++) {
+    var y = y0 + (y1 - y0) * j / ny;
+    for (var i = 0; i < cols; i++) {
+      var x = x0 + (x1 - x0) * i / nx;
+      gb.v(x, y, f(x, y) + (facing < 0 ? -off : off));
+      gb.uv.push(i / nx, j / ny);
+    }
+  }
+  for (var j2 = 0; j2 < ny; j2++) {
+    for (var i2 = 0; i2 < nx; i2++) {
+      var a = base + j2 * cols + i2, b = a + 1, d2 = a + cols, c2 = d2 + 1;
+      if (facing < 0) { gb.q(a, d2, c2, b); } else { gb.q(a, b, c2, d2); }
+    }
+  }
+}
+
+/* ---- SUV body dimension tables (z ascending, metres; front = -Z, rear = +Z) ---- */
+var SUV_WB = 2.78;                                     // wheelbase: axles at z = -1.42 / +1.36
+function suvArchY(z) {                                 // wheel-arch cut-out curve over both axles (0.32 + 0.48 ellipse, half length 0.46)
+  var best = -1;
+  for (var k = 0; k < 2; k++) {
+    var zw = k === 0 ? -1.42 : 1.36, dz = z - zw;
+    if (Math.abs(dz) < 0.46) {
+      var y = 0.32 + 0.48 * Math.sqrt(Math.max(0, 1 - (dz * dz) / (0.46 * 0.46)));
+      if (y > best) { best = y; }
+    }
+  }
+  return best;
+}
+var HW_K = [[-2.312, 0.72], [-2.305, 0.78], [-2.285, 0.836], [-2.250, 0.874], [-2.180, 0.896], [-2.080, 0.906], [-1.950, 0.912], [-1.700, 0.916], [-1.420, 0.911], [-1.100, 0.900], [-0.940, 0.896], [0.000, 0.900], [0.450, 0.904], [0.880, 0.910], [1.100, 0.916], [1.360, 0.921], [1.560, 0.915], [1.700, 0.902], [1.800, 0.886], [1.880, 0.880], [1.930, 0.878], [1.980, 0.875], [2.030, 0.872], [2.080, 0.866], [2.140, 0.856]];
+var WT_K = [[-2.312, 0.64], [-2.305, 0.71], [-2.285, 0.765], [-2.250, 0.800], [-2.180, 0.826], [-2.080, 0.845], [-1.950, 0.860], [-1.700, 0.873], [-1.420, 0.878], [-1.100, 0.882], [-0.940, 0.884], [0.000, 0.888], [0.450, 0.888], [0.880, 0.886], [1.100, 0.884], [1.360, 0.878], [1.560, 0.868], [1.700, 0.852], [1.800, 0.822], [1.835, 0.806], [1.880, 0.806], [1.930, 0.804], [1.980, 0.802], [2.030, 0.800], [2.080, 0.796], [2.140, 0.786]];
+var YB_K = [[-2.312, 0.36], [-2.305, 0.345], [-2.285, 0.325], [-2.250, 0.31], [-2.180, 0.30], [-1.950, 0.30], [0.880, 0.305], [1.560, 0.32], [1.700, 0.32], [1.800, 0.31], [1.860, 0.30], [1.980, 0.30], [2.030, 0.30], [2.140, 0.30]];
+var YW_K = [[-2.312, 0.60], [-2.305, 0.60], [-2.285, 0.61], [-2.250, 0.62], [-2.180, 0.64], [-2.080, 0.665], [-1.950, 0.70], [-1.700, 0.73], [-1.420, 0.745], [-1.100, 0.752], [-0.940, 0.756], [-0.600, 0.760], [0.000, 0.762], [0.450, 0.768], [0.880, 0.772], [1.100, 0.775], [1.360, 0.778], [1.560, 0.778], [1.700, 0.775], [1.800, 0.768], [1.880, 0.760], [1.980, 0.742], [2.030, 0.730], [2.080, 0.720], [2.140, 0.680]];
+var YE_K = [[-2.312, 0.86], [-2.305, 0.875], [-2.285, 0.886], [-2.250, 0.893], [-2.180, 0.900], [-2.080, 0.916], [-1.950, 0.946], [-1.700, 0.996], [-1.420, 1.030], [-1.100, 1.052], [-0.940, 1.064], [-0.600, 1.066], [0.000, 1.068], [0.450, 1.072], [0.880, 1.076], [1.100, 1.080], [1.360, 1.086], [1.560, 1.094], [1.700, 1.106], [1.780, 1.126], [1.820, 1.160], [1.835, 1.195], [1.880, 1.196], [1.930, 1.100], [1.980, 1.002], [2.030, 0.905], [2.080, 0.807], [2.140, 0.692]];
+var YC_K = [[-2.312, 0.895], [-2.305, 0.905], [-2.285, 0.913], [-2.250, 0.918], [-2.180, 0.926], [-2.080, 0.940], [-1.950, 0.972], [-1.700, 1.020], [-1.420, 1.056], [-1.100, 1.079], [-0.940, 1.084], [-0.600, 1.086], [0.000, 1.090], [0.450, 1.094], [0.880, 1.098], [1.100, 1.102], [1.360, 1.108], [1.560, 1.116], [1.700, 1.128], [1.780, 1.155], [1.810, 1.196], [1.830, 1.262], [1.835, 1.285], [1.880, 1.199], [1.930, 1.103], [1.980, 1.007], [2.030, 0.911], [2.080, 0.815], [2.140, 0.700]];
+/* greenhouse (windshield / roof / hatch glass shell) tables */
+var GH_YT = [[-0.990, 1.092], [-0.940, 1.132], [-0.860, 1.215], [-0.740, 1.322], [-0.600, 1.430], [-0.450, 1.527], [-0.340, 1.582], [-0.260, 1.606], [-0.120, 1.624], [0.150, 1.629], [0.500, 1.630], [0.850, 1.624], [1.100, 1.610], [1.300, 1.596], [1.440, 1.584], [1.520, 1.566], [1.600, 1.515], [1.680, 1.438], [1.750, 1.360], [1.800, 1.302], [1.830, 1.276]];
+var GH_WT = [[-0.990, 0.700], [-0.940, 0.700], [-0.860, 0.695], [-0.740, 0.686], [-0.600, 0.676], [-0.450, 0.662], [-0.340, 0.648], [-0.260, 0.638], [-0.120, 0.648], [0.150, 0.658], [0.500, 0.662], [0.850, 0.658], [1.100, 0.650], [1.300, 0.641], [1.440, 0.630], [1.520, 0.618], [1.600, 0.608], [1.680, 0.612], [1.750, 0.624], [1.800, 0.636], [1.830, 0.644]];
+var GH_WB = [[-0.990, 0.858], [-0.940, 0.866], [-0.860, 0.868], [-0.740, 0.870], [-0.600, 0.872], [-0.450, 0.874], [-0.340, 0.875], [-0.260, 0.876], [-0.120, 0.876], [0.150, 0.874], [0.500, 0.874], [0.850, 0.872], [1.100, 0.870], [1.300, 0.864], [1.440, 0.856], [1.520, 0.848], [1.600, 0.838], [1.680, 0.826], [1.750, 0.812], [1.800, 0.800], [1.830, 0.792]];
+var GH_CR = [[-0.990, 0.004], [-0.450, 0.018], [-0.260, 0.028], [0.150, 0.031], [0.500, 0.030], [1.100, 0.026], [1.440, 0.020], [1.600, 0.016], [1.830, 0.012]];
+/* front face profile (side view, centre line) and tailgate face profile: z(y) for horns / lamps / plates */
+var FRONT_YZ = [[0.32, -2.296], [0.40, -2.308], [0.50, -2.313], [0.80, -2.314], [0.87, -2.300], [0.895, -2.285], [0.913, -2.260], [0.926, -2.180], [0.940, -2.080], [0.972, -1.950], [1.020, -1.700], [1.056, -1.420], [1.084, -0.940]];
+var TAIL_ZY = [[0.70, 2.140], [0.815, 2.088], [0.911, 2.035], [1.007, 1.983], [1.103, 1.931], [1.199, 1.879], [1.285, 1.835]];
+function frontSurfZ(x, y) {
+  var zc = keyAt(y, FRONT_YZ);
+  // flat face out to |x| ~0.70 at bumper height (narrowing to ~0.60 at the hood edge), then the corners sweep back
+  var start = 0.70 - clamp((y - 0.55) * 0.55, 0, 0.12);
+  var t = clamp((Math.abs(x) - start) / 0.26, 0, 1);
+  return zc + 0.185 * Math.pow(t, 2.2);
+}
+function tailSurfZ(y) { return keyAt(y, TAIL_ZY); }
+var SIDE_LOW_T = [[0, 0.84], [0.22, 0.93], [0.55, 0.972], [0.82, 0.995], [1, 1]];
+var SIDE_UP_T = [[0, 1], [0.5, 0.992], [0.94, 1], [1, 0.985]];
+function bodySideX(z, y) {                             // outer body-side x at height y (for shut lines, handles, creases)
+  var hw = keyAt(z, HW_K), wt = keyAt(z, WT_K), yw = keyAt(z, YW_K), yE = keyAt(z, YE_K), yb = keyAt(z, YB_K);
+  if (y <= yw) { var t = clamp((y - yb) / Math.max(0.05, yw - yb), 0, 1); return hw * keyAt(t, SIDE_LOW_T); }
+  var t2 = clamp((y - yw) / Math.max(0.05, yE - yw), 0, 1);
+  var f = keyAt(t2, SIDE_UP_T);
+  return (t2 > 0.94) ? (hw * 0.992 + (wt - hw * 0.992) * ((t2 - 0.94) / 0.06) * 0.9) : hw * f;
+}
+function ghSideX(z, y, extra) {                        // greenhouse side surface x at (z, y) + outward offset
+  var yT = keyAt(z, GH_YT), wT = keyAt(z, GH_WT), wB = keyAt(z, GH_WB), yB = keyAt(z, YE_K) - 0.035;
+  var t = clamp((y - yB) / Math.max(0.05, yT - yB), 0, 1);
+  return wB + (wT - wB) * t + Math.sin(t * Math.PI) * 0.012 + (extra || 0);
+}
+function roofYAt(z, x) {                               // roof / glass shell top height at (z, x)
+  var yt = keyAt(z, GH_YT), wt = keyAt(z, GH_WT), cr = keyAt(z, GH_CR);
+  var f = Math.min(1, Math.abs(x) / wt);
+  return yt + cr - cr * Math.pow(f, 1.8);
+}
+
 function buildPlayerCar(scene) {
   var carG = new THREE.Group();
-  var matBody = new THREE.MeshStandardMaterial({ color: 0xf1f2f3, metalness: 0.25, roughness: 0.30, envMapIntensity: 0.95 });
-  var matGlass = new THREE.MeshStandardMaterial({ color: 0x77869a, metalness: 0.86, roughness: 0.06, envMapIntensity: 1.5 });
-  var matTrim = new THREE.MeshStandardMaterial({ color: 0x141619, metalness: 0.25, roughness: 0.55 });
-  var matSilver = new THREE.MeshStandardMaterial({ color: 0xc4c8ce, metalness: 0.85, roughness: 0.24, envMapIntensity: 1.2 });
-  var matTire = new THREE.MeshStandardMaterial({ color: 0x141518, roughness: 0.92, metalness: 0.0 });
-  var matLED = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff4dc, emissiveIntensity: 0.35, roughness: 0.3 });
-  var matTail = new THREE.MeshStandardMaterial({ color: 0x5a0d0d, emissive: 0xff1e14, emissiveIntensity: 0.35, roughness: 0.4 });
-  var matGrille = new THREE.MeshStandardMaterial({ map: texGrille(), roughness: 0.55, metalness: 0.3, color: 0xffffff });
-  var matPlate = new THREE.MeshStandardMaterial({ color: 0xe9ecef, roughness: 0.6 });
-  var matSeam = new THREE.MeshStandardMaterial({ color: 0x1a1c1f, roughness: 0.7, metalness: 0.1 });
+  var bodyG = new THREE.Group();          // suspension lean (roll / pitch) is applied to this group only; wheels stay grounded
+  carG.add(bodyG);
+
+  // ---- round 8 PBR materials ----
+  var matBody = new THREE.MeshPhysicalMaterial({ color: 0xeef1f4, metalness: 0.14, roughness: 0.24, clearcoat: 1.0, clearcoatRoughness: 0.08, envMapIntensity: 1.2 });
+  var matGlass = new THREE.MeshPhysicalMaterial({ color: 0x121b26, roughness: 0.06, metalness: 0.10, clearcoat: 1.0, clearcoatRoughness: 0.04, envMapIntensity: 1.5, transparent: true, opacity: 0.87, depthWrite: false });
+  var matTrim = new THREE.MeshStandardMaterial({ color: 0x1e2125, metalness: 0.05, roughness: 0.78 });
+  var matGloss = new THREE.MeshStandardMaterial({ color: 0x0b0c0f, metalness: 0.35, roughness: 0.20, envMapIntensity: 1.15, side: THREE.DoubleSide });
+  var matSilver = new THREE.MeshStandardMaterial({ color: 0xcfd5dc, metalness: 0.82, roughness: 0.28, envMapIntensity: 1.2 });
+  var matChrome = new THREE.MeshStandardMaterial({ color: 0xb9bfc6, metalness: 0.9, roughness: 0.22, envMapIntensity: 1.1 });
+  var matTire = new THREE.MeshStandardMaterial({ map: texSuvTire(), color: 0xffffff, roughness: 0.92, metalness: 0.0 });
+  var matLED = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff4dc, emissiveIntensity: 0.55, roughness: 0.3 });
+  var matTail = new THREE.MeshStandardMaterial({ color: 0x3e0709, emissive: 0xe00d0c, emissiveIntensity: 0.42, roughness: 0.26, metalness: 0.1 });
+  var matBrake = new THREE.MeshStandardMaterial({ color: 0x3e0709, emissive: 0xff1a12, emissiveIntensity: 0.08, roughness: 0.26, metalness: 0.1 });
+  var matReverse = new THREE.MeshStandardMaterial({ color: 0xe8eaee, emissive: 0xffffff, emissiveIntensity: 0.0, roughness: 0.3 });
+  var matPlateLamp = new THREE.MeshStandardMaterial({ color: 0xfff2d8, emissive: 0xffe2b0, emissiveIntensity: 0.0, roughness: 0.4 });
+  var matGrille = new THREE.MeshStandardMaterial({ map: texSuvGrille(), color: 0xffffff, roughness: 0.34, metalness: 0.55, envMapIntensity: 1.0 });
+  var matPlate = new THREE.MeshStandardMaterial({ map: texSuvPlate(), color: 0xffffff, roughness: 0.55, metalness: 0.05 });
+  var matSeam = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.65, metalness: 0.15 });
   var matMirror = new THREE.MeshStandardMaterial({ color: 0x2a3646, roughness: 0.04, metalness: 0.95, envMapIntensity: 1.6 });
-  A3.carMats = { body: matBody, glass: matGlass, led: matLED, tail: matTail, silver: matSilver, trim: matTrim };
-  var seamParts = [], mirrorParts = [], streakParts = [];   // merged into three meshes at the end
+  var matInterior = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.95, metalness: 0.0 });
+  A3.carMats = { body: matBody, glass: matGlass, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, silver: matSilver, trim: matTrim };
 
-  // lower body: gentle wedge with rounded nose, hood slope, shoulders and tailgate
-  var lower = extrudeProfile([[-2.30, 0.44], [-2.31, 0.62], [-2.31, 0.78], [-2.27, 0.90], [-2.21, 0.99], [-1.90, 1.05], [-1.10, 1.11], [-0.95, 1.15], [0.30, 1.16], [1.90, 1.15], [2.10, 1.13], [2.24, 1.06], [2.30, 0.95], [2.31, 0.78], [2.30, 0.44], [2.19, 0.34], [2.06, 0.31], [1.40, 0.31], [-1.40, 0.31], [-2.06, 0.31], [-2.22, 0.34]], 1.86, 0.055);
-  taperX(lower, 0.95, 1.16, 0.045);
-  var mLower = new THREE.Mesh(lower, matBody); mLower.castShadow = true; mLower.receiveShadow = true;
-  carG.add(mLower);
-  // greenhouse (dark reflective glass) + white roof panel
-  var green = extrudeProfile([[-1.02, 1.08], [-0.86, 1.28], [-0.56, 1.50], [-0.29, 1.59], [0.30, 1.62], [0.86, 1.62], [1.10, 1.60], [1.34, 1.42], [1.56, 1.22], [1.68, 1.08]], 1.62, 0.035);
-  taperX(green, 1.10, 1.60, 0.17);
-  var mGreen = new THREE.Mesh(green, matGlass); mGreen.castShadow = true;
-  carG.add(mGreen);
-  var roof = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.08, 1.44), matBody);
-  roof.position.set(0, 1.63, 0.44); roof.castShadow = true; carG.add(roof);
-  // pillars (A, B, C each side) in body colour
-  function beam(x, z0, y0, z1, y1, w, d) {
-    var len = Math.hypot(z1 - z0, y1 - y0);
-    var m = new THREE.Mesh(new THREE.BoxGeometry(w, d, len), matBody);
-    m.position.set(x, (y0 + y1) / 2, (z0 + z1) / 2);
-    m.rotation.x = Math.atan2(-(y1 - y0), (z1 - z0)) + Math.PI;
-    m.castShadow = true; carG.add(m); return m;
+  // parts merged by material at the end (keeps the SUV in ~15 body draw calls)
+  var parts = { paint: [], glass: [], gloss: [], trim: [], silver: [], chrome: [], led: [], tail: [], brake: [], reverse: [], plateLamp: [], seam: [], mirror: [], interior: [] };
+  var seamParts = parts.seam;             // shut lines / recesses (merged mesh, matSeam)
+  function addPart(bag, geo, m) { parts[bag].push({ geo: geo, m: m || null }); }
+
+  /* ================= 1. LOWER BODY SHELL (lofted station rings) ================= */
+  function bodyRing(z) {
+    var hw = keyAt(z, HW_K), wt = keyAt(z, WT_K), yw = keyAt(z, YW_K), yE = keyAt(z, YE_K), yC = keyAt(z, YC_K);
+    var yb = keyAt(z, YB_K), ya = suvArchY(z);
+    if (ya > yb) { yb = ya; }
+    var sideH = Math.max(0.05, yw - yb);
+    var half = [];
+    half.push([0, yb]);
+    half.push([hw * 0.55, yb]);
+    half.push([hw * 0.84, yb]);
+    half.push([hw * 0.93, yb + sideH * 0.22]);
+    half.push([hw * 0.972, yb + sideH * 0.55]);
+    half.push([hw * 0.995, yb + sideH * 0.82]);
+    half.push([hw, yw]);
+    half.push([hw * 0.992, yw + (yE - yw) * 0.50]);
+    half.push([wt + 0.012, yE - 0.020]);
+    half.push([wt, yE]);                   // shoulder crease (duplicated point -> hard crease line)
+    half.push([wt, yE]);
+    half.push([wt * 0.95, yE + 0.012]);
+    half.push([wt * 0.72, yC - (yC - yE) * Math.pow(0.72, 2.2)]);
+    half.push([wt * 0.36, yC - (yC - yE) * Math.pow(0.36, 2.2)]);
+    half.push([0, yC]);
+    var ring = [];
+    for (var a = 0; a < half.length; a++) { ring.push([half[a][0], half[a][1], z]); }
+    for (var b = half.length - 2; b >= 1; b--) { ring.push([-half[b][0], half[b][1], z]); }
+    return ring;
   }
-  // beam: box long along Z; need rotation.x such that its +Z end goes to (z1, y1)
-  function beam2(x, z0, y0, z1, y1, w, d) {
-    var dz = z1 - z0, dy = y1 - y0, len = Math.hypot(dz, dy);
-    var m = new THREE.Mesh(new THREE.BoxGeometry(w, d, len), matBody);
-    m.position.set(x, (y0 + y1) / 2, (z0 + z1) / 2);
-    m.rotation.x = Math.atan2(-dy, dz);
-    m.castShadow = true; carG.add(m); return m;
+  var bodyZs = [-2.312, -2.300, -2.280, -2.240, -2.180, -2.080, -1.950];
+  for (var az = 0; az <= 12; az++) { bodyZs.push(-1.42 + 0.46 * Math.cos(az * Math.PI / 12)); }
+  bodyZs.push(-0.800, -0.600, -0.350, 0.000, 0.250, 0.450, 0.680);
+  for (var az2 = 0; az2 <= 12; az2++) { bodyZs.push(1.36 + 0.46 * Math.cos(az2 * Math.PI / 12)); }
+  bodyZs.push(1.760, 1.800, 1.825, 1.835, 1.880, 1.930, 1.980, 2.030, 2.080, 2.140);
+  bodyZs.sort(function (q1, q2) { return q1 - q2; });
+  var bzU = [];
+  for (var bzi = 0; bzi < bodyZs.length; bzi++) { if (!bzU.length || bodyZs[bzi] - bzU[bzU.length - 1] > 0.006) { bzU.push(bodyZs[bzi]); } }
+  var stRings = [], gBody = new GBuf();
+  for (var bi2 = 0; bi2 < bzU.length; bi2++) { stRings.push(bodyRing(bzU[bi2])); }
+  var RING_M = stRings[0].length;
+  for (var bj = 0; bj < stRings.length; bj++) { for (var bk = 0; bk < RING_M; bk++) { var bp = stRings[bj][bk]; gBody.v(bp[0], bp[1], bp[2]); } }
+  for (var bj2 = 0; bj2 < stRings.length - 1; bj2++) {
+    for (var bk2 = 0; bk2 < RING_M; bk2++) {
+      var b3 = (bk2 + 1) % RING_M;
+      gBody.q(bj2 * RING_M + bk2, bj2 * RING_M + b3, (bj2 + 1) * RING_M + b3, (bj2 + 1) * RING_M + bk2);
+    }
   }
+  // end caps (front nose cap is mostly covered by the plate / grille; rear cap hides inside the bumper)
+  function capRing(gb, ring, zc, dirZ) {
+    var mx = 0, my = 0, n = ring.length;
+    for (var c = 0; c < n; c++) { mx += ring[c][0]; my += ring[c][1]; }
+    mx /= n; my /= n;
+    var ci = gb.v(mx, my, zc), base = gb.p.length / 3;
+    for (var c2 = 0; c2 < n; c2++) { gb.v(ring[c2][0], ring[c2][1], ring[c2][2]); }
+    for (var c3 = 0; c3 < n; c3++) {
+      var n3 = (c3 + 1) % n;
+      if (dirZ > 0) { gb.i.push(ci, base + c3, base + n3); } else { gb.i.push(ci, base + n3, base + c3); }
+    }
+  }
+  capRing(gBody, stRings[0], bzU[0], -1);
+  capRing(gBody, stRings[stRings.length - 1], bzU[bzU.length - 1], 1);
+  addPart('paint', gBody.geo());
+
+  /* ================= 2. REAR BUMPER SHELL (separate loft; body paint upper + black cladding lower) ================= */
+  var BHW = [[1.98, 0.862], [2.04, 0.874], [2.14, 0.890], [2.22, 0.896], [2.27, 0.878], [2.30, 0.818], [2.315, 0.600]];
+  var BWT = [[1.98, 0.845], [2.04, 0.858], [2.14, 0.876], [2.22, 0.881], [2.27, 0.848], [2.30, 0.750], [2.315, 0.490]];
+  var BYB = [[1.98, 0.305], [2.04, 0.300], [2.14, 0.285], [2.22, 0.280], [2.27, 0.290], [2.30, 0.330], [2.315, 0.420]];
+  var BYW = [[1.98, 0.500], [2.04, 0.500], [2.14, 0.500], [2.22, 0.500], [2.27, 0.495], [2.30, 0.480], [2.315, 0.470]];
+  var BYE = [[1.98, 0.640], [2.04, 0.640], [2.14, 0.665], [2.22, 0.665], [2.27, 0.630], [2.30, 0.540], [2.315, 0.470]];
+  var BYC = [[1.98, 0.675], [2.04, 0.680], [2.14, 0.700], [2.22, 0.695], [2.27, 0.660], [2.30, 0.580], [2.315, 0.520]];
+  function bumperRing(z) {
+    var hw = keyAt(z, BHW), wt = keyAt(z, BWT), yb = keyAt(z, BYB), yw = keyAt(z, BYW), yE = keyAt(z, BYE), yC = keyAt(z, BYC);
+    var sideH = Math.max(0.04, yw - yb);
+    var half = [];
+    half.push([0, yb]);
+    half.push([hw * 0.55, yb]);
+    half.push([hw * 0.86, yb]);
+    half.push([hw * 0.945, yb + sideH * 0.25]);
+    half.push([hw * 0.985, yb + sideH * 0.62]);
+    half.push([hw, yw]);
+    half.push([hw * 0.995, yw + (yE - yw) * 0.5]);
+    half.push([wt + 0.01, yE - 0.018]);
+    half.push([wt, yE]);
+    half.push([wt * 0.95, yE + 0.012]);
+    half.push([wt * 0.66, yC - (yC - yE) * Math.pow(0.66, 2.6)]);
+    half.push([wt * 0.32, yC - (yC - yE) * Math.pow(0.32, 2.6)]);
+    half.push([0, yC]);
+    var ring = [];
+    for (var a = 0; a < half.length; a++) { ring.push([half[a][0], half[a][1], z]); }
+    for (var b = half.length - 2; b >= 1; b--) { ring.push([-half[b][0], half[b][1], z]); }
+    return ring;
+  }
+  var bumpZs = [1.980, 2.040, 2.090, 2.140, 2.180, 2.220, 2.250, 2.270, 2.290, 2.300, 2.308, 2.315];
+  var gBp = new GBuf(), gBt = new GBuf();
+  var bRings = [];
+  for (var bri = 0; bri < bumpZs.length; bri++) { bRings.push(bumperRing(bumpZs[bri])); }
+  var BM = bRings[0].length;
+  function emitBump(gb) { for (var j = 0; j < bRings.length; j++) { for (var i = 0; i < BM; i++) { var p = bRings[j][i]; gb.v(p[0], p[1], p[2]); } } }
+  emitBump(gBp); emitBump(gBt);
+  for (var bj3 = 0; bj3 < bRings.length - 1; bj3++) {
+    for (var bk3 = 0; bk3 < BM; bk3++) {
+      var b4 = (bk3 + 1) % BM;
+      // ring layout: right half 0..12 (index 5 = waist y=0.50), mirrored left 13..23 (index 19 = waist)
+      var target = (bk3 <= 4 || bk3 >= 19) ? gBt : gBp;       // below the waist = matte black cladding, above = paint
+      target.q(bj3 * BM + bk3, bj3 * BM + b4, (bj3 + 1) * BM + b4, (bj3 + 1) * BM + bk3);
+    }
+  }
+  capRing(gBt, bRings[bRings.length - 1], 2.315, 1);
+  addPart('paint', gBp.geo());
+  addPart('trim', gBt.geo());
+
+  /* ================= 3. GREENHOUSE SHELL (windshield / roof / side glass / hatch glass) ================= */
+  var ghZs = [-0.990, -0.940, -0.860, -0.740, -0.600, -0.450, -0.340, -0.260, -0.120, 0.150, 0.500, 0.850, 1.100, 1.300, 1.440, 1.520, 1.600, 1.680, 1.750, 1.800, 1.830];
+  function ghRing(z) {
+    var yt = keyAt(z, GH_YT), wt = keyAt(z, GH_WT), wb = keyAt(z, GH_WB), cr = keyAt(z, GH_CR);
+    var yb = keyAt(z, YE_K) - 0.035, yc = yt + cr;
+    var half = [];
+    half.push([0, yb]);
+    half.push([wb * 0.55, yb]);
+    half.push([wb, yb]);
+    half.push([(wb + wt) * 0.5 + 0.012, (yb + yt) * 0.5]);
+    half.push([wt, yt]);
+    half.push([wt * 0.93, yt + cr * 0.07]);
+    half.push([wt * 0.66, yc - cr * Math.pow(0.66, 1.8)]);
+    half.push([wt * 0.33, yc - cr * Math.pow(0.33, 1.8)]);
+    half.push([0, yc]);
+    var ring = [];
+    for (var a = 0; a < half.length; a++) { ring.push([half[a][0], half[a][1], z]); }
+    for (var b = half.length - 2; b >= 1; b--) { ring.push([-half[b][0], half[b][1], z]); }
+    return ring;
+  }
+  var ghRings = [];
+  for (var gi = 0; gi < ghZs.length; gi++) { ghRings.push(ghRing(ghZs[gi])); }
+  var GM = ghRings[0].length;   // 16
+  var gGlass = new GBuf(), gGhPaint = new GBuf();
+  function emitGh(gb) { for (var j = 0; j < ghRings.length; j++) { for (var i = 0; i < GM; i++) { var p = ghRings[j][i]; gb.v(p[0], p[1], p[2]); } } }
+  emitGh(gGlass); emitGh(gGhPaint);
+  for (var gj = 0; gj < ghRings.length - 1; gj++) {
+    var zmid = (ghZs[gj] + ghZs[gj + 1]) * 0.5;
+    for (var gk = 0; gk < GM; gk++) {
+      var g4 = (gk + 1) % GM;
+      var isSide = (gk === 2 || gk === 3 || gk === 12 || gk === 13);
+      var isTop = (gk >= 4 && gk <= 11);
+      if (!isSide && !isTop) { continue; }         // bottom of the ring is hidden inside the body
+      var gbag;
+      if (isSide) { gbag = (zmid < 1.36) ? gGlass : gGhPaint; }      // side windows | painted D-pillar
+      else { gbag = (zmid < -0.24 || zmid > 1.46) ? gGlass : gGhPaint; }   // windshield & hatch glass | painted roof
+      gbag.q(gj * GM + gk, gj * GM + g4, (gj + 1) * GM + g4, (gj + 1) * GM + gk);
+    }
+  }
+  addPart('glass', gGlass.geo());
+  addPart('paint', gGhPaint.geo());
+
+  /* ---- greenhouse side overlays: pillars & window trim (flat bands hugging the side plane) ---- */
+  function sideBand(bag, sgn, pts, hw, extra) {        // pts: [[z, y], ...] centreline; hw: half width in the side plane
+    for (var s = 0; s < pts.length - 1; s++) {
+      var z0 = pts[s][0], y0 = pts[s][1], z1 = pts[s + 1][0], y1 = pts[s + 1][1];
+      var dz = z1 - z0, dy = y1 - y0, ln = Math.hypot(dz, dy) || 1;
+      var pz = -dy / ln * hw, py = dz / ln * hw;
+      var ax = sgn * ghSideX(z0, y0, extra), bx = sgn * ghSideX(z1, y1, extra);
+      quadFacing(bag, [ax, y0 - py, z0 - pz], [ax, y0 + py, z0 + pz], [bx, y1 + py, z1 + pz], [bx, y1 - py, z1 - pz], sgn, 0, 0);
+    }
+  }
+  function sidePoly(bag, sgn, pts, extra) {            // polygon in the side plane (fan from pts[0])
+    var xs = [], i;
+    for (i = 0; i < pts.length; i++) { xs.push([sgn * ghSideX(pts[i][0], pts[i][1], extra), pts[i][1], pts[i][0]]); }
+    for (i = 1; i < xs.length - 1; i++) { quadFacing(bag, xs[0], xs[i], xs[i + 1], xs[i + 1], sgn, 0, 0); }
+  }
+  var gSidePaint = new GBuf(), gSideGloss = new GBuf();
   for (var sgn = -1; sgn <= 1; sgn += 2) {
-    var xp = sgn * 0.775;
-    beam2(xp, -0.98, 1.11, -0.30, 1.585, 0.075, 0.09);    // A pillar (windshield side)
-    beam2(xp * 0.92, 0.35, 1.13, 0.35, 1.60, 0.06, 0.10); // B pillar
-    beam2(xp, 1.08, 1.60, 1.70, 1.09, 0.10, 0.11);       // C pillar
-    // roof rails
-    var rail = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.045, 1.40), matSilver);
-    rail.position.set(sgn * 0.60, 1.685, 0.44); carG.add(rail);
-    // dark wheel-arch trims (half tori hugging the tyres)
-    for (var wa = 0; wa < 2; wa++) {
-      var tg = new THREE.TorusGeometry(0.44, 0.06, 6, 16, Math.PI);
-      tg.rotateY(Math.PI / 2);
-      var arch = new THREE.Mesh(tg, matTrim);
-      arch.position.set(sgn * 0.90, 0.36, wa === 0 ? -1.42 : 1.36); carG.add(arch);
-    }
-    // mirrors
-    var mir = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.125, 0.12), matBody);
-    mir.position.set(sgn * 1.02, 1.20, -0.86); mir.castShadow = true; carG.add(mir);
-    var mirLow = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.05, 0.11), matTrim);
-    mirLow.position.set(sgn * 1.02, 1.135, -0.86); carG.add(mirLow);
-    var mirArm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.035, 0.05), matTrim);
-    mirArm.position.set(sgn * 0.91, 1.16, -0.88); carG.add(mirArm);
-    // sill / lower cladding
-    var sill = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.15, 2.55), matTrim);
-    sill.position.set(sgn * 0.925, 0.40, 0); carG.add(sill);
-    // door handles (with a small dark recess behind each)
-    for (var dh = 0; dh < 2; dh++) {
-      var hd = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.035, 0.17), matSilver);
-      hd.position.set(sgn * 0.935, 1.0, dh === 0 ? 0.12 : -0.78); carG.add(hd);
-      seamParts.push({ geo: new THREE.BoxGeometry(0.012, 0.055, 0.21), m: partMatrix(sgn * 0.928, 1.0, dh === 0 ? 0.12 : -0.78) });
-    }
-    // door panel shut lines (three vertical seams per side: front edge, B-pillar line, rear door edge)
-    var seamZ = [-0.88, 0.36, 1.12];
-    for (var sm = 0; sm < 3; sm++) {
-      var sTop = sm === 2 ? 0.86 : 1.14, sBot = sm === 2 ? 0.84 : 0.42;
-      seamParts.push({ geo: new THREE.BoxGeometry(0.008, sTop - sBot, 0.014), m: partMatrix(sgn * 0.9305, (sTop + sBot) / 2, seamZ[sm], 0, 0, sgn * 0.08) });
-    }
-    // door mirror glass on the rear face of the mirror housing
-    mirrorParts.push({ geo: new THREE.BoxGeometry(0.17, 0.09, 0.012), m: partMatrix(sgn * 1.02, 1.20, -0.796) });
-    // side-window sky reflection streak (additive alpha band following the glass tumblehome)
-    streakParts.push({ geo: new THREE.PlaneGeometry(1.12, 0.22), m: partMatrix(sgn * 0.752, 1.44, 0.42, 0, sgn * Math.PI / 2, sgn * 0.17) });
-    // LED headlights (thin) + lower vertical DRL
-    var hl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.07, 0.06), matLED);
-    hl.position.set(sgn * 0.67, 0.955, -2.30); carG.add(hl);
-    var drl = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.16, 0.05), matLED);
-    drl.position.set(sgn * 0.80, 0.75, -2.285); carG.add(drl);
-    // tail lamps
-    var tl = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.10, 0.06), matTail);
-    tl.position.set(sgn * 0.64, 0.99, 2.29); carG.add(tl);
+    // A pillar (body colour) along the windshield side edge + black rubber behind it
+    sideBand(gSidePaint, sgn, [[-0.905, 1.090], [-0.590, 1.350], [-0.275, 1.612]], 0.043, 0.016);
+    sideBand(gSideGloss, sgn, [[-0.862, 1.100], [-0.556, 1.352], [-0.240, 1.605]], 0.014, 0.017);
+    // B pillar (gloss black)
+    sideBand(gSideGloss, sgn, [[0.298, 1.075], [0.306, 1.320], [0.314, 1.612]], 0.036, 0.017);
+    // C divider between rear door glass and quarter glass
+    sideBand(gSideGloss, sgn, [[1.040, 1.085], [1.044, 1.340], [1.050, 1.606]], 0.022, 0.016);
+    // D pillar painted wedge: front edge swept forward toward the roof (leaning wedge)
+    sidePoly(gSidePaint, sgn, [[1.165, 1.598], [1.400, 1.618], [1.475, 1.085], [1.365, 1.085]], 0.013);
+    // beltline window seal (gloss black)
+    sideBand(gSideGloss, sgn, [[-0.870, 1.082], [0.100, 1.090], [0.700, 1.096], [1.400, 1.108]], 0.016, 0.016);
   }
-  // front grille (wide black parametric grille) + lower intake + skid plates + light bar
-  var grille = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.34, 0.06), matGrille);
-  grille.position.set(0, 0.83, -2.325); carG.add(grille);
-  var intake = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.16, 0.06), matTrim);
-  intake.position.set(0, 0.46, -2.30); carG.add(intake);
-  var skidF = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.075, 0.07), matSilver);
-  skidF.position.set(0, 0.35, -2.27); carG.add(skidF);
-  var skidR = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.08, 0.07), matSilver);
-  skidR.position.set(0, 0.36, 2.28); carG.add(skidR);
-  var tbar = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.05, 0.05), matTail);
-  tbar.position.set(0, 1.0, 2.29); carG.add(tbar);
-  // number-plate recess frames (blank plates, no characters or logos)
-  seamParts.push({ geo: new THREE.BoxGeometry(0.58, 0.17, 0.02), m: partMatrix(0, 0.60, -2.318) });
-  var plateF = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.11, 0.03), matPlate);
-  plateF.position.set(0, 0.60, -2.328); carG.add(plateF);
-  seamParts.push({ geo: new THREE.BoxGeometry(0.58, 0.17, 0.02), m: partMatrix(0, 0.70, 2.315) });
-  var plateR = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.11, 0.03), matPlate);
-  plateR.position.set(0, 0.70, 2.325); carG.add(plateR);
-  var valanceF = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.16, 0.09), matTrim);
-  valanceF.position.set(0, 0.41, -2.28); carG.add(valanceF);
-  var valanceR = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.16, 0.09), matTrim);
-  valanceR.position.set(0, 0.41, 2.27); carG.add(valanceR);
-  // rear window trim + wiper hint
-  var rwiper = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.025, 0.03), matTrim);
-  rwiper.position.set(0.05, 1.17, 1.865); rwiper.rotation.z = 0.08; carG.add(rwiper);
-  // rear spoiler lip
-  var spoil = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.045, 0.2), matBody);
-  spoil.position.set(0, 1.63, 1.28); carG.add(spoil);
+  addPart('paint', gSidePaint.geo());
+  addPart('gloss', gSideGloss.geo());
 
-  // wheels: tyre + [merged silver assembly: rim lips, 5 spokes, hub, brake rotor] + [merged dark assembly: inner disc, centre cap, lug bolts, caliper]
-  var tireG = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 22); tireG.rotateZ(Math.PI / 2);
-  var discG = new THREE.CylinderGeometry(0.235, 0.235, 0.272, 20); discG.rotateZ(Math.PI / 2);
-  var hubG = new THREE.CylinderGeometry(0.065, 0.065, 0.30, 12); hubG.rotateZ(Math.PI / 2);
-  var lipG = new THREE.TorusGeometry(0.228, 0.026, 6, 20); lipG.rotateY(Math.PI / 2);
-  var spokeG = new THREE.BoxGeometry(0.288, 0.205, 0.05); spokeG.translate(0, 0.135, 0);
-  var capG = new THREE.CylinderGeometry(0.042, 0.042, 0.02, 12); capG.rotateZ(Math.PI / 2);
-  var lugG = new THREE.BoxGeometry(0.012, 0.012, 0.012);
-  var brakeG = new THREE.CylinderGeometry(0.185, 0.185, 0.018, 18); brakeG.rotateZ(Math.PI / 2);
-  var calG = new THREE.BoxGeometry(0.05, 0.11, 0.07);
-  var matBrake = new THREE.MeshStandardMaterial({ color: 0x9aa1a8, roughness: 0.45, metalness: 0.75 });
-  var silverParts = [];
-  silverParts.push({ geo: lipG, m: partMatrix(0.135, 0, 0) });
-  silverParts.push({ geo: lipG, m: partMatrix(-0.135, 0, 0) });
-  for (var ksp = 0; ksp < 5; ksp++) { silverParts.push({ geo: spokeG, m: partMatrix(0, 0, 0, ksp * Math.PI * 2 / 5, 0, 0) }); }
-  silverParts.push({ geo: hubG, m: partMatrix(0, 0, 0) });
-  silverParts.push({ geo: brakeG, m: partMatrix(0, 0, 0) });
-  var silverWheelG = mergeParts(silverParts);
-  var darkParts = [];
-  darkParts.push({ geo: discG, m: partMatrix(0, 0, 0) });
-  darkParts.push({ geo: calG, m: partMatrix(0, 0.10, -0.10) });
-  darkParts.push({ geo: capG, m: partMatrix(0.158, 0, 0) });
-  for (var lg = 0; lg < 5; lg++) {
-    var la = lg * Math.PI * 2 / 5;
-    darkParts.push({ geo: lugG, m: partMatrix(0.156, Math.cos(la) * 0.088, Math.sin(la) * 0.088) });
+  /* ================= 4. ROOF DETAILS: rails, spoiler, CHMSL, shark fin ================= */
+  for (var rs = -1; rs <= 1; rs += 2) {
+    var rx = rs * 0.548;
+    var railY0 = roofYAt(0.05, rx) + 0.006;
+    addPart('silver', new THREE.BoxGeometry(0.040, 0.030, 1.06), partMatrix(rx, railY0 + 0.012, 0.52, 0, 0, 0));
+    addPart('silver', new THREE.BoxGeometry(0.028, 0.020, 1.02), partMatrix(rx, railY0 + 0.035, 0.52, 0, 0, 0));
+    addPart('gloss', new THREE.BoxGeometry(0.030, 0.030, 0.07), partMatrix(rx, railY0 - 0.004, 0.06));
+    addPart('gloss', new THREE.BoxGeometry(0.030, 0.030, 0.07), partMatrix(rx, railY0 - 0.004, 0.98));
   }
+  // roof spoiler lip over the hatch glass + black underside + high-mount stop lamp (CHMSL)
+  addPart('paint', new THREE.BoxGeometry(1.22, 0.042, 0.25), partMatrix(0, 1.606, 1.505, -0.16, 0, 0));
+  addPart('gloss', new THREE.BoxGeometry(1.16, 0.014, 0.21), partMatrix(0, 1.581, 1.515, -0.16, 0, 0));
+  addPart('brake', new THREE.BoxGeometry(0.24, 0.015, 0.020), partMatrix(0, 1.574, 1.587, -0.16, 0, 0));
+  // shark-fin antenna
+  var finG = extrudeProfile([[0.840, 1.648], [1.000, 1.606], [0.952, 1.704], [0.905, 1.704]], 0.038, 0.010);
+  addPart('gloss', finG, partMatrix(0, 0, 0));
+
+  /* ================= 5. WHEEL ARCH CLADDING + ROCKER + WELL LINERS ================= */
+  function xSideAt(y) { return keyAt(y, [[0.28, 0.855], [0.45, 0.885], [0.60, 0.905], [0.74, 0.918], [0.80, 0.916], [0.86, 0.902]]); }
+  var archGeos = [];
+  for (var ws = -1; ws <= 1; ws += 2) {
+    for (var wa = 0; wa < 2; wa++) {
+      var zw = wa === 0 ? -1.42 : 1.36;
+      var gArch = new GBuf();
+      var NF = 16;
+      // flare band hugging the arch cut: cross-section (inside -> proud lip -> outer edge -> body)
+      function archPt(phi, rr, xoff) {
+        var z = zw + 0.46 * rr * Math.cos(phi), y = 0.32 + 0.48 * rr * Math.sin(phi);
+        return [ws * (xSideAt(Math.min(0.86, y)) + xoff), y, z];
+      }
+      var sec = [[0.985, 0.004], [1.00, 0.030], [1.10, 0.034], [1.165, 0.012]];
+      for (var fi = 0; fi <= NF; fi++) {
+        var phi = Math.PI * fi / NF;
+        for (var sk = 0; sk < sec.length; sk++) { var pt = archPt(phi, sec[sk][0], sec[sk][1]); gArch.v(pt[0], pt[1], pt[2]); }
+      }
+      var SN = sec.length;
+      for (var fi2 = 0; fi2 < NF; fi2++) {
+        for (var sk2 = 0; sk2 < SN - 1; sk2++) {
+          var qa = fi2 * SN + sk2, qb = fi2 * SN + sk2 + 1, qc = (fi2 + 1) * SN + sk2 + 1, qd = (fi2 + 1) * SN + sk2;
+          var mid = Math.PI * (fi2 + 0.5) / NF;
+          // outward normal of the flare face: +x*sgn and radially outward from the wheel centre
+          var nX = ws * 1.0, nY = Math.sin(mid) * 0.9, nZ = Math.cos(mid) * 0.9;
+          // use explicit positions to orient
+          var A = [gArch.p[qa * 3], gArch.p[qa * 3 + 1], gArch.p[qa * 3 + 2]];
+          var B = [gArch.p[qb * 3], gArch.p[qb * 3 + 1], gArch.p[qb * 3 + 2]];
+          var C = [gArch.p[qc * 3], gArch.p[qc * 3 + 1], gArch.p[qc * 3 + 2]];
+          var D = [gArch.p[qd * 3], gArch.p[qd * 3 + 1], gArch.p[qd * 3 + 2]];
+          var ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = D[0] - A[0], vy = D[1] - A[1], vz = D[2] - A[2];
+          var nx0 = uy * vz - uz * vy, ny0 = uz * vx - ux * vz, nz0 = ux * vy - uy * vx;
+          if (nx0 * nX + ny0 * nY + nz0 * nZ >= 0) { gArch.q(qa, qb, qc, qd); } else { gArch.q(qa, qd, qc, qb); }
+        }
+      }
+      archGeos.push(gArch.geo());
+      // wheel-well liner (dark arc band inside the arch)
+      var gWell = new GBuf();
+      for (var wi = 0; wi <= 12; wi++) {
+        var wp = Math.PI * wi / 12;
+        var wz = zw + 0.435 * Math.cos(wp), wy = 0.335 + 0.450 * Math.sin(wp);
+        gWell.v(ws * 0.62, wy, wz); gWell.v(ws * 0.905, wy, wz);
+      }
+      for (var wi2 = 0; wi2 < 12; wi2++) {
+        var q1 = wi2 * 2, q2 = q1 + 1, q3 = q1 + 3, q4 = q1 + 2;
+        var wm = Math.PI * (wi2 + 0.5) / 12;
+        var wA = [gWell.p[q1 * 3], gWell.p[q1 * 3 + 1], gWell.p[q1 * 3 + 2]], wB = [gWell.p[q2 * 3], gWell.p[q2 * 3 + 1], gWell.p[q2 * 3 + 2]];
+        var wC = [gWell.p[q3 * 3], gWell.p[q3 * 3 + 1], gWell.p[q3 * 3 + 2]], wD = [gWell.p[q4 * 3], gWell.p[q4 * 3 + 1], gWell.p[q4 * 3 + 2]];
+        // inward-facing (visible from outside through the arch gap): normal points to the wheel axis and inboard
+        var wnx = -ws * 0.4, wny = -Math.sin(wm), wnz = -Math.cos(wm);
+        var e1x = wB[0] - wA[0], e1y = wB[1] - wA[1], e1z = wB[2] - wA[2], e2x = wD[0] - wA[0], e2y = wD[1] - wA[1], e2z = wD[2] - wA[2];
+        var fnx = e1y * e2z - e1z * e2y, fny = e1z * e2x - e1x * e2z, fnz = e1x * e2y - e1y * e2x;
+        if (fnx * wnx + fny * wny + fnz * wnz >= 0) { gWell.q(q1, q2, q3, q4); } else { gWell.q(q1, q4, q3, q2); }
+      }
+      addPart('trim', gWell.geo());
+    }
+    // rocker skirt (matte black) along the sill between the arches
+    var gRock = new GBuf();
+    var rkZ = [-0.92, -0.45, 0.0, 0.45, 0.86];
+    for (var rk = 0; rk < rkZ.length; rk++) {
+      var rz = rkZ[rk], rxb = bodySideX(rz, 0.36);
+      gRock.v(ws * (rxb + 0.014), 0.298, rz); gRock.v(ws * (rxb + 0.026), 0.360, rz); gRock.v(ws * (rxb + 0.020), 0.425, rz); gRock.v(ws * (rxb - 0.004), 0.432, rz);
+    }
+    for (var rk2 = 0; rk2 < rkZ.length - 1; rk2++) {
+      for (var rk3 = 0; rk3 < 3; rk3++) {
+        var i0 = rk2 * 4 + rk3, i1 = i0 + 1, i2 = i0 + 5, i3 = i0 + 4;
+        var rA = [gRock.p[i0 * 3], gRock.p[i0 * 3 + 1], gRock.p[i0 * 3 + 2]], rB = [gRock.p[i1 * 3], gRock.p[i1 * 3 + 1], gRock.p[i1 * 3 + 2]];
+        var rC = [gRock.p[i2 * 3], gRock.p[i2 * 3 + 1], gRock.p[i2 * 3 + 2]], rD = [gRock.p[i3 * 3], gRock.p[i3 * 3 + 1], gRock.p[i3 * 3 + 2]];
+        var rnx = ws, rny = rk3 === 0 ? -0.6 : 0.2, rnz = 0;
+        var f1x = rB[0] - rA[0], f1y = rB[1] - rA[1], f1z = rB[2] - rA[2], f2x = rD[0] - rA[0], f2y = rD[1] - rA[1], f2z = rD[2] - rA[2];
+        var gx = f1y * f2z - f1z * f2y, gy = f1z * f2x - f1x * f2z, gz = f1x * f2y - f1y * f2x;
+        if (gx * rnx + gy * rny + gz * rnz >= 0) { gRock.q(i0, i1, i2, i3); } else { gRock.q(i0, i3, i2, i1); }
+      }
+    }
+    addPart('trim', gRock.geo());
+  }
+  for (var ag = 0; ag < archGeos.length; ag++) { addPart('trim', archGeos[ag]); }
+
+  /* ================= 6. DOOR SHUT LINES, HANDLES, CHARACTER CREASE, MIRRORS ================= */
+  var gSeam = new GBuf();
+  function sideSeam(z, y0, y1, w) {                     // vertical shut line following the body side curvature
+    var N = 5;
+    for (var s = 0; s < N; s++) {
+      var ya = y0 + (y1 - y0) * s / N, yb = y0 + (y1 - y0) * (s + 1) / N;
+      for (var sg = -1; sg <= 1; sg += 2) {
+        var xa = sg * (bodySideX(z, ya) + 0.0015), xb = sg * (bodySideX(z, yb) + 0.0015);
+        quadFacing(gSeam, [xa, ya, z - w], [xa, ya, z + w], [xb, yb, z + w], [xb, yb, z - w], sg, 0, 0);
+      }
+    }
+  }
+  // door panel shut lines (front door leading edge, B-pillar line, rear door trailing edge)
+  sideSeam(-0.835, 0.44, 1.055, 0.006);
+  sideSeam(0.300, 0.42, 1.060, 0.006);
+  sideSeam(1.062, 0.745, 1.060, 0.006);
+  addPart('seam', gSeam.geo());
+  // raised door character crease (subtle ridge along the doors under the handles)
+  for (var cs = -1; cs <= 1; cs += 2) {
+    var gCre = new GBuf();
+    var creasePts = [[-0.96, 0.795], [-0.40, 0.865], [0.30, 0.905], [0.90, 0.905], [1.20, 0.875]];
+    for (var ci = 0; ci < creasePts.length; ci++) {
+      var cz = creasePts[ci][0], cy = creasePts[ci][1], cx = bodySideX(cz, cy);
+      gCre.v(cs * (cx + 0.0005), cy - 0.030, cz); gCre.v(cs * (cx + 0.0105), cy, cz); gCre.v(cs * (cx + 0.0005), cy + 0.030, cz);
+    }
+    for (var ci2 = 0; ci2 < creasePts.length - 1; ci2++) {
+      for (var ci3 = 0; ci3 < 2; ci3++) {
+        var k0 = ci2 * 3 + ci3, k1 = k0 + 1, k2 = k0 + 4, k3 = k0 + 3;
+        var cA = [gCre.p[k0 * 3], gCre.p[k0 * 3 + 1], gCre.p[k0 * 3 + 2]], cB = [gCre.p[k1 * 3], gCre.p[k1 * 3 + 1], gCre.p[k1 * 3 + 2]];
+        var cC = [gCre.p[k2 * 3], gCre.p[k2 * 3 + 1], gCre.p[k2 * 3 + 2]], cD = [gCre.p[k3 * 3], gCre.p[k3 * 3 + 1], gCre.p[k3 * 3 + 2]];
+        var cnx = cs, cny = ci3 === 0 ? -0.5 : 0.5, cnz = 0;
+        var d1x = cB[0] - cA[0], d1y = cB[1] - cA[1], d1z = cB[2] - cA[2], d2x = cD[0] - cA[0], d2y = cD[1] - cA[1], d2z = cD[2] - cA[2];
+        var hx = d1y * d2z - d1z * d2y, hy = d1z * d2x - d1x * d2z, hz = d1x * d2y - d1y * d2x;
+        if (hx * cnx + hy * cny + hz * cnz >= 0) { gCre.q(k0, k1, k2, k3); } else { gCre.q(k0, k3, k2, k1); }
+      }
+    }
+    addPart('paint', gCre.geo());
+  }
+  for (var hs = -1; hs <= 1; hs += 2) {
+    // door handles (body colour, flush bars) with a dark recess behind
+    for (var hd = 0; hd < 2; hd++) {
+      var hz = hd === 0 ? 0.03 : 0.70, hy = 0.958;
+      var hx2 = bodySideX(hz, hy);
+      addPart('paint', new THREE.BoxGeometry(0.020, 0.030, 0.185), partMatrix(hs * (hx2 + 0.006), hy, hz));
+      seamParts.push({ geo: new THREE.BoxGeometry(0.014, 0.048, 0.215), m: partMatrix(hs * (hx2 + 0.001), hy, hz) });
+    }
+    // door mirrors: sculpted body-colour housing + dark arm + mirror glass
+    var mirShape = [[-0.905, 1.095], [-0.900, 1.155], [-0.865, 1.190], [-0.770, 1.186], [-0.730, 1.150], [-0.738, 1.108], [-0.800, 1.086], [-0.880, 1.084]];
+    var mirG = extrudeProfile(mirShape, 0.170, 0.016);
+    addPart('paint', mirG, partMatrix(hs * 1.012, 0, 0));
+    addPart('gloss', new THREE.BoxGeometry(0.075, 0.038, 0.085), partMatrix(hs * 0.925, 1.105, -0.852));
+    parts.mirror.push({ geo: new THREE.BoxGeometry(0.145, 0.080, 0.012), m: partMatrix(hs * 1.012, 1.138, -0.744) });
+    // tiny indicator strip on the mirror front
+    addPart('led', new THREE.BoxGeometry(0.09, 0.010, 0.008), partMatrix(hs * 1.012, 1.098, -0.898));
+  }
+  // windshield wipers on the cowl
+  addPart('gloss', new THREE.BoxGeometry(0.50, 0.016, 0.022), partMatrix(-0.28, 1.090, -0.905, 0, 0.10, 0.02));
+  addPart('gloss', new THREE.BoxGeometry(0.46, 0.016, 0.022), partMatrix(0.24, 1.092, -0.900, 0, 0.08, 0.02));
+
+  /* ================= 7. FRONT FASCIA (draped on the nose) ================= */
+  function fFront(x, y) { return frontSurfZ(x, y); }
+  // one continuous dark band across the nose (parametric grille + headlamp mask, like the reference SUV)
+  var gMask = new GBuf(); drapedGrid(gMask, fFront, -0.800, 0.800, 0.618, 0.875, 14, 4, 0.016, -1); addPart('gloss', gMask.geo());
+  // parametric jewel grille (textured) on the centre of the band
+  var gGrille = new GBuf(); drapedGrid(gGrille, fFront, -0.565, 0.565, 0.630, 0.863, 8, 4, 0.022, -1);
+  var grilleMesh = new THREE.Mesh(gGrille.geo(), matGrille); bodyG.add(grilleMesh);
+  for (var fs = -1; fs <= 1; fs += 2) {
+    // slim LED signature strip inside each headlamp (rising slightly toward the fender)
+    var gLed1 = new GBuf();
+    (function () {
+      var x0 = fs * 0.598, x1 = fs * 0.772, y0 = 0.806, y1 = 0.832;
+      var pA = [x0, y0 - 0.013, frontSurfZ(x0, y0 - 0.013) - 0.027], pB = [x0, y0 + 0.013, frontSurfZ(x0, y0 + 0.013) - 0.027];
+      var pC = [x1, y1 + 0.010, frontSurfZ(x1, y1 + 0.010) - 0.027], pD = [x1, y1 - 0.015, frontSurfZ(x1, y1 - 0.015) - 0.027];
+      quadFacing(gLed1, pA, pB, pC, pD, 0, 0, -1);
+    })();
+    addPart('led', gLed1.geo());
+    // small secondary LED dash inside the lamp
+    var gLed1b = new GBuf(); drapedGrid(gLed1b, fFront, fs * 0.640, fs * 0.740, 0.845, 0.856, 2, 1, 0.027, -1); addPart('led', gLed1b.geo());
+    // vertical DRL pod on the bumper corner (dark pod + 4 stacked LED cubes)
+    var gPod = new GBuf(); drapedGrid(gPod, fFront, fs * 0.632, fs * 0.782, 0.548, 0.730, 2, 2, 0.016, -1); addPart('gloss', gPod.geo());
+    var gLed2 = new GBuf();
+    for (var lc = 0; lc < 4; lc++) {
+      var ly = 0.562 + lc * 0.041;
+      drapedGrid(gLed2, fFront, fs * 0.655, fs * 0.765, ly, ly + 0.028, 1, 1, 0.023, -1);
+    }
+    addPart('led', gLed2.geo());
+    // corner vents in the bumper
+    var gVent = new GBuf(); drapedGrid(gVent, fFront, fs * 0.610, fs * 0.790, 0.415, 0.520, 3, 2, 0.014, -1); addPart('gloss', gVent.geo());
+  }
+  // lower intake (dark) + slats + silver chin skid plate
+  var gInt = new GBuf(); drapedGrid(gInt, fFront, -0.470, 0.470, 0.400, 0.498, 8, 2, 0.014, -1); addPart('gloss', gInt.geo());
+  var gSlat = new GBuf(); drapedGrid(gSlat, fFront, -0.440, 0.440, 0.438, 0.452, 8, 1, 0.019, -1); addPart('trim', gSlat.geo());
+  var gSkidF = new GBuf(); drapedGrid(gSkidF, fFront, -0.540, 0.540, 0.318, 0.372, 8, 2, 0.020, -1); addPart('silver', gSkidF.geo());
+  // front license plate in a dark recess frame
+  var fPlZ = frontSurfZ(0, 0.575);
+  seamParts.push({ geo: new THREE.BoxGeometry(0.580, 0.165, 0.025), m: partMatrix(0, 0.575, fPlZ - 0.026) });
+  addPart('trim', new THREE.BoxGeometry(0.545, 0.130, 0.020), partMatrix(0, 0.575, fPlZ - 0.036));
+  var plateFGeo = new THREE.PlaneGeometry(0.520, 0.115);
+  var plateF = new THREE.Mesh(plateFGeo, matPlate);
+  plateF.rotation.y = Math.PI;                 // face forward (-Z)
+  plateF.position.set(0, 0.575, fPlZ - 0.048); bodyG.add(plateF);
+
+  /* ================= 8. REAR FASCIA (tailgate face + bumper details) ================= */
+  function tailTilt(y) { return Math.atan((tailSurfZ(y + 0.02) - tailSurfZ(y - 0.02)) / 0.04); }
+  function tailPart(bag, geo, x, y, off) {
+    parts[bag].push({ geo: geo, m: partMatrix(x, y, tailSurfZ(y) + off, tailTilt(y), 0, 0) });
+  }
+  // black trim strip at the base of the hatch glass
+  addPart('gloss', new THREE.BoxGeometry(1.30, 0.038, 0.035), partMatrix(0, 1.292, 1.838, -0.50, 0, 0));
+  // full-width LED tail lamp bar
+  tailPart('tail', new THREE.BoxGeometry(1.04, 0.032, 0.020), 0, 1.150, 0.008);
+  // twin angular outer tail clusters (vertical blocks + inward bar) + brake-only inner blocks
+  for (var ts = -1; ts <= 1; ts += 2) {
+    tailPart('tail', new THREE.BoxGeometry(0.125, 0.140, 0.020), ts * 0.722, 1.148, 0.008);
+    tailPart('tail', new THREE.BoxGeometry(0.200, 0.036, 0.020), ts * 0.575, 1.150, 0.008);
+    tailPart('brake', new THREE.BoxGeometry(0.082, 0.072, 0.014), ts * 0.724, 1.150, 0.014);
+    tailPart('reverse', new THREE.BoxGeometry(0.105, 0.026, 0.012), ts * 0.585, 1.040, 0.012);
+    // bumper reflectors
+    addPart('tail', new THREE.BoxGeometry(0.150, 0.022, 0.012), partMatrix(ts * 0.610, 0.545, 2.300, 0.1, ts * -0.25, 0));
+  }
+  // slim gloss tailgate garnish / handle strip under the lamp bar
+  tailPart('gloss', new THREE.BoxGeometry(0.86, 0.022, 0.016), 0, 1.068, 0.006);
+  // rear license plate + recess frame + plate lamps
+  var rPlY = 0.800, rPlZ = tailSurfZ(rPlY);
+  parts.seam.push({ geo: new THREE.BoxGeometry(0.590, 0.165, 0.022), m: partMatrix(0, rPlY, rPlZ + 0.006, tailTilt(rPlY), 0, 0) });
+  addPart('trim', new THREE.BoxGeometry(0.550, 0.130, 0.016), partMatrix(0, rPlY, rPlZ + 0.016, tailTilt(rPlY), 0, 0));
+  var plateR = new THREE.Mesh(new THREE.PlaneGeometry(0.520, 0.115), matPlate);
+  plateR.position.set(0, rPlY, rPlZ + 0.028); plateR.rotation.x = tailTilt(rPlY); bodyG.add(plateR);
+  addPart('plateLamp', new THREE.BoxGeometry(0.052, 0.012, 0.012), partMatrix(-0.17, 0.882, rPlZ + 0.010, tailTilt(0.882), 0, 0));
+  addPart('plateLamp', new THREE.BoxGeometry(0.052, 0.012, 0.012), partMatrix(0.17, 0.882, rPlZ + 0.010, tailTilt(0.882), 0, 0));
+  // rear wiper arm on the hatch glass
+  addPart('gloss', new THREE.BoxGeometry(0.40, 0.016, 0.020), partMatrix(0.06, 1.470, 1.688, -0.76, 0, 0.30));
+  addPart('gloss', new THREE.BoxGeometry(0.055, 0.030, 0.030), partMatrix(0.06, 1.400, 1.760, -0.76, 0, 0));
+  // rear bumper: black diffuser fins, silver skid plate, twin chrome exhaust tips
+  addPart('trim', new THREE.BoxGeometry(1.10, 0.070, 0.045), partMatrix(0, 0.318, 2.255));
+  for (var df = -1; df <= 1; df += 2) { addPart('trim', new THREE.BoxGeometry(0.035, 0.085, 0.060), partMatrix(df * 0.24, 0.318, 2.275)); }
+  addPart('silver', new THREE.BoxGeometry(0.680, 0.062, 0.045), partMatrix(0, 0.412, 2.296));
+  var tipG = new THREE.CylinderGeometry(0.036, 0.040, 0.10, 10); tipG.rotateX(Math.PI / 2);
+  addPart('chrome', tipG, partMatrix(-0.505, 0.420, 2.302, 0, 0, 0, 1.35, 0.72, 1));
+  addPart('chrome', tipG, partMatrix(0.505, 0.420, 2.302, 0, 0, 0, 1.35, 0.72, 1));
+
+  /* ================= 9. INTERIOR SILHOUETTE (seen dimly through the tinted glass) ================= */
+  addPart('interior', new THREE.BoxGeometry(1.46, 0.07, 0.42), partMatrix(0, 1.055, -0.70, 0.10, 0, 0));      // dash top
+  addPart('interior', new THREE.BoxGeometry(1.30, 0.05, 0.30), partMatrix(0, 1.095, 1.42));                      // parcel shelf
+  var ringSW = new THREE.TorusGeometry(0.155, 0.019, 6, 16); ringSW.rotateX(1.05);
+  addPart('interior', ringSW, partMatrix(-0.345, 1.145, -0.545));
+  for (var si = 0; si < 2; si++) {
+    var sx = si === 0 ? -0.36 : 0.36;
+    addPart('interior', new THREE.BoxGeometry(0.42, 0.42, 0.10), partMatrix(sx, 1.215, -0.02, 0.20, 0, 0));     // front seat backs
+    addPart('interior', new THREE.BoxGeometry(0.20, 0.13, 0.09), partMatrix(sx, 1.425, 0.055, 0.12, 0, 0));     // front headrests
+    addPart('interior', new THREE.BoxGeometry(0.20, 0.12, 0.08), partMatrix(si === 0 ? -0.42 : 0.42, 1.375, 0.83, -0.10, 0, 0));
+  }
+  addPart('interior', new THREE.BoxGeometry(1.18, 0.40, 0.10), partMatrix(0, 1.170, 0.80, -0.10, 0, 0));         // rear bench back
+  addPart('interior', new THREE.BoxGeometry(0.20, 0.12, 0.08), partMatrix(0, 1.375, 0.83, -0.10, 0, 0));
+
+  /* ================= 10. WHEELS: lathe tire + two-tone machined 5-spoke rim + rotor / caliper ================= */
+  var tirePts = [];
+  var tireProf = [[0.242, -0.112], [0.285, -0.121], [0.332, -0.117], [0.352, -0.098], [0.358, -0.060], [0.360, 0.0], [0.358, 0.060], [0.352, 0.098], [0.332, 0.117], [0.285, 0.121], [0.242, 0.112]];
+  for (var tp = 0; tp < tireProf.length; tp++) { tirePts.push(new THREE.Vector2(tireProf[tp][0], tireProf[tp][1])); }
+  var tireG = new THREE.LatheGeometry(tirePts, 26);
+  tireG.rotateZ(-Math.PI / 2);           // lathe axis Y -> wheel axle X (outer bead at +X)
+  // inner dark rim (barrel + back disc + center cap + lug nuts + caliper)
+  var matWheelDark = new THREE.MeshStandardMaterial({ color: 0x1b1d21, metalness: 0.45, roughness: 0.48, side: THREE.DoubleSide });
+  var matWheelSilver = new THREE.MeshStandardMaterial({ color: 0xd2d7dd, metalness: 0.86, roughness: 0.22, envMapIntensity: 1.25 });
+  var barrelG = new THREE.CylinderGeometry(0.234, 0.234, 0.19, 24, 1, true); barrelG.rotateZ(-Math.PI / 2);
+  var backDiscG = new THREE.CircleGeometry(0.236, 20); backDiscG.rotateY(Math.PI / 2);     // faces +X
+  var hubCapG = new THREE.CylinderGeometry(0.034, 0.034, 0.03, 12); hubCapG.rotateZ(-Math.PI / 2);
+  var lugG = new THREE.CylinderGeometry(0.011, 0.011, 0.022, 6); lugG.rotateZ(-Math.PI / 2);
+  var calG = new THREE.BoxGeometry(0.055, 0.10, 0.15);
+  var darkParts = [];
+  darkParts.push({ geo: barrelG, m: partMatrix(0.006, 0, 0) });
+  darkParts.push({ geo: backDiscG, m: partMatrix(0.006, 0, 0) });
+  darkParts.push({ geo: hubCapG, m: partMatrix(0.112, 0, 0) });
+  for (var lg = 0; lg < 5; lg++) {
+    var la = lg * Math.PI * 2 / 5 + 0.3;
+    darkParts.push({ geo: lugG, m: partMatrix(0.108, Math.cos(la) * 0.085, Math.sin(la) * 0.085) });
+  }
+  darkParts.push({ geo: calG, m: partMatrix(0.010, 0.115, -0.115, 0.74, 0, 0) });
+  // bright machined parts: outer lip, 5 swept spokes, hub, brake rotor
+  var lipG = new THREE.TorusGeometry(0.227, 0.016, 6, 26); lipG.rotateY(Math.PI / 2);
+  var spokeShape = new THREE.Shape();
+  spokeShape.moveTo(0.050, -0.030); spokeShape.lineTo(0.050, 0.028); spokeShape.lineTo(0.232, 0.090); spokeShape.lineTo(0.232, 0.026);
+  spokeShape.lineTo(0.150, -0.004); spokeShape.lineTo(0.150, -0.022); spokeShape.closePath();
+  var spokeG = new THREE.ExtrudeGeometry(spokeShape, { depth: 0.022, bevelEnabled: true, bevelThickness: 0.005, bevelSize: 0.005, bevelSegments: 1, steps: 1, curveSegments: 1 });
+  spokeG.translate(0, 0, -0.011);
+  spokeG.rotateY(Math.PI / 2);           // shape plane XY -> wheel face plane (radial along Z, extrusion along X)
+  var hubG = new THREE.CylinderGeometry(0.064, 0.070, 0.045, 16); hubG.rotateZ(-Math.PI / 2);
+  var rimRingG = new THREE.CylinderGeometry(0.088, 0.088, 0.012, 16); rimRingG.rotateZ(-Math.PI / 2);
+  var brakeG = new THREE.CylinderGeometry(0.188, 0.188, 0.014, 22); brakeG.rotateZ(-Math.PI / 2);
+  var silverParts = [];
+  silverParts.push({ geo: lipG, m: partMatrix(0.106, 0, 0) });
+  for (var ksp = 0; ksp < 5; ksp++) { silverParts.push({ geo: spokeG, m: partMatrix(0.094, 0, 0, ksp * Math.PI * 2 / 5, 0, 0) }); }
+  silverParts.push({ geo: hubG, m: partMatrix(0.086, 0, 0) });
+  silverParts.push({ geo: rimRingG, m: partMatrix(0.112, 0, 0) });
+  silverParts.push({ geo: brakeG, m: partMatrix(0.020, 0, 0) });
+  var silverWheelG = mergeParts(silverParts);
   var darkWheelG = mergeParts(darkParts);
-  var matWheelSilver = new THREE.MeshStandardMaterial({ color: 0xc4c8ce, metalness: 0.85, roughness: 0.24, envMapIntensity: 1.2 });
-  var matWheelDark = new THREE.MeshStandardMaterial({ color: 0x1a1c1f, metalness: 0.25, roughness: 0.55 });
   var wheels = [];
-  function addWheel(x, z, steer) {
+  function addWheel(x, z, steer, side) {
     var pivot = new THREE.Group(); pivot.position.set(x, 0.36, z);
     var spin = new THREE.Group(); pivot.add(spin);
-    var tire = new THREE.Mesh(tireG, matTire); tire.castShadow = true; spin.add(tire);
-    spin.add(new THREE.Mesh(silverWheelG, matWheelSilver));
-    spin.add(new THREE.Mesh(darkWheelG, matWheelDark));
+    var orient = new THREE.Group(); orient.rotation.y = side < 0 ? Math.PI : 0; spin.add(orient);
+    var tire = new THREE.Mesh(tireG, matTire); tire.castShadow = true; orient.add(tire);
+    orient.add(new THREE.Mesh(silverWheelG, matWheelSilver));
+    orient.add(new THREE.Mesh(darkWheelG, matWheelDark));
     carG.add(pivot);
     wheels.push({ pivot: pivot, spin: spin, steer: steer });
   }
-  addWheel(-0.86, -1.42, true); addWheel(0.86, -1.42, true);
-  addWheel(-0.86, 1.36, false); addWheel(0.86, 1.36, false);
+  addWheel(-0.80, -1.42, true, -1); addWheel(0.80, -1.42, true, 1);
+  addWheel(-0.80, 1.36, false, -1); addWheel(0.80, 1.36, false, 1);
 
-  // headlight spotlights + glow sprites + volumetric cones
+  /* ================= 11. GROUNDED CONTACT SHADOW DECAL ================= */
+  var shadowMat = new THREE.MeshBasicMaterial({ map: texSuvShadow(), transparent: true, opacity: 0.95, depthWrite: false, color: 0xffffff });
+  var shadowMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.20, 5.60), shadowMat);
+  shadowMesh.rotation.x = -Math.PI / 2;
+  shadowMesh.position.set(0, 0.105, 0.02);
+  shadowMesh.renderOrder = 2;
+  carG.add(shadowMesh);
+
+  /* ================= 12. MERGE BODY PARTS BY MATERIAL -> ~15 DRAW CALLS ================= */
+  var matFor = { paint: matBody, glass: matGlass, gloss: matGloss, trim: matTrim, silver: matSilver, chrome: matChrome, led: matLED, tail: matTail, brake: matBrake, reverse: matReverse, plateLamp: matPlateLamp, seam: matSeam, mirror: matMirror, interior: matInterior };
+  var castBags = { paint: 1, glass: 0, trim: 1, gloss: 0, silver: 1, chrome: 0, led: 0, tail: 0, brake: 0, reverse: 0, plateLamp: 0, seam: 0, mirror: 0, interior: 0 };
+  for (var bagKey in parts) {
+    if (!parts[bagKey].length) { continue; }
+    var merged = new THREE.Mesh(mergeParts(parts[bagKey]), matFor[bagKey]);
+    merged.castShadow = !!castBags[bagKey];
+    merged.receiveShadow = false;
+    bodyG.add(merged);
+  }
+
+  /* ================= 13. HEADLIGHT SPOTLIGHTS + GLOW SPRITES + VOLUMETRIC CONES ================= */
   A3.headSpots = []; A3.headGlow = []; A3.cones = [];
   var coneTex = texCone();
-  for (var hs = -1; hs <= 1; hs += 2) {
+  for (var hs2 = -1; hs2 <= 1; hs2 += 2) {
     var sl = new THREE.SpotLight(0xfff0d0, 0, 60, 0.40, 0.9, 1.5);
-    sl.position.set(hs * 0.64, 0.95, -2.25);
-    sl.target.position.set(hs * 0.9, 0.05, -24);
+    sl.position.set(hs2 * 0.69, 0.835, -2.26);
+    sl.target.position.set(hs2 * 0.9, 0.05, -24);
     carG.add(sl); carG.add(sl.target);
     A3.headSpots.push(sl);
     var gm = new THREE.SpriteMaterial({ map: texGlow(), color: 0xfff2cc, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.7, fog: false });
     gm.toneMapped = false;
-    var gs = new THREE.Sprite(gm); gs.position.set(hs * 0.67, 0.955, -2.36); gs.scale.set(0.44, 0.30, 1); gs.visible = false;
+    var gs = new THREE.Sprite(gm); gs.position.set(hs2 * 0.705, 0.845, -2.345); gs.scale.set(0.40, 0.24, 1); gs.visible = false;
     carG.add(gs); A3.headGlow.push(gs);
     var cg = new THREE.ConeGeometry(2.6, 14, 16, 1, true);
     cg.translate(0, -7, 0); cg.rotateX(Math.PI / 2);
     var cm = new THREE.MeshBasicMaterial({ map: coneTex, transparent: true, opacity: 0.36, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
     cm.toneMapped = false;
     var cone = new THREE.Mesh(cg, cm);
-    cone.position.set(hs * 0.64, 0.95, -2.28);
-    cone.rotation.x = -0.045;      // dip slightly toward the road
+    cone.position.set(hs2 * 0.67, 0.835, -2.27);
+    cone.rotation.x = -0.045;
     cone.visible = false; cone.renderOrder = 15; cone.userData.cone = true; cone.castShadow = false;
     carG.add(cone); A3.cones.push(cone);
   }
 
-  // merged detail meshes (shut lines + recesses, mirror glass, glass reflection streaks)
-  if (seamParts.length) { var seamMesh = new THREE.Mesh(mergeParts(seamParts), matSeam); carG.add(seamMesh); }
-  if (mirrorParts.length) { var mirMesh = new THREE.Mesh(mergeParts(mirrorParts), matMirror); carG.add(mirMesh); }
-  if (streakParts.length) {
-    var stMat = new THREE.MeshBasicMaterial({ map: texGlassStreak(), transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, side: THREE.DoubleSide });
-    stMat.toneMapped = false;
-    var stMesh = new THREE.Mesh(mergeParts(streakParts), stMat);
-    carG.add(stMesh);
-  }
   // exterior meshes hidden while the cockpit view looks out from the driver's seat (the DOM dashboard replaces them)
   A3.carExt = [];
   for (var ci = 0; ci < carG.children.length; ci++) {
@@ -7077,20 +7692,43 @@ function buildPlayerCar(scene) {
     if (ch.isMesh || ch.type === 'Group') { A3.carExt.push(ch); }
   }
   scene.add(carG);
-  A3.carG = carG; A3.wheels = wheels;
+  A3.carG = carG; A3.bodyG = bodyG; A3.wheels = wheels;
+  A3.carDyn = { r: 0, p: 0 };
   return carG;
 }
 function updatePlayerCarVisual(dt) {
   var c = S.car;
   A3.carG.position.set(c.x, 0, -c.y);
   A3.carG.rotation.y = -c.a;
-  // wheels: roll and steer
+  // wheels: roll and steer (front wheels turn with the same smoothed c.steer that drives the physics)
   var roll = -(c.v * dt) / 0.36;
   for (var i = 0; i < A3.wheels.length; i++) {
     var w = A3.wheels[i];
     w.spin.rotation.x += roll;
     if (w.steer) { w.pivot.rotation.y = -c.steer; }
   }
+  // round 8: suspension lean on the body group only (hitbox/physics untouched)
+  // roll outward in a corner from lateral acceleration; pitch = nose lift on throttle, dip on braking
+  var dyn = A3.carDyn || (A3.carDyn = { r: 0, p: 0 });
+  var latAcc = (c.v * c.v) * Math.tan(c.steer || 0) / 2.78;
+  var tRoll = clamp(latAcc * 0.0078, -0.052, 0.052);
+  var tPitch = clamp((c.accel || 0) * 0.0055, -0.030, 0.022);
+  var k = (dt > 0) ? (1 - Math.exp(-dt * 7.0)) : 0;
+  dyn.r += (tRoll - dyn.r) * k;
+  dyn.p += (tPitch - dyn.p) * k;
+  if (A3.bodyG) { A3.bodyG.rotation.z = dyn.r; A3.bodyG.rotation.x = dyn.p; }
+  // lamps: tail / brake / reverse / plate follow the time phase + the live brake state
+  if (A3.carMats) {
+    var ph = S.night ? 2 : (S.dusk ? 1 : 0);
+    var kk = S.keys || {};
+    var braking = !!(kk.ArrowDown || kk.KeyS || kk.Space) || (Math.abs(c.v) < 0.15 && S.state === 'drive');
+    if (A3.carMats.tail) { A3.carMats.tail.emissiveIntensity = (ph === 2 ? 2.1 : (ph === 1 ? 1.5 : 0.55)) * (braking ? 2.0 : 1.0); }
+    if (A3.carMats.brake) { A3.carMats.brake.emissiveIntensity = braking ? (ph === 2 ? 3.2 : (ph === 1 ? 2.6 : 1.6)) : (ph === 2 ? 0.22 : 0.10); }
+    if (A3.carMats.reverse) { A3.carMats.reverse.emissiveIntensity = c.v < -0.3 ? 2.4 : 0.0; }
+    if (A3.carMats.plateLamp) { A3.carMats.plateLamp.emissiveIntensity = ph === 2 ? 1.4 : (ph === 1 ? 0.9 : 0.0); }
+  }
+  // steering diagnostics for tests / reports
+  A3.steerDiag = { steer: c.steer, steerMax: c.steerMax || 0.55, yawRate: c.yawRate || 0, camLag: (function () { var d = c.a - S.camYaw; while (d > Math.PI) { d -= 2 * Math.PI; } while (d < -Math.PI) { d += 2 * Math.PI; } return d; })(), roll: dyn.r, pitch: dyn.p, wheelDeg: clamp((c.steer || 0) / (c.steerMax || 0.55), -1, 1) * 110 };
 }
 
 
@@ -7645,12 +8283,12 @@ function applySky() {
     var lc = phase === 2 ? [0.05, 0.065, 0.115] : (phase === 1 ? [1.05, 0.74, 0.58] : [1.02, 1.03, 0.98]);
     W3.mats.leaf.color.setRGB(lc[0], lc[1], lc[2]);
   }
-  // car lamps (headlights come on at dusk and night)
+  // car lamps (headlights come on at dusk and night; tail/brake/reverse follow the live brake state in updatePlayerCarVisual)
   if (A3.carMats) {
-    A3.carMats.led.emissiveIntensity = phase === 2 ? 2.6 : (phase === 1 ? 1.8 : 0.35);
-    A3.carMats.tail.emissiveIntensity = phase === 2 ? 2.0 : (phase === 1 ? 1.4 : 0.35);
+    A3.carMats.led.emissiveIntensity = phase === 2 ? 2.6 : (phase === 1 ? 2.0 : 1.15);
     // keep the white body's mirror-like sun/env reflection from blowing out into the bloom at dusk
     A3.carMats.body.envMapIntensity = phase === 2 ? 0.35 : (phase === 1 ? 0.55 : 0.95);
+    if (A3.carMats.tail) { A3.carMats.tail.emissiveIntensity = phase === 2 ? 2.1 : (phase === 1 ? 1.5 : 0.55); }
   }
   var headOn = phase >= 1;
   for (var h = 0; h < A3.headSpots.length; h++) { A3.headSpots[h].intensity = phase === 2 ? 32 : (phase === 1 ? 22 : 0); }
@@ -7698,7 +8336,15 @@ function setupCameraForView() {
   cam.fov = fov; cam.aspect = aspect;
   cam.near = view === 1 ? 0.3 : 0.14; cam.far = 1700;
   cam.updateProjectionMatrix();
-  var p = carLocal(c.x, c.y, c.a, px, py, pz), t = carLocal(c.x, c.y, c.a, tx, ty, tz);
+  // round 8: the chase camera orbits on the damped camera heading (S.camYaw) instead of snapping to the body every frame,
+  // so the SUV visibly swings into the turn before the view glides around behind it. Hood/cockpit stay locked to the body.
+  var camYaw = c.a, lookYaw = c.a;
+  if (view === 1 && S.camYaw !== undefined && S.camYaw !== null) {
+    camYaw = S.camYaw;
+    var lagY = c.a - camYaw; while (lagY > Math.PI) { lagY -= 2 * Math.PI; } while (lagY < -Math.PI) { lagY += 2 * Math.PI; }
+    lookYaw = camYaw + lagY * 0.30;     // gaze leans part-way toward the real heading so the road ahead stays centred
+  }
+  var p = carLocal(c.x, c.y, camYaw, px, py, pz), t = carLocal(c.x, c.y, lookYaw, tx, ty, tz);
   if (S.state === 'start') { p = carLocal(c.x, c.y, c.a, 1.9, 2.3, 5.2); t = carLocal(c.x, c.y, c.a, -0.4, 1.0, -2); }
   // shake (driving only)
   if (S.shake > 0 && S.state === 'drive') {
@@ -7708,6 +8354,10 @@ function setupCameraForView() {
   if (RND.freeCam) { p = RND.freeCam.p; t = RND.freeCam.t; cam.fov = RND.freeCam.fov || 40; cam.updateProjectionMatrix(); }
   cam.position.set(p[0], p[1], p[2]);
   cam.lookAt(t[0], t[1], t[2]);
+  // round 8: body-mounted views (hood / cockpit) get a very subtle roll lean from the suspension roll (max ~1.2 deg)
+  if (view !== 1 && !RND.freeCam && S.state === 'drive' && A3.carDyn && A3.carDyn.r) {
+    cam.rotateZ(clamp(A3.carDyn.r * 0.45, -0.022, 0.022));
+  }
 }
 
 /* ---------- sun position, shadows follow the car, volumetric sun shafts ---------- */
@@ -8163,7 +8813,7 @@ function destInfo() {
     if (bkL) { destN = bkL; hasDest = true; }
   }
   var ddst = hasDest ? Math.hypot(destX - c.x, destY - c.y) : 0;
-  var diffAng = Math.atan2(Math.sin(Math.atan2(destX - c.x, destY - c.y) - S.camYaw), Math.cos(Math.atan2(destX - c.x, destY - c.y) - S.camYaw));
+  var diffAng = Math.atan2(Math.sin(Math.atan2(destX - c.x, destY - c.y) - c.a), Math.cos(Math.atan2(destX - c.x, destY - c.y) - c.a));
   var hint = '직진', harr = '↑';
   if (Math.abs(diffAng) > 2.45) { hint = '유턴'; harr = '↶'; }
   else if (diffAng > 0.42) { hint = '우회전'; harr = '↱'; }
@@ -8423,9 +9073,11 @@ function updateHud(dt) {
     var frac = clamp(0.12 + inGear * 0.72 + thr, 0, 1);
     DOM3.el.clRpm.setAttribute('stroke-dasharray', (frac * 168).toFixed(0) + ' 400');
     if (DOM3.el.clSpd) { DOM3.el.clSpd.setAttribute('stroke-dasharray', (clamp(kmh / 110, 0.02, 1) * 168).toFixed(0) + ' 400'); }
-    // steering wheel rotates with the wheel angle (max ~ +-0.56 rad -> ~ +-180 deg feel)
-    var deg = -(c.steer || 0) * 330;
-    DOM3.el.wheelSvg.style.transform = 'rotate(' + deg.toFixed(1) + 'deg)';
+    // round 8: cockpit steering wheel is driven straight from S.car.steer — the same smoothed angle as the physics
+    // (yaw curvature), the 3D front wheels and the body roll. Right turn (steer > 0) -> clockwise (+deg), left -> CCW.
+    var sMax = c.steerMax || 0.55;
+    var wheelDeg = clamp((c.steer || 0) / sMax, -1, 1) * 110;
+    DOM3.el.wheelSvg.style.transform = 'rotate(' + wheelDeg.toFixed(1) + 'deg)';
     // nav
     var di = destInfo();
     DOM3.el.navDest.textContent = di.has ? di.name : '—';
@@ -8510,7 +9162,7 @@ var OD = window.OD = {
   toggleNight: toggleNight, togglePause: togglePause, blur: OD_blur,
   cycleView: cycleView, setView: setView, resetCar: resetCar, toggleFill: toggleFill,
   toggleShadow: toggleShadow, toggleVol: toggleVol, setTimePhase: setTimePhase, toggleSound: toggleSound,
-  placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
+  placeCar: function (x, y, a) { S.car.x = x; S.car.y = y; S.car.a = a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0; S.camYaw = a; S.lastRoad = { x: x, y: y, a: a }; },
   moveCar: function (x, y, a) { S.car.x = x; S.car.y = y; if (a !== undefined) { S.car.a = a; S.camYaw = a; } },
   specs: function () { return { carLen: CAR_HL * 2, carWid: CAR_HW * 2, carH: CAR_H, floorH: FLOOR_H, winW: WIN_W, winH: WIN_H, winSill: WIN_SILL, eyeHood: 1.44, eyeCockpit: 1.235, pedHMin: 1.60, pedHMax: 1.75, laneW: 3.2 }; },
   onRoad: function (x, y) { return !!roadAt(x, y); },

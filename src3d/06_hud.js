@@ -288,7 +288,7 @@ function destInfo() {
     if (bkL) { destN = bkL; hasDest = true; }
   }
   var ddst = hasDest ? Math.hypot(destX - c.x, destY - c.y) : 0;
-  var diffAng = Math.atan2(Math.sin(Math.atan2(destX - c.x, destY - c.y) - S.camYaw), Math.cos(Math.atan2(destX - c.x, destY - c.y) - S.camYaw));
+  var diffAng = Math.atan2(Math.sin(Math.atan2(destX - c.x, destY - c.y) - c.a), Math.cos(Math.atan2(destX - c.x, destY - c.y) - c.a));
   var hint = '직진', harr = '↑';
   if (Math.abs(diffAng) > 2.45) { hint = '유턴'; harr = '↶'; }
   else if (diffAng > 0.42) { hint = '우회전'; harr = '↱'; }
@@ -548,9 +548,11 @@ function updateHud(dt) {
     var frac = clamp(0.12 + inGear * 0.72 + thr, 0, 1);
     DOM3.el.clRpm.setAttribute('stroke-dasharray', (frac * 168).toFixed(0) + ' 400');
     if (DOM3.el.clSpd) { DOM3.el.clSpd.setAttribute('stroke-dasharray', (clamp(kmh / 110, 0.02, 1) * 168).toFixed(0) + ' 400'); }
-    // steering wheel rotates with the wheel angle (max ~ +-0.56 rad -> ~ +-180 deg feel)
-    var deg = -(c.steer || 0) * 330;
-    DOM3.el.wheelSvg.style.transform = 'rotate(' + deg.toFixed(1) + 'deg)';
+    // round 8: cockpit steering wheel is driven straight from S.car.steer — the same smoothed angle as the physics
+    // (yaw curvature), the 3D front wheels and the body roll. Right turn (steer > 0) -> clockwise (+deg), left -> CCW.
+    var sMax = c.steerMax || 0.55;
+    var wheelDeg = clamp((c.steer || 0) / sMax, -1, 1) * 110;
+    DOM3.el.wheelSvg.style.transform = 'rotate(' + wheelDeg.toFixed(1) + 'deg)';
     // nav
     var di = destInfo();
     DOM3.el.navDest.textContent = di.has ? di.name : '—';

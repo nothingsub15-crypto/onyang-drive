@@ -894,6 +894,101 @@ function texGrille() {
   for (var y = 8; y < 64; y += 12) { g.beginPath(); g.moveTo(0, y); g.lineTo(128, y); g.stroke(); }
   return cvTex(k.c, true, false);
 }
+
+/* ---------- round 8: player SUV textures (parametric jewel grille, fictional plate, tire, contact shadow) ---------- */
+function texSuvGrille() {
+  // dark "parametric jewel" grille: staggered rows of beveled parallelogram cells with cool edge highlights (no logo)
+  var W = 512, H = 256, k = mkCv(W, H), g = k.g;
+  var bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#1a1c21'); bg.addColorStop(0.45, '#0b0c0f'); bg.addColorStop(1, '#17191d');
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  var rows = 6, cols = 11, rh = H / rows, cw = W / cols;
+  for (var r = 0; r < rows; r++) {
+    var off = (r % 2) * 0.5;
+    for (var c = -1; c <= cols; c++) {
+      var cx = (c + off + 0.5) * cw, cy = (r + 0.5) * rh;
+      var hw2 = cw * 0.43, hh2 = rh * 0.37, skew = rh * 0.22;
+      g.beginPath();
+      g.moveTo(cx - hw2 + skew, cy - hh2);
+      g.lineTo(cx + hw2 + skew, cy - hh2);
+      g.lineTo(cx + hw2 - skew, cy + hh2);
+      g.lineTo(cx - hw2 - skew, cy + hh2);
+      g.closePath();
+      var gr = g.createLinearGradient(cx - hw2, cy - hh2, cx + hw2, cy + hh2);
+      gr.addColorStop(0, '#454b55'); gr.addColorStop(0.42, '#191c21'); gr.addColorStop(1, '#07080a');
+      g.fillStyle = gr; g.fill();
+      g.strokeStyle = 'rgba(158,172,190,0.55)'; g.lineWidth = 1.5; g.stroke();
+    }
+  }
+  g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(0, 0, W, 6); g.fillRect(0, H - 7, W, 7);
+  var t = cvTex(k.c, true, false); return t;
+}
+var _TEX_SUV_PLATE = null;
+function texSuvPlate() {
+  // generic Korean-style white plate with fictional text (not a real registration)
+  if (_TEX_SUV_PLATE) { return _TEX_SUV_PLATE; }
+  var W = 512, H = 112, k = mkCv(W, H), g = k.g;
+  g.fillStyle = '#f2f4f6'; g.fillRect(0, 0, W, H);
+  var gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(188,196,205,0.45)');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  g.strokeStyle = '#1b1e22'; g.lineWidth = 7; g.strokeRect(5, 5, W - 10, H - 10);
+  g.fillStyle = '#15181c'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = '800 72px ' + FONT_KR_B;
+  g.fillText('01가 0000', W / 2, H / 2 + 4);
+  _TEX_SUV_PLATE = cvTex(k.c, true, false);
+  return _TEX_SUV_PLATE;
+}
+function texSuvTire() {
+  // tire strip: canvas bottom = inner bead (v=0), middle = tread, top = outer sidewall (v=1)
+  var W = 1024, H = 256, k = mkCv(W, H), g = k.g;
+  g.fillStyle = '#15161a'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#181a1e'; g.fillRect(0, 190, W, 66);
+  g.fillStyle = '#0d0e11'; g.fillRect(0, 186, W, 5);
+  g.fillStyle = '#1b1d21'; g.fillRect(0, 78, W, 106);
+  for (var i = 0; i < 28; i++) {
+    var x = i * (W / 28);
+    g.strokeStyle = '#08090b'; g.lineWidth = 7;
+    g.beginPath(); g.moveTo(x + 8, 82); g.lineTo(x, 180); g.stroke();
+    g.strokeStyle = '#272b31'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(x + 15, 82); g.lineTo(x + 7, 180); g.stroke();
+  }
+  g.fillStyle = '#0a0b0d'; g.fillRect(0, 104, W, 7); g.fillRect(0, 148, W, 7);
+  g.fillStyle = '#2a2e34'; g.fillRect(0, 96, W, 2); g.fillRect(0, 162, W, 2);
+  g.fillStyle = '#181a1e'; g.fillRect(0, 0, W, 76);
+  g.fillStyle = '#0d0e11'; g.fillRect(0, 70, W, 5);
+  g.strokeStyle = '#24272c'; g.lineWidth = 3;
+  for (var r2 = 0; r2 < 3; r2++) { g.beginPath(); g.moveTo(0, 14 + r2 * 17); g.lineTo(W, 14 + r2 * 17); g.stroke(); }
+  g.fillStyle = 'rgba(126,134,146,0.30)';
+  for (var j = 0; j < 20; j++) { g.fillRect(j * (W / 20) + 14, 30, 18, 5); }
+  g.fillStyle = 'rgba(126,134,146,0.22)';
+  for (var j2 = 0; j2 < 10; j2++) { g.fillRect(j2 * (W / 10) + 30, 50, 40, 4); }
+  var t = cvTex(k.c, true, true); t.anisotropy = 4; return t;
+}
+var _TEX_SUV_SHADOW = null;
+function texSuvShadow() {
+  // soft elongated contact shadow under the SUV (alpha only)
+  if (_TEX_SUV_SHADOW) { return _TEX_SUV_SHADOW; }
+  var W = 256, H = 512, k = mkCv(W, H), g = k.g;
+  g.clearRect(0, 0, W, H);
+  for (var i = 0; i < 22; i++) {
+    var t = i / 21;
+    var padX = 46 * (1 - t) + 8, padY = 34 * (1 - t) + 6;
+    var a = 0.030 + t * t * 0.070;
+    var r = 62 - 16 * t;
+    var x = padX, y = padY, w = W - padX * 2, h = H - padY * 2;
+    g.beginPath();
+    g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+    g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+    g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y);
+    g.closePath();
+    g.fillStyle = 'rgba(6,8,12,' + a.toFixed(3) + ')';
+    g.fill();
+  }
+  _TEX_SUV_SHADOW = cvTex(k.c, true, false);
+  return _TEX_SUV_SHADOW;
+}
 function texHangulBanner(sub, big, navy) {
   var k = mkCv(1024, 192), g = k.g;
   if (navy) {

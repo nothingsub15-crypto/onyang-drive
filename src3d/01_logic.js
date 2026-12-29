@@ -26,7 +26,7 @@ var DEG = Math.PI / 180;
 var S = {
   state: 'start', mode: 'free', view: 0, night: false, dusk: false, sound: true, minimap: true, touch: false,
   t: 0, shake: 0, notice: '', noticeT: 0, collCd: 0,
-  car: { x: 0, y: 0, a: 0, v: 0, steer: 0, onRoad: true, offroad: false, road: '' },
+  car: { x: 0, y: 0, a: 0, v: 0, steer: 0, steerMax: 0.55, slip: 0, prevYaw: 0, accel: 0, yawRate: 0, onRoad: true, offroad: false, road: '' },
   lastRoad: { x: 0, y: 0, a: 0 }, keys: {},
   best: 0, mission: null, score: 0, touchBtns: [], resultTime: 0, fillOn: true, camYaw: 0, camLag: 0,
   noticeQ: [], newBest: false
@@ -2066,7 +2066,7 @@ function notice(msg, dur) {
 
 function placeCarAtStart() {
   var st = M.start;
-  S.car.x = st.x; S.car.y = st.y; S.car.a = st.a; S.car.v = 0; S.car.steer = 0;
+  S.car.x = st.x; S.car.y = st.y; S.car.a = st.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
   S.camYaw = st.a;
   S.lastRoad = { x: st.x, y: st.y, a: st.a };
   S.shake = 0;
@@ -2131,7 +2131,7 @@ function updateMission(dt) {
 
 function resetCar(msg) {
   var lr = S.lastRoad;
-  S.car.x = lr.x; S.car.y = lr.y; S.car.a = lr.a; S.car.v = 0;
+  S.car.x = lr.x; S.car.y = lr.y; S.car.a = lr.a; S.car.v = 0; S.car.steer = 0; S.car.slip = 0; S.car.prevYaw = 0; S.car.accel = 0; S.car.yawRate = 0;
   S.camYaw = lr.a;
   S.shake = 0;
   notice(msg || '도로로 복귀했습니다', 2.0);
@@ -2177,7 +2177,7 @@ function OD_step(dt) {
   if (S.wrongT >= 3 && !(S.wrongCd > 0)) { notice('일방통행 역주행입니다 · 돌아가세요', 2.2); S.wrongCd = 6; S.wrongT = 0; }
 
   // ---- physics ----
-  var v = c.v;
+  var v = c.v, v0 = v;
   var maxV = offroad ? 8.3 : 34;
   if (thr) {
     if (v < 0) { v += 12 * dt; }
@@ -2197,18 +2197,39 @@ function OD_step(dt) {
   }
   if (Math.abs(v) > maxV) { if (offroad) { v = Math.sign(v) * maxV; } else { v -= Math.sign(v) * (Math.abs(v) - maxV) * 2.2 * dt; } }
   if (v < -9) { v = -9; }
-  // steering
-  var steerMax = 0.56 / (1 + Math.abs(v) * 0.30);
+  // round 8 steering: bicycle model — yaw rate = v * tan(steer) / wheelbase (2.78 m = 1.42 + 1.36 m axles)
+  // speed-sensitive lock: 32 deg parked, ~13.7 deg at 19 km/h, ~8.7 deg at 30 km/h, ~3.3 deg at 60 km/h, ~1.4 deg at 100 km/h
+  var av = Math.abs(v);
+  var steerMax = 0.56 / (1 + av * 0.125 + av * av * 0.024);
+  c.steerMax = steerMax;
   var targetSteer = st * steerMax;
-  c.steer += (targetSteer - c.steer) * Math.min(1, dt * 7.5);
-  var yawRate = (v / 2.7) * Math.tan(c.steer);
+  // smooth ramp-up on press (tau ~0.17 s), faster smooth return to centre on release / counter-steer (tau ~0.12 s)
+  var toward = (st !== 0) && (c.steer * st >= -1e-6);
+  var sGain = toward ? 6.0 : 8.5;
+  c.steer += (targetSteer - c.steer) * (1 - Math.exp(-dt * sGain));
+  if (st === 0 && Math.abs(c.steer) < 2e-4) { c.steer = 0; }
+  var scrub = 1 - 0.25 * Math.min(1, av / 34);        // mild high-speed understeer
+  var yawRate = (v / 2.78) * Math.tan(c.steer) * scrub;
   if (hand) { yawRate *= 1.55; }
-  // slight slip: heading changes a bit faster than velocity path at speed
+  c.yawRate = yawRate;
   c.a += yawRate * dt;
   if (c.a > Math.PI) { c.a -= 2 * Math.PI; } else if (c.a < -Math.PI) { c.a += 2 * Math.PI; }
+  // chase-camera heading follows the body on a damped spring (shortest angle): the car visibly swings into the corner,
+  // then the camera glides around behind it (rate rises a little with speed so the road ahead stays in view)
   var dyaw = c.a - S.camYaw; if (dyaw > Math.PI) { dyaw -= 2 * Math.PI; } else if (dyaw < -Math.PI) { dyaw += 2 * Math.PI; }
-  S.camYaw += dyaw * Math.min(1, dt * 7.5);
-  var nx = c.x + Math.sin(c.a) * v * dt, ny = c.y + Math.cos(c.a) * v * dt;
+  var camRate = 4.3 + Math.min(2.4, av * 0.09);
+  S.camYaw += dyaw * (1 - Math.exp(-dt * camRate));
+  if (S.camYaw > Math.PI) { S.camYaw -= 2 * Math.PI; } else if (S.camYaw < -Math.PI) { S.camYaw += 2 * Math.PI; }
+  // lateral grip easing: the travel direction lags quick yaw CHANGES (weighty turn-in / unwind), then settles to zero in a
+  // steady corner so the car never crabs wide; the handbrake adds a slide
+  c.slip += -(yawRate - (c.prevYaw || 0)) * (0.085 + (hand ? 0.16 : 0));
+  c.slip -= c.slip * (1 - Math.exp(-dt * 5.5));
+  if (av < 1.0) { c.slip *= Math.max(0, 1 - dt * 8); }
+  if (c.slip > 0.045) { c.slip = 0.045; } else if (c.slip < -0.045) { c.slip = -0.045; }
+  c.prevYaw = yawRate;
+  var travelA = c.a + c.slip;
+  var nx = c.x + Math.sin(travelA) * v * dt, ny = c.y + Math.cos(travelA) * v * dt;
+  c.accel += ((v - v0) / dt - c.accel) * Math.min(1, dt * 8);
 
   // ---- boundaries / water ----
   var bx = M.bbox, ox = M.origin;

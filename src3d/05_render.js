@@ -213,12 +213,12 @@ function applySky() {
     var lc = phase === 2 ? [0.05, 0.065, 0.115] : (phase === 1 ? [1.05, 0.74, 0.58] : [1.02, 1.03, 0.98]);
     W3.mats.leaf.color.setRGB(lc[0], lc[1], lc[2]);
   }
-  // car lamps (headlights come on at dusk and night)
+  // car lamps (headlights come on at dusk and night; tail/brake/reverse follow the live brake state in updatePlayerCarVisual)
   if (A3.carMats) {
-    A3.carMats.led.emissiveIntensity = phase === 2 ? 2.6 : (phase === 1 ? 1.8 : 0.35);
-    A3.carMats.tail.emissiveIntensity = phase === 2 ? 2.0 : (phase === 1 ? 1.4 : 0.35);
+    A3.carMats.led.emissiveIntensity = phase === 2 ? 2.6 : (phase === 1 ? 2.0 : 1.15);
     // keep the white body's mirror-like sun/env reflection from blowing out into the bloom at dusk
     A3.carMats.body.envMapIntensity = phase === 2 ? 0.35 : (phase === 1 ? 0.55 : 0.95);
+    if (A3.carMats.tail) { A3.carMats.tail.emissiveIntensity = phase === 2 ? 2.1 : (phase === 1 ? 1.5 : 0.55); }
   }
   var headOn = phase >= 1;
   for (var h = 0; h < A3.headSpots.length; h++) { A3.headSpots[h].intensity = phase === 2 ? 32 : (phase === 1 ? 22 : 0); }
@@ -266,7 +266,15 @@ function setupCameraForView() {
   cam.fov = fov; cam.aspect = aspect;
   cam.near = view === 1 ? 0.3 : 0.14; cam.far = 1700;
   cam.updateProjectionMatrix();
-  var p = carLocal(c.x, c.y, c.a, px, py, pz), t = carLocal(c.x, c.y, c.a, tx, ty, tz);
+  // round 8: the chase camera orbits on the damped camera heading (S.camYaw) instead of snapping to the body every frame,
+  // so the SUV visibly swings into the turn before the view glides around behind it. Hood/cockpit stay locked to the body.
+  var camYaw = c.a, lookYaw = c.a;
+  if (view === 1 && S.camYaw !== undefined && S.camYaw !== null) {
+    camYaw = S.camYaw;
+    var lagY = c.a - camYaw; while (lagY > Math.PI) { lagY -= 2 * Math.PI; } while (lagY < -Math.PI) { lagY += 2 * Math.PI; }
+    lookYaw = camYaw + lagY * 0.30;     // gaze leans part-way toward the real heading so the road ahead stays centred
+  }
+  var p = carLocal(c.x, c.y, camYaw, px, py, pz), t = carLocal(c.x, c.y, lookYaw, tx, ty, tz);
   if (S.state === 'start') { p = carLocal(c.x, c.y, c.a, 1.9, 2.3, 5.2); t = carLocal(c.x, c.y, c.a, -0.4, 1.0, -2); }
   // shake (driving only)
   if (S.shake > 0 && S.state === 'drive') {
@@ -276,6 +284,10 @@ function setupCameraForView() {
   if (RND.freeCam) { p = RND.freeCam.p; t = RND.freeCam.t; cam.fov = RND.freeCam.fov || 40; cam.updateProjectionMatrix(); }
   cam.position.set(p[0], p[1], p[2]);
   cam.lookAt(t[0], t[1], t[2]);
+  // round 8: body-mounted views (hood / cockpit) get a very subtle roll lean from the suspension roll (max ~1.2 deg)
+  if (view !== 1 && !RND.freeCam && S.state === 'drive' && A3.carDyn && A3.carDyn.r) {
+    cam.rotateZ(clamp(A3.carDyn.r * 0.45, -0.022, 0.022));
+  }
 }
 
 /* ---------- sun position, shadows follow the car, volumetric sun shafts ---------- */

@@ -285,7 +285,35 @@ async def main():
         await pg.wait_for_timeout(500)
         cd = await pg.evaluate("({t:(document.getElementById('navClock')||{}).textContent||'', hvac:(document.querySelector('.navHvac')||{}).textContent||''})")
         check(len(cd['t']) == 5 and cd['t'][2] == ':' and cd['t'] in cd['hvac'] and 'AC' in cd['hvac'], 'round 7: cockpit dash clock DOM shows %s (nav strip "%s")' % (cd['t'], cd['hvac']))
-        await pg.evaluate("OD.setView(1);")
+        print('== round 8: SUV realism + steering / wheel sync ==')
+        await pg.evaluate("OD.startGame('free'); OD.setTimePhase(0); OD.setView(2); OD.placeCar(641.7,-314.4,1.84); OD.S.car.v=0; OD.S.camYaw=1.84; OD.keys={}; OD.setKey('ArrowUp', false);")
+        await pg.wait_for_timeout(700)
+        s8 = json.loads(await pg.evaluate("(function(){ var A=OD.A3, m=A.carMats, body=A.bodyG; var b=body?body.children.length:0; return JSON.stringify({paintPhys: !!(m.body && m.body.isMeshPhysicalMaterial && m.body.clearcoat===1), glassPhys: !!(m.glass && m.glass.isMeshPhysicalMaterial), brakeMat: !!m.brake, brakeEm: m.brake?m.brake.emissiveIntensity:0, tailEm: m.tail?m.tail.emissiveIntensity:0, bodyKids: b, grille: !!m.body && b>0, parts: OD.r4Info().carParts}); })()"))
+        check(s8['paintPhys'] and s8['glassPhys'] and s8['brakeMat'] and 6 <= s8['bodyKids'] <= 22 and s8['parts'] <= 70,
+              'round 8: PBR pearl-white clearcoat paint + clearcoat tinted glass, body merged by material (%d body meshes, %d car parts)' % (s8['bodyKids'], s8['parts']))
+        check(s8['brakeEm'] > 1.0 and s8['tailEm'] > 0.4, 'round 8: stopped -> brake lamps glow (brake %.2f, tail %.2f)' % (s8['brakeEm'], s8['tailEm']))
+        # ---- RIGHT turn: steering wheel clockwise (+deg), front wheels right (pivot.rotation.y < 0), heading increases ----
+        await pg.evaluate("OD.placeCar(641.7,-314.4,1.84); OD.S.car.v=0; OD.S.camYaw=1.84; OD.setKey('ArrowUp', true); for (var _r8a=0;_r8a<120;_r8a++) OD.step(1/60); OD.setKey('ArrowRight', true); for (var _r8b=0;_r8b<40;_r8b++) OD.step(1/60);")
+        await pg.wait_for_timeout(1300)
+        R8_READ = "(function(){ var c=OD.S.car, A=OD.A3; var tr=document.querySelector('.wheelSvg').style.transform||''; var m=tr.match(/-?[0-9]+(?:[.][0-9]+)?/); return JSON.stringify({steer:c.steer, deg: m?parseFloat(m[0]):null, wheelY:A.wheels[0].pivot.rotation.y, wheelYL: A.wheels[1].pivot.rotation.y, a:c.a, yaw:c.yawRate||0, camLag:c.a-OD.S.camYaw, brakeEm: A.carMats.brake?A.carMats.brake.emissiveIntensity:9}); })()"
+        rt8 = json.loads(await pg.evaluate(R8_READ))
+        check(rt8['steer'] > 0.03 and rt8['deg'] is not None and rt8['deg'] > 20 and rt8['wheelY'] < -0.03 and rt8['wheelYL'] < -0.03 and rt8['yaw'] > 0.05 and rt8['a'] > 1.84 + 0.02 and rt8['camLag'] > 0.01 and rt8['brakeEm'] < 0.5,
+              'round 8 RIGHT: steer %.3f, steering wheel %s deg (clockwise), front wheels rot.y %.3f, yaw %.3f, heading +%.3f, camera lags +%.3f rad, brake off (%.2f)' % (rt8['steer'], rt8['deg'], rt8['wheelY'], rt8['yaw'], rt8['a'] - 1.84, rt8['camLag'], rt8['brakeEm']))
+        await pg.screenshot(path=os.path.join(ROOT, 'shots', 'r8_cockpit_turn_right.png'))
+        # ---- LEFT turn: steering wheel counter-clockwise (-deg), front wheels left (pivot.rotation.y > 0), heading decreases ----
+        await pg.evaluate("OD.setKey('ArrowRight', false); OD.placeCar(641.7,-314.4,1.84); OD.S.car.v=0; OD.S.camYaw=1.84; OD.setKey('ArrowUp', true); for (var _r8c=0;_r8c<120;_r8c++) OD.step(1/60); OD.setKey('ArrowLeft', true); for (var _r8d=0;_r8d<40;_r8d++) OD.step(1/60);")
+        await pg.wait_for_timeout(1300)
+        lt8 = json.loads(await pg.evaluate(R8_READ))
+        check(lt8['steer'] < -0.03 and lt8['deg'] is not None and lt8['deg'] < -20 and lt8['wheelY'] > 0.03 and lt8['wheelYL'] > 0.03 and lt8['yaw'] < -0.05 and lt8['a'] < 1.84 - 0.02 and lt8['camLag'] < -0.01,
+              'round 8 LEFT: steer %.3f, steering wheel %s deg (counter-clockwise), front wheels rot.y %.3f, yaw %.3f, heading %.3f, camera lags %.3f rad' % (lt8['steer'], lt8['deg'], lt8['wheelY'], lt8['yaw'], lt8['a'] - 1.84, lt8['camLag']))
+        await pg.screenshot(path=os.path.join(ROOT, 'shots', 'r8_cockpit_turn_left.png'))
+        # ---- RELEASE: steering wheel, front wheels, yaw and camera lag all settle back to ~0 together ----
+        await pg.evaluate("OD.setKey('ArrowLeft', false); OD.setKey('ArrowUp', false); for (var _r8e=0;_r8e<120;_r8e++) OD.step(1/60);")
+        await pg.wait_for_timeout(1100)
+        rl8 = json.loads(await pg.evaluate(R8_READ))
+        check(abs(rl8['steer']) < 0.004 and rl8['deg'] is not None and abs(rl8['deg']) < 2 and abs(rl8['wheelY']) < 0.004 and abs(rl8['yaw']) < 0.02 and abs(rl8['camLag']) < 0.02,
+              'round 8 RELEASE: steer %.4f, wheel %s deg, front wheel rot.y %.4f, yaw %.4f, camera lag %.4f (all back to centre together)' % (rl8['steer'], rl8['deg'], rl8['wheelY'], rl8['yaw'], rl8['camLag']))
+        await pg.evaluate("OD.setView(1); OD.setTimePhase(0);")
         await pg.wait_for_timeout(400)
         print('== mission ==')
         await pg.evaluate("OD.togglePause();"); await pg.wait_for_timeout(200)
