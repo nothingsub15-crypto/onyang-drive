@@ -59,7 +59,9 @@ var S = {
   // ---- round 11: ETS2-style cabin systems ----
   rain: false, radio: false, odo: 12458.0, trip: 0, fuel: 58, fuelWarnCd: 0, fuelEmptyCd: 0,
   sigL: false, sigR: false, haz: false, blinkT: 0, blinkOn: false, sigArmed: false, sigYaw: 0,
-  cruise: { on: false, target: 0 }, wiperPhase: 0, cabinKick: 0, _surfKey: ''
+  cruise: { on: false, target: 0 }, wiperPhase: 0, cabinKick: 0, _surfKey: '',
+  // ---- round 14: headlight switch (0 auto / 1 low beam on / 2 high beam on / 3 off) + horn ----
+  headMode: 0, horn: false, hornT: 0, hornCount: 0
 };
 var kbdHold = {}, touchPtrs = {};
 var cam = { x: 0, y: 0, z: 1.5, yaw: 0, pitch: 0.03, fov: 70 * DEG, f: 385, rx: 1, ry: 0, ux: 0, uy: 0, uz: 1, fx: 0, fy: 1, fz: 0, horizon: 270, DD: 420, fogA: 120, fogB: 400, narrow: false, short: false };
@@ -2489,6 +2491,7 @@ function OD_step(dt) {
     if (S.noticeT <= 0 && S.noticeQ && S.noticeQ.length) { var nq = S.noticeQ.shift(); S.notice = nq[0]; S.noticeT = nq[1]; }
   }
   if (S.shake > 0) { S.shake = Math.max(0, S.shake - dt * 1.8); }
+  if (S.hornT > 0) { S.hornT = Math.max(0, S.hornT - dt); }
   updateTraffic(dt);
   updatePedestrians(dt);
   updateTrain(dt);
@@ -2905,6 +2908,19 @@ function initAudio() {
       var cd = cbuf.getChannelData(0);
       for (var cj = 0; cj < cd.length; cj++) { cd[cj] = (Math.random() * 2 - 1) * (1 - cj / cd.length); }
       audio.clickBuf = cbuf;
+      // round 14: dual-tone car horn (two detuned sawtooths ~415 + 523 Hz, wave-shaped, band-passed)
+      var hO1 = AC.createOscillator(), hO2 = AC.createOscillator();
+      hO1.type = 'sawtooth'; hO2.type = 'sawtooth'; hO1.frequency.value = 415; hO2.frequency.value = 523;
+      var hGain = AC.createGain(); hGain.gain.value = 0;
+      var hShape = AC.createWaveShaper();
+      var hCurve = new Float32Array(256);
+      for (var hci = 0; hci < 256; hci++) { var hx = hci / 128 - 1; hCurve[hci] = Math.tanh(hx * 2.6) / Math.tanh(2.6); }
+      hShape.curve = hCurve;
+      var hBand = AC.createBiquadFilter(); hBand.type = 'bandpass'; hBand.frequency.value = 1250; hBand.Q.value = 0.6;
+      var hLP = AC.createBiquadFilter(); hLP.type = 'lowpass'; hLP.frequency.value = 3400;
+      hO1.connect(hGain); hO2.connect(hGain); hGain.connect(hShape); hShape.connect(hBand); hBand.connect(hLP); hLP.connect(AC.destination);
+      hO1.start(); hO2.start();
+      audio.horn = { o1: hO1, o2: hO2, g: hGain, f: hBand, lp: hLP };
     } catch (e1) { }
   } catch (e) { audio = null; }
 }
@@ -2988,6 +3004,8 @@ function updateAudio() {
     // round 11: rain ambience mixed gently under the engine; cozy radio pad; relay tick-tock on each blink edge
     if (audio.rain) { audio.rain.g.gain.setTargetAtTime(S.rain ? (S.state === 'drive' ? 0.030 : 0.014) : 0, t, 0.25); }
     updateRadio(t);
+    // round 14: horn — sounds while H is held (or for the minimum pulse from a click / tap); silent when S.sound is off
+    if (audio.horn) { var hOn = !!S.horn || (S.hornT || 0) > 0; audio.horn.g.gain.setTargetAtTime(hOn ? 0.085 : 0.0001, t, hOn ? 0.012 : 0.045); }
     if (S.blinkOn !== S._blinkPrevAudio) {
       S._blinkPrevAudio = S.blinkOn;
       if (S.sigL || S.sigR || S.haz) { playRelayClick(S.blinkOn); }
@@ -3067,11 +3085,34 @@ function toggleNight() {
   var phase = S.night ? 2 : (S.dusk ? 1 : 0);
   setTimePhase((phase + 1) % 3);
 }
+/* round 14: real cabin functions — headlight switch (L: auto -> low -> high -> off) + horn (H / click) */
+function headlightOn() {
+  if (S.headMode === 3) { return false; }
+  if (S.headMode === 1 || S.headMode === 2) { return true; }
+  return !!(S.night || S.dusk);          // auto: comes on at dusk / night (round 11 behaviour)
+}
+function highBeamOn() { return S.headMode === 2; }
+function headModeName(m) {
+  m = (m === undefined) ? S.headMode : m;
+  return m === 0 ? '자동' : (m === 1 ? '전조등' : (m === 2 ? '하이빔' : '꺼짐'));
+}
+function cycleHeadlight() {
+  S.headMode = ((S.headMode || 0) + 1) % 4;
+  if (typeof applySky === 'function') { applySky(); }
+  notice('전조등: ' + headModeName(), 1.6);
+  return S.headMode;
+}
+function pressHorn(down, holdSec) {
+  if (down) {
+    S.horn = true; S.hornT = Math.max(S.hornT || 0, holdSec || 0.24); S.hornCount = (S.hornCount || 0) + 1;
+  } else { S.horn = false; }
+}
+function hornActive() { return !!(S.horn || (S.hornT || 0) > 0); }
 function toggleSound() { S.sound = !S.sound; lsSet('onyang3d_sound', S.sound ? '1' : '0'); syncUI(); }
 function toggleFill() { S.fillOn = !S.fillOn; lsSet('onyang_fill', S.fillOn ? '1' : '0'); syncUI(); }
 function OD_setKey(code, down) {
   if (down) {
-    if (S.keys[code] && (code === 'KeyC' || code === 'KeyM' || code === 'KeyN' || code === 'KeyR' || code === 'KeyP' || code === 'Escape' || code === 'KeyB' || code === 'KeyV' || code === 'KeyQ' || code === 'KeyE' || code === 'KeyF' || code === 'KeyU' || code === 'KeyT' || code === 'KeyG' || code === 'BracketLeft' || code === 'BracketRight')) { return; }
+    if (S.keys[code] && (code === 'KeyC' || code === 'KeyM' || code === 'KeyN' || code === 'KeyR' || code === 'KeyP' || code === 'Escape' || code === 'KeyB' || code === 'KeyV' || code === 'KeyQ' || code === 'KeyE' || code === 'KeyF' || code === 'KeyU' || code === 'KeyT' || code === 'KeyG' || code === 'KeyL' || code === 'KeyH' || code === 'BracketLeft' || code === 'BracketRight')) { return; }
     if (code === 'KeyV') { toggleCarType(); }
     else if (code === 'KeyC' && S.state === 'drive') { cycleView(); }
     else if (code === 'KeyM') { S.minimap = !S.minimap; }
@@ -3084,6 +3125,8 @@ function OD_setKey(code, down) {
     else if (code === 'BracketRight' && S.state === 'drive') { cruiseAdjust(5); }
     else if (code === 'BracketLeft' && S.state === 'drive') { cruiseAdjust(-5); }
     else if (code === 'KeyT') { toggleRain(); }
+    else if (code === 'KeyL') { cycleHeadlight(); }
+    else if (code === 'KeyH') { pressHorn(true); }
     else if (code === 'KeyG') { toggleRadio(); }
     else if (code === 'KeyR' && S.state === 'drive') {
       var stn = fuelStationNear();
@@ -3092,6 +3135,8 @@ function OD_setKey(code, down) {
       else { resetCar('도로로 복귀했습니다'); }
     }
     else if ((code === 'KeyP' || code === 'Escape') && (S.state === 'drive' || S.state === 'paused')) { togglePause(); }
+  } else if (code === 'KeyH') {
+    pressHorn(false);
   }
   S.keys[code] = !!down;
 }

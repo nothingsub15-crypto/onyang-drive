@@ -54,6 +54,7 @@ function initRenderer3D(cv) {
   buildRain(scene);
   buildSpray(scene);
   installCinematicMaterials(scene);
+  buildCockpit3D(scene);          // round 14: ETS2-style full 3D cockpit group (layer 1, shown only in view 2)
 
   // cameras
   var cam = new THREE.PerspectiveCamera(60, 1280 / 720, 0.18, 1700);
@@ -333,10 +334,27 @@ function applySky() {
     cm.body.envMapIntensity = phase === 2 ? 0.35 : (phase === 1 ? 0.55 : 0.95);
     if (cm.tail) { cm.tail.emissiveIntensity = phase === 2 ? 2.1 : (phase === 1 ? 1.5 : 0.55); }
   }
-  var headOn = phase >= 1;
-  for (var h = 0; h < A3.headSpots.length; h++) { A3.headSpots[h].intensity = phase === 2 ? 32 : (phase === 1 ? 22 : 0); }
-  for (var g = 0; g < A3.headGlow.length; g++) { A3.headGlow[g].visible = headOn; if (A3.headGlow[g].material) { A3.headGlow[g].material.opacity = phase === 2 ? 0.55 : 0.40; } }
-  for (var c = 0; c < A3.cones.length; c++) { A3.cones[c].visible = headOn && RND.volOn; if (A3.cones[c].material) { A3.cones[c].material.opacity = phase === 2 ? 0.26 : 0.16; } }
+  // round 14: headlight switch (L) — auto follows dusk/night, low beam on, high beam on, or off; drives the real 3D light intensity
+  var headOn = (typeof headlightOn === 'function') ? headlightOn() : (phase >= 1);
+  var hiBeam = (typeof highBeamOn === 'function') ? highBeamOn() : false;
+  var hlInt = hiBeam ? (phase === 2 ? 54 : 42) : (phase === 2 ? 32 : (phase === 1 ? 22 : 26));
+  var glowBase = (S.carType === 'sedan') ? 0.36 : 0.40;
+  for (var h = 0; h < A3.headSpots.length; h++) {
+    A3.headSpots[h].intensity = headOn ? hlInt : 0;
+    A3.headSpots[h].angle = hiBeam ? 0.52 : 0.40;
+    A3.headSpots[h].distance = hiBeam ? 88 : 60;
+    A3.headSpots[h].color.setHex(hiBeam ? 0xf2f6ff : 0xfff0d0);
+  }
+  for (var g = 0; g < A3.headGlow.length; g++) {
+    A3.headGlow[g].visible = headOn;
+    if (A3.headGlow[g].material) { A3.headGlow[g].material.opacity = hiBeam ? 0.86 : (phase === 2 ? 0.55 : 0.40); }
+    A3.headGlow[g].scale.set(glowBase * (hiBeam ? 1.55 : 1), glowBase * (hiBeam ? 1.5 : 0.60), 1);
+  }
+  for (var c = 0; c < A3.cones.length; c++) {
+    A3.cones[c].visible = headOn && RND.volOn;
+    if (A3.cones[c].material) { A3.cones[c].material.opacity = hiBeam ? 0.36 : (phase === 2 ? 0.26 : 0.16); }
+    A3.cones[c].scale.set(hiBeam ? 1.18 : 1, hiBeam ? 1.18 : 1, 1);
+  }
   if (A3.pedMats) {
     var pc = phase === 2 ? [0.52, 0.56, 0.70] : (phase === 1 ? [0.88, 0.80, 0.74] : [1.0, 1.0, 1.0]);
     for (var v = 0; v < A3.pedMats.length; v++) {
@@ -444,8 +462,8 @@ function setupCameraForView() {
     baseFov = aspect < 1 ? 66 : 56; px = 0; py = 2.62 + (aspect < 1 ? 0.55 : 0); pz = 7.5; tx = 0; ty = 1.22; tz = -7;
   } else if (view === 0) {   // hood
     baseFov = aspect < 1 ? 66 : 62; px = 0; py = aspect < 1 ? 1.60 : 1.50; pz = aspect < 1 ? -0.50 : -0.62; tx = 0; ty = aspect < 1 ? 1.0 : 0.86; tz = -16;
-  } else {                   // cockpit
-    baseFov = aspect < 1 ? 68 : 66; px = -0.36; py = 1.235; pz = 0.18; tx = -0.36; ty = aspect < 1 ? 0.82 : 0.72; tz = -16;
+  } else {                   // cockpit — round 14: 3D driver's seat framing tuned around the 3D cockpit group
+    baseFov = aspect < 1 ? 64 : 62; px = -0.31; py = 1.215; pz = 0.16; tx = -0.31; ty = aspect < 1 ? 0.74 : 0.60; tz = -16;
   }
   // keep horizontal field reasonable on portrait screens
   var fov = baseFov;
@@ -619,6 +637,12 @@ function render3D(dt) {
   RND.motionBlur += (RND.motionBlurTarget - RND.motionBlur) * mbA;
   if (RND.motionBlur < 0.0002) { RND.motionBlur = 0; }
 
+  // round 14: 3D cockpit — follow the car pose + independent cabin sway, animate dials/LCD/levers/buttons (layer 1),
+  // then render the live rear + side mirror views into render targets mapped onto the 3D mirror glass meshes.
+  var cockpitOn = (S.view === 2 && S.state === 'drive');
+  if (typeof updateCockpit3D === 'function') { updateCockpit3D(dt); }
+  if (cockpitOn && typeof renderCockpitMirrors === 'function') { renderCockpitMirrors(r); }
+
   r.shadowMap.autoUpdate = RND.shadowOn;
   r.autoClear = true;
   r.setScissorTest(false);
@@ -634,42 +658,7 @@ function render3D(dt) {
   RND.stats.calls = r.info.render.calls;
   RND.stats.tris = r.info.render.triangles;
 
-  // cockpit mirrors: direct scissor renders of the real rear world (into the bloom target when it is active)
-  var cockpitOn = (S.view === 2 && S.state === 'drive');
-  // round 12: the cockpit overlay's visibility class must already be applied BEFORE the mirror rects are measured.
-  // updateHud() runs after render3D(), so on the first cockpit frame after a view switch the overlay was still
-  // display:none -> getBoundingClientRect() returned 0 -> the mirror pass was silently skipped and the mirrors stayed blank.
   if (cockpitOn && typeof syncCockpitVisibility === 'function') { syncCockpitVisibility(); }
-  if (cockpitOn && typeof document !== 'undefined' && DOM3.mirrorFrame && DOM3.sideFrame) {
-    r.shadowMap.autoUpdate = false;
-    r.autoClear = false;
-    var H = window.innerHeight;
-    var msc = useBloom ? B.scale : 1;
-    var rc = DOM3.mirrorFrame.getBoundingClientRect();
-    var mw = rc.width - 12, mh = rc.height - 8;
-    if (mw > 8 && mh > 6) {
-      RND.rearCam.aspect = mw / mh; RND.rearCam.updateProjectionMatrix();
-      var rx = Math.round((rc.left + 6) * msc), ry = Math.round((H - (rc.bottom - 4)) * msc);
-      r.setViewport(rx, ry, Math.round(mw * msc), Math.round(mh * msc));
-      r.setScissor(rx, ry, Math.round(mw * msc), Math.round(mh * msc));
-      r.setScissorTest(true);
-      r.clearDepth();
-      r.render(scene, RND.rearCam);
-    }
-    var sc = DOM3.sideFrame.getBoundingClientRect();
-    var sw = sc.width - 8, sh = sc.height - 6;
-    if (sw > 8 && sh > 6) {
-      RND.sideCam.aspect = sw / sh; RND.sideCam.updateProjectionMatrix();
-      var sx = Math.round((sc.left + 4) * msc), sy = Math.round((H - (sc.bottom - 3)) * msc);
-      r.setViewport(sx, sy, Math.round(sw * msc), Math.round(sh * msc));
-      r.setScissor(sx, sy, Math.round(sw * msc), Math.round(sh * msc));
-      r.setScissorTest(true);
-      r.clearDepth();
-      r.render(scene, RND.sideCam);
-    }
-    r.setScissorTest(false);
-    r.autoClear = true;
-  }
 
   if (useBloom) {
     // bright pass -> quarter-res blur (H, V) -> composite with ACES + sRGB to the screen

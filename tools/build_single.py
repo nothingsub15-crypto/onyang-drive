@@ -4,7 +4,7 @@ import os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'src')
-PARTS = ['01_logic.js', '02_textures.js', '03_world.js', '04_actors.js', '05_render.js', '06_hud.js', '07_boot.js']
+PARTS = ['01_logic.js', '02_textures.js', '03_world.js', '04_actors.js', '05_render.js', '06_hud.js', '08_cockpit3d.js', '07_boot.js']
 
 
 def read(p):

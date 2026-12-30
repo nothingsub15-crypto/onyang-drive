@@ -215,7 +215,7 @@ var OD = window.OD = {
       pedLamps: W3.stats.pedLamps || 0, pedSignalPoles: W3.stats.pedSignalPoles || 0, pedHeadMesh: !!W3.pedHead,
       tunnelCeilEmissive: W3.mats.tunnelCeil ? W3.mats.tunnelCeil.emissive.getHex() : 0, tunnelCeilIntensity: W3.mats.tunnelCeil ? W3.mats.tunnelCeil.emissiveIntensity : 0,
       shopEmissive: W3.mats.wall_shop ? W3.mats.wall_shop.emissive.getHex() : 0, shopIntensity: W3.mats.wall_shop ? W3.mats.wall_shop.emissiveIntensity : 0,
-      clock: clockText(S.night ? 2 : (S.dusk ? 1 : 0), S.t), clockDom: (DOM3.el && DOM3.el.navClock) ? DOM3.el.navClock.textContent : '',
+      clock: clockText(S.night ? 2 : (S.dusk ? 1 : 0), S.t), clockDom: (CP && CP.built && CP.state.lcdInfo) ? CP.state.lcdInfo.clock : '',
       shelterGlass: !!W3.mats.shelterGlass, routeBoard: !!W3.mats.routeBoard, laneArrows: W3.stats.laneArrows || 0,
       signalHeadY: W3.stats.signalHeadY || null
     };
@@ -283,7 +283,7 @@ var OD = window.OD = {
     return {
       steering: { wheelAngleDeg: c.wheelAngleDeg || 0, steeringWheelDeg: c.steerWheelDeg || 0, steerRatio: c.steerRatio || STEER_RATIO, steerMaxDeg: (c.steerMax || 0) * RAD2DEG, steeringWheelVel: c.steerWheelVel || 0,
         frontWheelPivotRotY: frontPivot, wheelMeshMatchesPhysics: frontPivot !== null ? Math.abs(frontPivot + c.steer) < 1e-6 : null },
-      domWheelTransform: (DOM3.el && DOM3.el.wheelSvg) ? DOM3.el.wheelSvg.style.transform : null,
+      domWheelTransform: (DOM3.el && DOM3.el.wheelSvg) ? DOM3.el.wheelSvg.style.transform : (CP && CP.built ? ('rotate(' + Math.round((-CP.parts.wheelSpin.rotation.z / DEG) * 10) / 10 + 'deg)') : null),
       motionBlur: RND.motionBlur || 0, motionBlurTarget: RND.motionBlurTarget || 0,
       cameraShake: { drive: S.shakeDrive || 0, impulse: S.shake || 0, level: S.shakeLevel || 0, camShake: S._camShake || 0 },
       grade: RND.gradeP ? { bright: RND.gradeP.bright, contrast: RND.gradeP.contrast, sat: RND.gradeP.sat, gain: RND.gradeP.gain.slice(), shadow: RND.gradeP.shadow.slice(), halo: RND.gradeP.halo } : null,
@@ -296,13 +296,31 @@ var OD = window.OD = {
       renderer: { calls: RND.stats.calls, tris: RND.stats.tris }
     };
   },
+  // round 14 API: 3D cockpit diagnostics + cabin functions + raycaster interaction
+  r14Info: function () { return (typeof cpInfo === 'function') ? cpInfo() : { built: false }; },
+  cycleHeadlight: function () { return cycleHeadlight(); },
+  setHeadMode: function (m) { S.headMode = ((m | 0) % 4 + 4) % 4; if (typeof applySky === 'function') { applySky(); } return S.headMode; },
+  pressHorn: function (down, holdSec) { pressHorn(!!down, holdSec); return hornActive(); },
+  headlightOn: function () { return headlightOn(); },
+  highBeamOn: function () { return highBeamOn(); },
+  pickAt: function (x, y) { return (typeof cpPickNDC === 'function') ? cpPickNDC((x / Math.max(1, RND.w)) * 2 - 1, -((y / Math.max(1, RND.h)) * 2 - 1)) : null; },
+  clickAt: function (x, y) { return (typeof cpClickAtPx === 'function') ? cpClickAtPx(x, y) : null; },
+  doCockpitAction: function (name) { return (typeof performCockpitAction === 'function') ? performCockpitAction(name) : false; },
+  cockpitTick: function (dt) { if (typeof updateCockpit3D === 'function') { updateCockpit3D(dt || 0.033); } return true; },
+  audioProbe: function () {
+    if (typeof initAudio === 'function' && AC === null) { try { initAudio(); } catch (e0) { } }
+    if (typeof audio !== 'undefined' && audio && audio.horn) {
+      try { if (audio.horn.g.gain.value !== undefined) { return { ready: !!AC, horn: true, gain: Math.round(audio.horn.g.gain.value * 10000) / 10000, o1: Math.round(audio.horn.o1.frequency.value), o2: Math.round(audio.horn.o2.frequency.value), state: AC ? AC.state : '' }; } } catch (e1) { }
+    }
+    return { ready: !!(typeof AC !== 'undefined' && AC), horn: !!(typeof audio !== 'undefined' && audio && audio.horn), gain: null, state: (typeof AC !== 'undefined' && AC) ? AC.state : '' };
+  },
   sprayProbe: function () {
     var P = A3.spray; if (!P) { return []; }
     var out = [];
     for (var i = 0; i < P.n && out.length < 10; i++) { if (P.life[i] > 0) { out.push({ i: i, x: P.px[i], y: P.py[i], z: P.pz[i], vy: P.vy[i], life: P.life[i], kind: P.kind[i] }); } }
     return out;
   },
-  RND: RND, A3: A3, W3: W3, DOM3: DOM3, R3: R3
+  RND: RND, A3: A3, W3: W3, DOM3: DOM3, R3: R3, CP: CP
 };
 
 function boot() {
