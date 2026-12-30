@@ -89,7 +89,7 @@ function buildHudDOM() {
   var cp = elC('div', 'cockpit hidden', body, 'cockpit');
   DOM3.el.cockpit = cp;
   // offscreen canvas that drawNavMap() paints into; updateCockpit3D() composites it into the 3D nav screen texture
-  DOM3.nav = mkCv(300, 240).c;
+  DOM3.nav = mkCv(600, 480).c;   // round 15: 2x nav map source (drawn in 300x240 design coords, scaled 2x)
 
   // round 11: hood-view wiper bars (only shown in the bonnet camera while it rains)
   var hw = elC('div', '', body, 'hoodWipers'); hw.style.display = 'none';
@@ -196,6 +196,7 @@ function mapPalette(night, nav) {
 
 function drawMapCanvas(cv, R, night, nav) {
   var g = cv.getContext('2d'), W = cv.width, H = cv.height, c = S.car;
+  if (nav && W === 600 && H === 480) { g.setTransform(2, 0, 0, 2, 0, 0); W = 300; H = 240; } else { g.setTransform(1, 0, 0, 1, 0, 0); }
   var pal = mapPalette(night, nav);
   g.clearRect(0, 0, W, H);
   g.fillStyle = pal.bg; g.fillRect(0, 0, W, H);

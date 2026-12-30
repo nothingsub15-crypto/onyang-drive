@@ -62,6 +62,157 @@ function buildSkyAndLights(renderer, scene) {
   A3.sunHalo = halo; A3.haloMat = haloMat;
 
   // distant hills tint (day/night colour swap in applySky)
+  // round 15: GLSL FBM cloud sky dome (procedural layered clouds, slow realtime drift, sun-side golden scatter, stars)
+  buildSkyDome(scene);
+}
+
+/* ---------- round 15: procedural FBM cloud sky dome ---------- */
+function buildSkyDome(scene) {
+  var geo = new THREE.SphereGeometry(1500, 48, 24);
+  var mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 }, uPhase: { value: 0 }, uRain: { value: 0 },
+      uSunDir: { value: new THREE.Vector3(0.3, 0.3, 0.9).normalize() }, uMoonDir: { value: new THREE.Vector3(-0.5, 0.6, -0.3).normalize() },
+      uZenith: { value: new THREE.Color(0x17509e) }, uHorizon: { value: new THREE.Color(0xc9d8e2) },
+      uHaze: { value: new THREE.Color(0xeef4f7) }, uGround: { value: new THREE.Color(0x7b7d6e) },
+      uSunCol: { value: new THREE.Color(0xfff0d0) }, uCloudLit: { value: new THREE.Color(0xffffff) },
+      uCloudShade: { value: new THREE.Color(0x8fa3bc) }, uCloudRim: { value: new THREE.Color(0xfff2d8) },
+      uCoverage: { value: 0.52 }, uSunDisc: { value: 1.0 }, uMoonAmt: { value: 0.0 }
+    },
+    side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
+    vertexShader: [
+      'varying vec3 vDir;',
+      'void main() {',
+      '  vDir = position;',
+      '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+      '}'
+    ].join('\n'),
+    fragmentShader: [
+      'uniform float uTime; uniform float uPhase; uniform float uRain;',
+      'uniform vec3 uSunDir; uniform vec3 uMoonDir;',
+      'uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uHaze; uniform vec3 uGround;',
+      'uniform vec3 uSunCol; uniform vec3 uCloudLit; uniform vec3 uCloudShade; uniform vec3 uCloudRim;',
+      'uniform float uCoverage; uniform float uSunDisc; uniform float uMoonAmt;',
+      'varying vec3 vDir;',
+      'float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }',
+      'float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);',
+      '  float a = h21(i), b = h21(i + vec2(1.0, 0.0)), c = h21(i + vec2(0.0, 1.0)), d = h21(i + vec2(1.0, 1.0));',
+      '  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y); }',
+      'float fbm3(vec2 p){ float s = 0.0, a = 0.5; mat2 m = mat2(1.6, 1.2, -1.2, 1.6);',
+      '  for (int i = 0; i < 4; i++) { s += a * vn(p); p = m * p + vec2(3.1, 1.7); a *= 0.52; } return s * 1.04; }',
+      'void main() {',
+      '  vec3 d = normalize(vDir);',
+      '  float h = d.y;',
+      '  vec3 col = uGround;',
+      '  if (h > -0.02) {',
+      '    float skyT = pow(clamp(h, 0.0, 1.0), 0.50);',
+      '    vec3 sky = mix(uHorizon, uZenith, skyT);',
+      '    sky = mix(uHaze, sky, smoothstep(0.0, 0.07, h));',
+      '    float sd = max(dot(d, uSunDir), 0.0);',
+      '    float disc = pow(sd, 1400.0) * 3.0 + pow(sd, 80.0) * 0.42 + pow(sd, 5.0) * 0.20;',
+      '    sky += uSunCol * disc * uSunDisc;',
+      '    float md = max(dot(d, uMoonDir), 0.0);',
+      '    sky += vec3(0.80, 0.86, 1.0) * (smoothstep(0.9993, 0.99965, md) * 1.3 + pow(md, 220.0) * 0.30 + pow(md, 14.0) * 0.07) * uMoonAmt;',
+      '    // cloud layer: perspective projection onto a curved ceiling, two drifting fbm layers',
+      '    float ch = max(h, 0.0) * 0.85 + 0.55;',
+      '    vec2 cuv = d.xz / ch * 4.2;',
+      '    vec2 wind = vec2(uTime * 0.018, uTime * 0.0075) * (1.0 + uRain * 1.7);',
+      '    vec2 bp = cuv + wind;',
+      '    float base = fbm3(bp) + 0.22 * (vn(bp * 3.1 - wind * 2.0 + 7.3) - 0.5);',
+      '    float dens = smoothstep(1.0 - uCoverage - 0.03, 1.0 - uCoverage + 0.11, base);',
+      '    dens *= smoothstep(0.0, 0.055, h);',
+      '    // lighting: noise slope toward the sun gives lit cloud edges / shaded bodies',
+      '    float toward = vn(bp + uSunDir.xz * 0.30) + 0.22 * vn(bp * 3.1 + 1.3);',
+      '    float lit = clamp((toward - base) * 2.6 + 0.52, 0.0, 1.0);',
+      '    vec3 ccol = mix(uCloudShade, uCloudLit, lit);',
+      '    ccol = mix(ccol, uCloudShade * 0.80, smoothstep(0.30, 0.75, base) * (1.0 - lit) * 0.60);',
+      '    ccol = mix(ccol, uCloudRim, pow(sd, 3.5) * 0.62 * uSunDisc * (0.35 + 0.65 * dens));',
+      '    // stars (night only, clear gaps in the cloud deck)',
+      '    if (uMoonAmt > 0.5) {',
+      '      vec2 sp = vec2(atan(d.z, d.x), asin(clamp(h, -1.0, 1.0))) * 95.0;',
+      '      vec2 ci = floor(sp); vec2 cf = fract(sp) - 0.5;',
+      '      float rnd = h21(ci);',
+      '      float star = smoothstep(0.42, 0.0, length(cf + (vec2(h21(ci + 1.3), h21(ci + 2.7)) - 0.5) * 0.7));',
+      '      star *= step(0.992, rnd) * (0.55 + 0.45 * sin(uTime * 1.3 + rnd * 210.0));',
+      '      sky += vec3(0.85, 0.90, 1.0) * star * (1.0 - dens) * smoothstep(0.03, 0.30, h) * uMoonAmt;',
+      '    }',
+      '    col = mix(sky, ccol, dens * 0.93);',
+      '  }',
+      '  gl_FragColor = vec4(col, 1.0);',
+      '  #include <tonemapping_fragment>',
+      '  #include <colorspace_fragment>',
+      '}'
+    ].join('\n')
+  });
+  var mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -1000;
+  mesh.name = 'skyDome';
+  scene.add(mesh);
+  A3.skyDome = mesh;
+}
+function updateSkyDomeUniforms(phase, rain) {
+  if (!A3.skyDome) { return; }
+  var u = A3.skyDome.material.uniforms;
+  u.uPhase.value = phase; u.uRain.value = rain ? 1 : 0;
+  u.uMoonDir.value.copy(moonDir3());
+  var sdir = phase === 2 ? moonDir3() : (phase === 1 ? duskDir3() : sunDir3());
+  u.uSunDir.value.copy(sdir);
+  function setC(name, hex) { u[name].value.setHex(hex); }
+  if (phase === 2) {
+    setC('uZenith', 0x03060f); setC('uHorizon', 0x1d2b45); setC('uHaze', 0x2a3856); setC('uGround', 0x0b0d12);
+    setC('uSunCol', 0xcdd8f0); setC('uCloudLit', 0x33425f); setC('uCloudShade', 0x0a111e); setC('uCloudRim', 0x5d7099);
+    u.uCoverage.value = 0.46; u.uSunDisc.value = 0.0; u.uMoonAmt.value = 1.0;
+  } else if (phase === 1) {
+    setC('uZenith', 0x1b2c54); setC('uHorizon', 0xeba068); setC('uHaze', 0xffb071); setC('uGround', 0x4a3c36);
+    setC('uSunCol', 0xffd9a0); setC('uCloudLit', 0xffb878); setC('uCloudShade', 0x6a4a6a); setC('uCloudRim', 0xff8a4e);
+    u.uCoverage.value = 0.55; u.uSunDisc.value = 1.0; u.uMoonAmt.value = 0.0;
+  } else {
+    setC('uZenith', 0x062b70); setC('uHorizon', 0x9fc0dc); setC('uHaze', 0xcfe0ec); setC('uGround', 0x7b7d6e);
+    setC('uSunCol', 0xfff0d0); setC('uCloudLit', 0xffffff); setC('uCloudShade', 0x7f95b2); setC('uCloudRim', 0xfff0cc);
+    u.uCoverage.value = 0.52; u.uSunDisc.value = 1.0; u.uMoonAmt.value = 0.0;
+  }
+  if (rain) {
+    var dark = phase === 2 ? 0.42 : (phase === 1 ? 0.75 : 1.0);
+    function mixC(name, hex) { var c = new THREE.Color(hex).multiplyScalar(dark); u[name].value.lerp(c, 0.78); }
+    mixC('uZenith', 0x5f6c79); mixC('uHorizon', 0x8f9aa4); mixC('uHaze', 0xa7b0b8); mixC('uGround', 0x4e555a);
+    mixC('uSunCol', 0xb8c2cc); mixC('uCloudLit', 0x7d858d); mixC('uCloudShade', 0x3d444c); mixC('uCloudRim', 0x9aa2a9);
+    u.uCoverage.value = 0.86; u.uSunDisc.value = 0.10; u.uMoonAmt.value = phase === 2 ? 0.35 : 0.0;
+  }
+}
+
+/* round 15: soft volumetric headlight beam cone — additive shader that fades with view angle, length and a smooth
+   radial falloff (no hard triangle cut-off like the old cone uv texture) */
+function makeHeadConeMaterial() {
+  var m = new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Color(0xfff0d0) }, uOpacity: { value: 0.26 }, uLen: { value: 14.0 } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+    vertexShader: [
+      'varying vec3 vLocal; varying vec3 vNrm; varying vec3 vViewDir;',
+      'void main() {',
+      '  vLocal = position;',
+      '  vNrm = normalize(normalMatrix * normal);',
+      '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+      '  vViewDir = normalize(-mv.xyz);',
+      '  gl_Position = projectionMatrix * mv;',
+      '}'
+    ].join('\n'),
+    fragmentShader: [
+      'uniform vec3 uColor; uniform float uOpacity; uniform float uLen;',
+      'varying vec3 vLocal; varying vec3 vNrm; varying vec3 vViewDir;',
+      'void main() {',
+      '  float t = clamp(-vLocal.z / uLen, 0.0, 1.0);',
+      '  float face = abs(dot(normalize(vNrm), normalize(vViewDir)));',
+      '  float soft = pow(face, 1.7);',
+      '  float lengthFade = smoothstep(0.0, 0.10, t) * pow(1.0 - t, 1.35);',
+      '  float hotCore = smoothstep(0.65, 1.0, face) * (1.0 - smoothstep(0.0, 0.42, t)) * 0.45;',
+      '  float a = (soft * 0.80 + hotCore) * lengthFade * uOpacity;',
+      '  gl_FragColor = vec4(uColor, clamp(a, 0.0, 0.85));',
+      '}'
+    ].join('\n')
+  });
+  m.toneMapped = false;
+  return m;
 }
 
 /* ---------- the player's white SUV (4.63 x 1.87 x 1.66 m, no logos) ---------- */
@@ -808,8 +959,7 @@ function buildCarSUV(scene) {
     carG.add(gs); A3.headGlow.push(gs);
     var cg = new THREE.ConeGeometry(2.6, 14, 16, 1, true);
     cg.translate(0, -7, 0); cg.rotateX(Math.PI / 2);
-    var cm = new THREE.MeshBasicMaterial({ map: coneTex, transparent: true, opacity: 0.36, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
-    cm.toneMapped = false;
+    var cm = makeHeadConeMaterial();
     var cone = new THREE.Mesh(cg, cm);
     cone.position.set(hs2 * 0.67, 0.835, -2.27);
     cone.rotation.x = -0.045;
@@ -1325,8 +1475,7 @@ function buildCarSedan(scene) {
     carG.add(gs); headGlow.push(gs);
     var cg = new THREE.ConeGeometry(2.5, 14, 16, 1, true);
     cg.translate(0, -7, 0); cg.rotateX(Math.PI / 2);
-    var cm = new THREE.MeshBasicMaterial({ map: coneTex, transparent: true, opacity: 0.36, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
-    cm.toneMapped = false;
+    var cm = makeHeadConeMaterial();
     var cone = new THREE.Mesh(cg, cm);
     cone.position.set(hs2 * 0.57, 0.745, -2.35);
     cone.rotation.x = -0.045;

@@ -21,47 +21,132 @@ function hexA(hex, a) {
 }
 
 /* ---------- ground textures ---------- */
+var _TEX_ASPHALT = null, _ASPHALT_NR = null;
 function texAsphalt() {
-  var k = mkCv(256, 256), g = k.g;
-  g.fillStyle = '#d6d6d9'; g.fillRect(0, 0, 256, 256);
-  // broad, faint tonal patches (worn pale areas / oil-dark patches) — wrapped so the 6 m tile stays seamless
-  for (var p2 = 0; p2 < 14; p2++) {
-    var px = rnd1(p2 * 4.31 + 0.7) * 256, py = rnd1(p2 * 6.77 + 2.1) * 256;
-    var pr = 24 + rnd1(p2 * 2.9) * 38, pv = rnd1(p2 * 8.1) < 0.5 ? 255 : 14;
+  if (_TEX_ASPHALT) { return _TEX_ASPHALT; }
+  // round 15: 512 px tile = 6 m — coarse aggregate + sand grain, branching cracks, tar-sealed seams, oil stains,
+  // rectangular resurfacing patch joints; a normal + roughness map is baked from it by texAsphaltMaps()
+  var S = 512, k = mkCv(S, S), g = k.g;
+  g.fillStyle = '#d4d4d8'; g.fillRect(0, 0, S, S);
+  function wrap(x, y, r, fn) {
+    for (var wx = -S; wx <= S; wx += S) { for (var wy = -S; wy <= S; wy += S) { if (x + wx + r > 0 && x + wx - r < S && y + wy + r > 0 && y + wy - r < S) { fn(x + wx, y + wy); } } }
+  }
+  // broad tonal patches (worn pale areas / oil-dark patches) — wrapped so the 6 m tile stays seamless
+  for (var p2 = 0; p2 < 22; p2++) {
+    var px = rnd1(p2 * 4.31 + 0.7) * S, py = rnd1(p2 * 6.77 + 2.1) * S;
+    var pr = 36 + rnd1(p2 * 2.9) * 78, pv = rnd1(p2 * 8.1) < 0.55 ? 255 : 14;
     var pa = 0.03 + rnd1(p2 * 3.7) * 0.05;
-    for (var wx = -256; wx <= 256; wx += 256) {
-      for (var wy = -256; wy <= 256; wy += 256) {
-        var rgp = g.createRadialGradient(px + wx, py + wy, 0, px + wx, py + wy, pr);
-        rgp.addColorStop(0, 'rgba(' + pv + ',' + pv + ',' + pv + ',' + pa.toFixed(3) + ')');
-        rgp.addColorStop(1, 'rgba(' + pv + ',' + pv + ',' + pv + ',0)');
-        g.fillStyle = rgp; g.fillRect(px + wx - pr, py + wy - pr, pr * 2, pr * 2);
-      }
-    }
+    wrap(px, py, pr, function (cx, cy) {
+      var rgp = g.createRadialGradient(cx, cy, 0, cx, cy, pr);
+      rgp.addColorStop(0, 'rgba(' + pv + ',' + pv + ',' + pv + ',' + pa.toFixed(3) + ')');
+      rgp.addColorStop(1, 'rgba(' + pv + ',' + pv + ',' + pv + ',0)');
+      g.fillStyle = rgp; g.fillRect(cx - pr, cy - pr, pr * 2, pr * 2);
+    });
+  }
+  // rectangular resurfacing patch joints (subtle darker rectangle with sealed edge)
+  for (var rp = 0; rp < 3; rp++) {
+    var rw = 90 + rnd1(rp * 3.1 + 5) * 130, rh = 60 + rnd1(rp * 7.3 + 2) * 90;
+    var rx = rnd1(rp * 5.7 + 1) * (S - rw), ry = rnd1(rp * 2.9 + 8) * (S - rh);
+    g.fillStyle = rnd1(rp * 4.1) < 0.5 ? 'rgba(20,20,24,0.055)' : 'rgba(255,255,255,0.045)';
+    g.fillRect(rx, ry, rw, rh);
+    g.strokeStyle = 'rgba(18,18,22,0.18)'; g.lineWidth = 2;
+    g.strokeRect(rx + 1, ry + 1, rw - 2, rh - 2);
+    g.strokeStyle = 'rgba(255,255,255,0.08)'; g.lineWidth = 1;
+    g.strokeRect(rx + 3, ry + 3, rw - 4, rh - 4);
   }
   // coarse aggregate chips (visible near the camera, blur into grain with distance mips)
-  for (var i = 0; i < 2800; i++) {
-    var x = rnd1(i * 3.1) * 256, y = rnd1(i * 7.7 + 5) * 256, s = 1.1 + rnd1(i * 1.3) * 2.1;
+  for (var i = 0; i < 9500; i++) {
+    var x = rnd1(i * 3.1) * S, y = rnd1(i * 7.7 + 5) * S, s = 1.2 + rnd1(i * 1.3) * 2.6;
     var v = rnd1(i * 9.9);
-    var c = v < 0.52 ? 255 : 16;
-    g.fillStyle = 'rgba(' + c + ',' + c + ',' + c + ',' + (0.05 + rnd1(i) * 0.12) + ')';
+    var c = v < 0.50 ? 255 : (v < 0.86 ? 16 : 205);
+    g.fillStyle = 'rgba(' + c + ',' + c + ',' + c + ',' + (0.025 + rnd1(i) * 0.075).toFixed(3) + ')';
     g.fillRect(x, y, s, s * (0.7 + rnd1(i * 2.2) * 0.6));
   }
   // fine sand grain
-  for (var i2 = 0; i2 < 9000; i2++) {
-    var x2 = rnd1(i2 * 3.7 + 1.1) * 256, y2 = rnd1(i2 * 7.3 + 9) * 256, s2 = 0.6 + rnd1(i2 * 1.7) * 1.3;
+  for (var i2 = 0; i2 < 24000; i2++) {
+    var x2 = rnd1(i2 * 3.7 + 1.1) * S, y2 = rnd1(i2 * 7.3 + 9) * S, s2 = 0.7 + rnd1(i2 * 1.7) * 1.4;
     var c2 = rnd1(i2 * 9.1) < 0.5 ? 255 : 22;
-    g.fillStyle = 'rgba(' + c2 + ',' + c2 + ',' + c2 + ',' + (0.04 + rnd1(i2) * 0.10) + ')';
+    g.fillStyle = 'rgba(' + c2 + ',' + c2 + ',' + c2 + ',' + (0.025 + rnd1(i2) * 0.065).toFixed(3) + ')';
     g.fillRect(x2, y2, s2, s2);
   }
-  // faint long cracks and tar-sealed seams
-  for (var j = 0; j < 7; j++) {
-    g.strokeStyle = j < 5 ? 'rgba(24,24,28,0.12)' : 'rgba(24,24,28,0.20)'; g.lineWidth = j < 5 ? 1 : 1.8;
-    g.beginPath(); var x0 = rnd1(j * 5.3) * 256, y0 = rnd1(j * 2.9) * 256; g.moveTo(x0, y0);
-    for (var q = 0; q < 6; q++) { x0 += (rnd1(j + q) - 0.5) * 40; y0 += 14 + rnd1(j * q + 3) * 18; g.lineTo(x0, y0); }
+  // branching cracks
+  function crack(x0, y0, len, seed, lw, alpha) {
+    g.strokeStyle = 'rgba(22,22,26,' + alpha.toFixed(3) + ')'; g.lineWidth = lw;
+    g.beginPath(); g.moveTo(x0, y0);
+    var x = x0, y = y0, ang = rnd1(seed * 1.7) * 6.283;
+    for (var q = 0; q < 14; q++) {
+      ang += (rnd1(seed + q * 2.3) - 0.5) * 1.1;
+      x += Math.cos(ang) * len / 14; y += Math.sin(ang) * len / 14;
+      g.lineTo(x, y);
+      if (q === 5 || q === 9) {
+        var ba = ang + (rnd1(seed + q) < 0.5 ? 0.9 : -0.9), bx = x, by = y;
+        g.lineTo(bx + Math.cos(ba) * len * 0.28, by + Math.sin(ba) * len * 0.28);
+        g.moveTo(x, y);
+      }
+    }
     g.stroke();
-    if (j >= 5) { g.strokeStyle = 'rgba(255,255,255,0.10)'; g.lineWidth = 1; g.stroke(); }
   }
-  var t = cvTex(k.c, true, true); t.anisotropy = 8; return t;
+  for (var j = 0; j < 9; j++) { crack(rnd1(j * 5.3) * S, rnd1(j * 2.9 + 4) * S, 70 + rnd1(j * 3.1) * 110, j * 7.9 + 1.3, 1.1 + rnd1(j) * 0.8, 0.09 + rnd1(j * 1.3) * 0.07); }
+  // tar-sealed seams (wide dark ribbon with a faint glossy highlight along one edge)
+  for (var ts = 0; ts < 2; ts++) {
+    g.strokeStyle = 'rgba(14,14,18,0.22)'; g.lineWidth = 4.5; g.lineCap = 'round';
+    g.beginPath(); var tx = rnd1(ts * 4.7 + 2) * S, ty = rnd1(ts * 6.1 + 7) * S; g.moveTo(tx, ty);
+    for (var q2 = 0; q2 < 7; q2++) { tx += (rnd1(ts + q2 * 1.7) - 0.35) * 60; ty += (rnd1(ts * 3 + q2 * 2.1) - 0.3) * 58; g.lineTo(tx, ty); }
+    g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,0.10)'; g.lineWidth = 1.1; g.stroke();
+  }
+  var t = cvTex(k.c, true, true); t.anisotropy = 16; _TEX_ASPHALT = t; return t;
+}
+/* normal + roughness maps baked from the asphalt canvas (aggregate bumps + cracks), 512 px wrapped */
+function texAsphaltMaps(canvas) {
+  if (_ASPHALT_NR) { return _ASPHALT_NR; }
+  var S = 512, tmp = mkCv(S, S), tg = tmp.g;
+  tg.drawImage(canvas, 0, 0, S, S);
+  var img = tg.getImageData(0, 0, S, S).data;
+  var lum = new Float32Array(S * S), lumAvg = 0;
+  for (var i = 0; i < S * S; i++) {
+    lum[i] = (0.299 * img[i * 4] + 0.587 * img[i * 4 + 1] + 0.114 * img[i * 4 + 2]) / 255;
+    lumAvg += lum[i];
+  }
+  lumAvg /= S * S;
+  // fine aggregate height field (tileable value noise, independent from the broad tonal patches so the relief stays a
+  // fine grain instead of lifting cracks / patches into cobblestones)
+  function hshb(ix, iy, seed) { var v = Math.sin((ix * 127.1 + iy * 311.7 + seed * 74.7) * 1.37) * 43758.5453; return v - Math.floor(v); }
+  function vnT(x, y, per, seed) {
+    var xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    function h(a, b) { a = ((a % per) + per) % per; b = ((b % per) + per) % per; return hshb(a, b, seed); }
+    var n00 = h(xi, yi), n10 = h(xi + 1, yi), n01 = h(xi, yi + 1), n11 = h(xi + 1, yi + 1);
+    return (n00 + (n10 - n00) * sx) * (1 - sy) + (n01 + (n11 - n01) * sx) * sy;
+  }
+  var hgt = new Float32Array(S * S);
+  for (var yh = 0; yh < S; yh++) {
+    for (var xh = 0; xh < S; xh++) {
+      var uh = xh / S, vh = yh / S;
+      hgt[yh * S + xh] = 0.55 * vnT(uh * 230, vh * 230, 230, 1.3) + 0.30 * vnT(uh * 86, vh * 86, 86, 5.7) + 0.15 * vnT(uh * 24, vh * 24, 24, 9.1);
+    }
+  }
+  var nk = mkCv(S, S), ng = nk.g, nimg = ng.createImageData(S, S), nd = nimg.data;
+  var rk = mkCv(S, S), rg = rk.g, rimg = rg.createImageData(S, S), rd = rimg.data;
+  function H(x, y) { x = (x + S) % S; y = (y + S) % S; return hgt[y * S + x]; }
+  for (var y = 0; y < S; y++) {
+    for (var x = 0; x < S; x++) {
+      var i2 = y * S + x;
+      var gx = (H(x + 1, y - 1) + 2 * H(x + 1, y) + H(x + 1, y + 1)) - (H(x - 1, y - 1) + 2 * H(x - 1, y) + H(x - 1, y + 1));
+      var gy = (H(x - 1, y + 1) + 2 * H(x, y + 1) + H(x + 1, y + 1)) - (H(x - 1, y - 1) + 2 * H(x, y - 1) + H(x + 1, y - 1));
+      var nx = -gx * 1.1, ny = gy * 1.1, nz = 1;
+      var il = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+      nd[i2 * 4] = Math.round((nx * il * 0.5 + 0.5) * 255); nd[i2 * 4 + 1] = Math.round((ny * il * 0.5 + 0.5) * 255); nd[i2 * 4 + 2] = Math.round((nz * il * 0.5 + 0.5) * 255); nd[i2 * 4 + 3] = 255;
+      // roughness: aggregate high points slightly smoother than dark pores -> 0.94 .. 0.72, with a little local noise
+      var rv = 0.86 + (lum[i2] - lumAvg) * 0.55 + (rnd1(i2 * 0.37 + 3.1) - 0.5) * 0.05;
+      var r8 = Math.round(Math.max(0.62, Math.min(0.97, rv)) * 255);
+      rd[i2 * 4] = r8; rd[i2 * 4 + 1] = r8; rd[i2 * 4 + 2] = r8; rd[i2 * 4 + 3] = 255;
+    }
+  }
+  ng.putImageData(nimg, 0, 0); rg.putImageData(rimg, 0, 0);
+  var nt = new THREE.CanvasTexture(nk.c); nt.wrapS = nt.wrapT = THREE.RepeatWrapping; nt.anisotropy = 8;
+  var rt = new THREE.CanvasTexture(rk.c); rt.wrapS = rt.wrapT = THREE.RepeatWrapping; rt.anisotropy = 8;
+  _ASPHALT_NR = { nrm: nt, rgh: rt };
+  return _ASPHALT_NR;
 }
 /* cast-iron manhole cover, round (alpha outside the disc) — used as an InstancedMesh on the carriageway */
 var _TEX_MANHOLE = null;
@@ -145,56 +230,169 @@ function texDrain() {
   g.strokeStyle = '#6c7074'; g.lineWidth = 3; g.strokeRect(1.5, 1.5, 61, 45);
   return cvTex(k.c, true, false);
 }
-/* leaf-cluster card atlas (2x2 variants of dense small-leaf clumps, white so vertex colour tints them);
-   round 5: a solid overlapping leaf mass with a ragged leafy rim (was a sparse stipple of leaves that showed the core blob through) */
+/* ROUND 15 — species leaf/blossom/needle cluster atlas (1024x1024 = 4 species rows x 4 variants, 256 px tiles).
+   Everything is painted in bright grey/white so the per-vertex colour tints it. Row 0 = broadleaf clump,
+   row 1 = ginkgo fan-leaf spray, row 2 = cherry blossom spray, row 3 = pine needle tuft. Alpha-cut keeps the
+   ragged leafy silhouette so clumps hug the branch tips instead of reading as floating squares. */
 var _TEX_LEAF = null;
-function texLeafCard() {
+function texLeafAtlas() {
   if (_TEX_LEAF) { return _TEX_LEAF; }
-  var S = 256, k = mkCv(S, S), g = k.g;
+  var S = 1024, k = mkCv(S, S), g = k.g;
   g.clearRect(0, 0, S, S);
-  for (var q = 0; q < 4; q++) {
-    var ox = (q % 2) * 128, oy = Math.floor(q / 2) * 128, cx = ox + 64, cy = oy + 64;
-    // a few dark twigs through the middle (seen in the gaps between leaves)
-    g.strokeStyle = 'rgba(120,120,120,0.9)'; g.lineWidth = 1.6;
-    for (var tw = 0; tw < 4; tw++) {
-      var ta = tw * 1.57 + rnd1(q * 7.7 + tw * 2.1) * 1.0, tl = 30 + rnd1(q * 3.1 + tw) * 16;
+
+  function twigs(cx, cy, seed, n, len0, len1) {
+    g.strokeStyle = 'rgb(96,96,96)'; g.lineCap = 'round';
+    for (var tw = 0; tw < n; tw++) {
+      var ta = tw * 6.283 / n + rnd1(seed * 7.7 + tw * 2.1) * 1.1, tl = len0 + rnd1(seed * 3.1 + tw) * (len1 - len0);
+      g.lineWidth = 3.2 + rnd1(seed + tw * 1.3) * 1.8;
       g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + Math.cos(ta) * tl, cy + Math.sin(ta) * tl); g.stroke();
-    }
-    // dense inner leaf mass: 310 overlapping elliptical leaves fill the core ellipse almost solid
-    for (var i = 0; i < 310; i++) {
-      var an = rnd1(q * 31.7 + i * 3.13) * 6.283;
-      var rd = Math.pow(rnd1(q * 17.3 + i * 5.7), 0.42) * 45;
-      var lx = cx + Math.cos(an) * rd, ly = cy + Math.sin(an) * rd * 0.94;
-      var rot = rnd1(q * 7.1 + i * 2.7) * 3.14;
-      var lw = 3.2 + rnd1(q * 3.3 + i * 8.1) * 2.6, lh = 2.0 + rnd1(q * 9.9 + i) * 1.5;
-      var br = 206 + Math.floor(rnd1(q * 5.5 + i * 1.9) * 49 - (ly - cy) * 0.22);
-      if (br > 255) { br = 255; } if (br < 168) { br = 168; }
-      g.save(); g.translate(lx, ly); g.rotate(rot);
-      g.fillStyle = 'rgb(' + br + ',' + br + ',' + br + ')';
-      g.beginPath(); g.ellipse(0, 0, lw, lh, 0, 0, 6.283); g.fill();
-      g.restore();
-    }
-    // ragged leafy rim: leaves poking out past the core ellipse
-    for (var r2 = 0; r2 < 95; r2++) {
-      var ra = rnd1(q * 23.1 + r2 * 4.71) * 6.283;
-      var rr2 = 42 + rnd1(q * 13.3 + r2 * 2.9) * 13;
-      var rx2 = cx + Math.cos(ra) * rr2, ry2 = cy + Math.sin(ra) * rr2 * 0.94;
-      var rot2 = ra + (rnd1(q * 5.9 + r2 * 3.3) - 0.5) * 1.9;
-      var lw2 = 3.0 + rnd1(q * 4.1 + r2 * 6.7) * 2.4, lh2 = 1.8 + rnd1(q * 8.3 + r2 * 1.7) * 1.3;
-      var br2 = 212 + Math.floor(rnd1(q * 6.7 + r2 * 2.3) * 43);
-      g.save(); g.translate(rx2, ry2); g.rotate(rot2);
-      g.fillStyle = 'rgb(' + br2 + ',' + br2 + ',' + br2 + ')';
-      g.beginPath(); g.ellipse(0, 0, lw2, lh2, 0, 0, 6.283); g.fill();
-      g.restore();
-    }
-    // a few darker gaps inside the mass for depth
-    for (var gd = 0; gd < 16; gd++) {
-      var ga = rnd1(q * 13.1 + gd * 4.7) * 6.283, gr2 = rnd1(q * 7.7 + gd * 2.1) * 38;
-      g.fillStyle = 'rgba(118,118,118,0.75)';
-      g.beginPath(); g.ellipse(cx + Math.cos(ga) * gr2, cy + Math.sin(ga) * gr2 * 0.94, 3.6, 2.2, ga, 0, 6.283); g.fill();
+      // one side twig
+      var ba = ta + (rnd1(seed * 5.3 + tw) - 0.5) * 1.2, bl = tl * 0.55;
+      g.lineWidth = 2.2;
+      g.beginPath(); g.moveTo(cx + Math.cos(ta) * tl * 0.55, cy + Math.sin(ta) * tl * 0.55); g.lineTo(cx + Math.cos(ta) * tl * 0.55 + Math.cos(ba) * bl, cy + Math.sin(ta) * tl * 0.55 + Math.sin(ba) * bl); g.stroke();
     }
   }
-  var t = cvTex(k.c, true, false); t.anisotropy = 8; _TEX_LEAF = t; return t;
+  function gv(v) { v = Math.round(v); if (v < 0) { v = 0; } if (v > 255) { v = 255; } return 'rgb(' + v + ',' + v + ',' + v + ')'; }
+
+  for (var sp = 0; sp < 4; sp++) {
+    for (var vq = 0; vq < 4; vq++) {
+      var ox = vq * 256, oy = sp * 256, cx = ox + 128, cy = oy + 128;
+      var seed = sp * 17.3 + vq * 5.7 + 2.1;
+      g.save();
+      g.beginPath(); g.rect(ox, oy, 256, 256); g.clip();
+      g.translate(cx, cy);
+
+      if (sp === 0) {
+        /* ---- broadleaf clump: dense overlapping pointed oval leaves, ragged rim ---- */
+        twigs(0, 0, seed, 4, 55, 92);
+        for (var i = 0; i < 150; i++) {
+          var an = rnd1(seed * 31.7 + i * 3.13) * 6.283;
+          var rd = Math.pow(rnd1(seed * 17.3 + i * 5.7), 0.52) * 96;
+          var lx = Math.cos(an) * rd, ly = Math.sin(an) * rd * 0.96;
+          var rot = an + (rnd1(seed * 7.1 + i * 2.7) - 0.5) * 1.5;
+          var lw = 11 + rnd1(seed * 3.3 + i * 8.1) * 9, lh = 4.6 + rnd1(seed * 9.9 + i) * 3.0;
+          var br = 172 + rnd1(seed * 5.5 + i * 1.9) * 78 - ly * 0.30;
+          g.save(); g.translate(lx, ly); g.rotate(rot);
+          g.fillStyle = gv(br);
+          g.beginPath(); g.moveTo(-lw, 0); g.quadraticCurveTo(0, -lh * 1.9, lw, 0); g.quadraticCurveTo(0, lh * 1.9, -lw, 0); g.fill();
+          // midrib
+          g.strokeStyle = gv(br * 0.72); g.lineWidth = 1.0; g.beginPath(); g.moveTo(-lw * 0.85, 0); g.lineTo(lw * 0.85, 0); g.stroke();
+          g.restore();
+        }
+        // outer ragged ring
+        for (var r2 = 0; r2 < 62; r2++) {
+          var ra = rnd1(seed * 23.1 + r2 * 4.71) * 6.283;
+          var rr2 = 84 + rnd1(seed * 13.3 + r2 * 2.9) * 34;
+          var rlx = Math.cos(ra) * rr2, rly = Math.sin(ra) * rr2 * 0.96;
+          var rot2 = ra + (rnd1(seed * 5.9 + r2 * 3.3) - 0.5) * 1.6;
+          var rw = 10 + rnd1(seed * 4.1 + r2 * 6.7) * 8, rh = 4.2 + rnd1(seed * 8.3 + r2 * 1.7) * 2.6;
+          g.save(); g.translate(rlx, rly); g.rotate(rot2);
+          g.fillStyle = gv(206 + rnd1(seed * 6.7 + r2 * 2.3) * 49);
+          g.beginPath(); g.moveTo(-rw, 0); g.quadraticCurveTo(0, -rh * 1.9, rw, 0); g.quadraticCurveTo(0, rh * 1.9, -rw, 0); g.fill();
+          g.restore();
+        }
+      } else if (sp === 1) {
+        /* ---- ginkgo spray: fan-shaped leaves in two lobes with a central cleft ---- */
+        twigs(0, 0, seed, 5, 52, 96);
+        for (var gi = 0; gi < 86; gi++) {
+          var gan = rnd1(seed * 19.1 + gi * 3.7) * 6.283;
+          var grd = Math.pow(rnd1(seed * 11.3 + gi * 4.9), 0.55) * 100;
+          var gx = Math.cos(gan) * grd, gy = Math.sin(gan) * grd * 0.94;
+          var grot = gan + (rnd1(seed * 6.1 + gi * 2.3) - 0.5) * 1.7;
+          var fr = 15 + rnd1(seed * 3.9 + gi * 5.1) * 11;
+          var gbri = 204 + rnd1(seed * 8.7 + gi * 1.7) * 51 - gy * 0.22;
+          g.save(); g.translate(gx, gy); g.rotate(grot);
+          // stem
+          g.strokeStyle = gv(gbri * 0.72); g.lineWidth = 1.8; g.beginPath(); g.moveTo(-fr * 0.9, 0); g.lineTo(0, 0); g.stroke();
+          // two fan lobes with a narrow cleft
+          g.fillStyle = gv(gbri);
+          for (var side = -1; side <= 1; side += 2) {
+            var a0 = side * 0.07, a1 = side * 0.78;
+            g.beginPath(); g.moveTo(0, 0);
+            g.arc(0, 0, fr, Math.min(a0, a1), Math.max(a0, a1)); g.closePath(); g.fill();
+          }
+          // radial veins
+          g.strokeStyle = gv(gbri * 0.76); g.lineWidth = 0.9;
+          for (var vv = -3; vv <= 3; vv++) { if (vv === 0) { continue; } var va = vv * 0.20; g.beginPath(); g.moveTo(0, 0); g.lineTo(Math.cos(va) * fr * 0.9, Math.sin(va) * fr * 0.9); g.stroke(); }
+          g.restore();
+        }
+        for (var gr2 = 0; gr2 < 34; gr2++) {
+          var ga2 = rnd1(seed * 27.1 + gr2 * 4.3) * 6.283, gd2 = 86 + rnd1(seed * 12.7 + gr2 * 2.7) * 34;
+          var gx2 = Math.cos(ga2) * gd2, gy2 = Math.sin(ga2) * gd2 * 0.94, grot2 = ga2 + (rnd1(seed * 7.7 + gr2) - 0.5) * 1.5;
+          var fr2 = 14 + rnd1(seed * 4.7 + gr2 * 3.1) * 10, gb2 = 224 + rnd1(seed * 9.1 + gr2 * 2.3) * 31;
+          g.save(); g.translate(gx2, gy2); g.rotate(grot2); g.fillStyle = gv(gb2);
+          for (var sd2 = -1; sd2 <= 1; sd2 += 2) { var b0 = sd2 * 0.07, b1 = sd2 * 0.78; g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, fr2, Math.min(b0, b1), Math.max(b0, b1)); g.closePath(); g.fill(); }
+          g.restore();
+        }
+      } else if (sp === 2) {
+        /* ---- cherry blossom spray: 5-petal flowers + buds + a few bronze-tinged leaves ---- */
+        twigs(0, 0, seed, 5, 58, 98);
+        // sparse leaves underneath
+        for (var li = 0; li < 26; li++) {
+          var lan = rnd1(seed * 13.7 + li * 3.1) * 6.283, lrd = Math.pow(rnd1(seed * 7.9 + li * 5.3), 0.6) * 96;
+          var llx = Math.cos(lan) * lrd, lly = Math.sin(lan) * lrd * 0.94;
+          g.save(); g.translate(llx, lly); g.rotate(lan + (rnd1(seed * 2.7 + li) - 0.5) * 1.4);
+          g.fillStyle = gv(120 + rnd1(seed * 5.1 + li * 1.9) * 44);
+          g.beginPath(); g.moveTo(-10, 0); g.quadraticCurveTo(0, -5.5, 10, 0); g.quadraticCurveTo(0, 5.5, -10, 0); g.fill();
+          g.restore();
+        }
+        function blossom(bx, by, br, bri, ang0) {
+          // five round petals
+          for (var p = 0; p < 5; p++) {
+            var pa = ang0 + p * 1.2566;
+            var px2 = bx + Math.cos(pa) * br * 0.58, py2 = by + Math.sin(pa) * br * 0.58;
+            g.fillStyle = gv(bri * (0.86 + 0.14 * Math.cos(pa + 1.2)));
+            g.beginPath(); g.ellipse(px2, py2, br * 0.56, br * 0.46, pa, 0, 6.283); g.fill();
+          }
+          // dark centre + stamen dots
+          g.fillStyle = gv(bri * 0.62); g.beginPath(); g.arc(bx, by, br * 0.22, 0, 6.283); g.fill();
+          g.fillStyle = gv(110); g.beginPath(); g.arc(bx, by, br * 0.10, 0, 6.283); g.fill();
+        }
+        var nB = 46 + vq * 4;
+        for (var bi = 0; bi < nB; bi++) {
+          var ban = rnd1(seed * 21.3 + bi * 3.9) * 6.283, brd = Math.pow(rnd1(seed * 9.7 + bi * 4.7), 0.55) * 94;
+          var bx2 = Math.cos(ban) * brd, by2 = Math.sin(ban) * brd * 0.94;
+          var brr = 9 + rnd1(seed * 4.1 + bi * 2.3) * 6.5;
+          blossom(bx2, by2, brr, 214 + rnd1(seed * 6.3 + bi * 1.1) * 41, rnd1(seed + bi * 7.7) * 6.283);
+          if (rnd1(seed * 3.7 + bi * 5.9) < 0.45) {
+            var oa = rnd1(seed * 8.1 + bi) * 6.283, od = brr * 1.5;
+            blossom(bx2 + Math.cos(oa) * od, by2 + Math.sin(oa) * od, brr * 0.72, 200 + rnd1(seed * 2.9 + bi) * 44, rnd1(seed + bi) * 6.283);
+          }
+        }
+        // rim blossoms: bright fringe
+        for (var ci = 0; ci < 22; ci++) {
+          var can = rnd1(seed * 25.3 + ci * 4.1) * 6.283, crd = 86 + rnd1(seed * 11.3 + ci * 2.9) * 32;
+          blossom(Math.cos(can) * crd, Math.sin(can) * crd * 0.94, 8 + rnd1(seed * 3.3 + ci) * 5.5, 232 + rnd1(seed * 5.7 + ci) * 23, rnd1(seed + ci * 3.1) * 6.283);
+        }
+      } else {
+        /* ---- pine needle tuft: radiating long thin needles in several overlapping tufts ---- */
+        g.lineCap = 'round';
+        var tufts = 7;
+        for (var tu = 0; tu < tufts; tu++) {
+          var ta = rnd1(seed * 11.7 + tu * 3.3) * 6.283, tdist = (tu === 0 ? 0 : rnd1(seed * 5.9 + tu * 2.1) * 62);
+          var tx = Math.cos(ta) * tdist, ty = Math.sin(ta) * tdist;
+          var nN = 44;
+          for (var ni = 0; ni < nN; ni++) {
+            var na = ni * 6.283 / nN + rnd1(seed + tu * 7.1 + ni) * 0.16;
+            var nlen = 36 + rnd1(seed * 4.3 + tu * 2.7 + ni * 1.9) * 30;
+            var bend = (rnd1(seed * 8.9 + tu + ni * 3.1) - 0.5) * 0.5;
+            var nbri = 150 + rnd1(seed * 6.7 + tu * 1.7 + ni * 2.3) * 86;
+            g.strokeStyle = gv(nbri); g.lineWidth = 1.6 + rnd1(seed + ni * 1.3) * 1.1;
+            var mx2 = tx + Math.cos(na) * nlen * 0.55 + Math.cos(na + 1.57) * bend * 12;
+            var my2 = ty + Math.sin(na) * nlen * 0.55 + Math.sin(na + 1.57) * bend * 12;
+            g.beginPath(); g.moveTo(tx, ty); g.quadraticCurveTo(mx2, my2, tx + Math.cos(na + bend) * nlen, ty + Math.sin(na + bend) * nlen); g.stroke();
+          }
+          g.fillStyle = gv(104); g.beginPath(); g.arc(tx, ty, 3.6, 0, 6.283); g.fill();
+        }
+      }
+      g.restore();
+    }
+  }
+  var t = cvTex(k.c, true, false);
+  t.anisotropy = 8;
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  _TEX_LEAF = t; return t;
 }
 /* dense foliage tile (round 5): opaque overlapping leaves in grey levels, tinted by the canopy vertex colour and
    mapped onto the shrunken interior core blobs so any gap between the leaf cards reads as leafy mass, not a smooth blob */
@@ -202,11 +400,11 @@ var _TEX_FOLIAGE = null;
 function texFoliage() {
   if (_TEX_FOLIAGE) { return _TEX_FOLIAGE; }
   var S = 128, k = mkCv(S, S), g = k.g;
-  g.fillStyle = 'rgb(96,96,96)'; g.fillRect(0, 0, S, S);
+  g.fillStyle = 'rgb(172,172,172)'; g.fillRect(0, 0, S, S);
   for (var i = 0; i < 520; i++) {
     var lx = rnd1(i * 3.71 + 1.3) * S, ly = rnd1(i * 5.17 + 2.9) * S, rot = rnd1(i * 2.33) * 3.14;
     var lw = 3.8 + rnd1(i * 7.31) * 4.2, lh = 2.2 + rnd1(i * 4.91) * 2.4;
-    var br = 128 + Math.floor(rnd1(i * 6.13 + 0.7) * 124);
+    var br = 186 + Math.floor(rnd1(i * 6.13 + 0.7) * 69);
     if (br > 253) { br = 253; }
     g.fillStyle = 'rgb(' + br + ',' + br + ',' + br + ')';
     for (var ox = -1; ox <= 1; ox++) {
@@ -218,7 +416,7 @@ function texFoliage() {
   }
   // small dark pockets between leaves for depth
   for (var d = 0; d < 90; d++) {
-    g.fillStyle = 'rgba(60,60,60,0.55)';
+    g.fillStyle = 'rgba(110,110,110,0.55)';
     g.beginPath(); g.ellipse(rnd1(d * 4.3 + 2) * S, rnd1(d * 6.7 + 5) * S, 1.8, 1.1, rnd1(d * 3.1) * 3.14, 0, 6.283); g.fill();
   }
   var t = cvTex(k.c, true, true); t.anisotropy = 4; _TEX_FOLIAGE = t; return t;
@@ -484,99 +682,171 @@ function wallWeather(g, w, h, seed, opt) {
     g.fillRect(rnd1(seed + s2 * 3.3) * w, h - bh * (0.15 + rnd1(seed + s2 * 5.7) * 0.95), 2 + rnd1(s2) * 3, 1.5);
   }
 }
+/* ---------- ROUND 15: 1024 px procedural facades with layered window interiors (glass + back wall + ceiling
+   light + curtains / blinds / furniture silhouettes + frame depth) and a matching per-window night interior light
+   map; buildFacadeTextures() also bakes tangent-space normal + roughness maps from the day texture so windows are
+   glossy sky-reflecting glass and walls stay rough under the standard PBR material. ---------- */
+
+/* day pane: sky reflection glass + depth layers behind it (drawn inside a clip, the caller adds frames on top) */
+function facadePaneDay(g, x, y, w, h, seed, pal) {
+  var r1 = rnd1(seed * 3.1 + 1.7), r2 = rnd1(seed * 5.3 + 2.9), r3 = rnd1(seed * 7.7 + 0.3), r4 = rnd1(seed * 9.1 + 5.5);
+  var gr = g.createLinearGradient(0, y, 0, y + h);
+  gr.addColorStop(0, pal.g0); gr.addColorStop(0.5, pal.g1); gr.addColorStop(1, pal.g2);
+  g.fillStyle = gr; g.fillRect(x, y, w, h);
+  g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip();
+  // faint interior depth: back wall darker inset, ceiling glow, furniture / curtains / blinds
+  var inset = Math.max(1.5, Math.min(w, h) * 0.06);
+  g.fillStyle = 'rgba(24,34,46,' + (0.10 + r1 * 0.14).toFixed(3) + ')';
+  g.fillRect(x + inset, y + inset, w - inset * 2, h - inset * 2);
+  if (r2 < 0.5) {
+    var lg = g.createRadialGradient(x + w * (0.28 + r3 * 0.44), y + h * 0.30, 1, x + w * (0.28 + r3 * 0.44), y + h * 0.46, h * 0.85);
+    lg.addColorStop(0, 'rgba(255,238,204,' + (0.20 + r1 * 0.20).toFixed(3) + ')'); lg.addColorStop(1, 'rgba(255,238,204,0)');
+    g.fillStyle = lg; g.fillRect(x, y, w, h);
+  }
+  var mode = Math.floor(r4 * 4);
+  if (mode === 0) {           // side curtains
+    var cw = w * (0.16 + r1 * 0.16);
+    g.fillStyle = 'rgba(232,226,214,' + (0.26 + r2 * 0.24).toFixed(3) + ')';
+    g.fillRect(x, y, cw, h); g.fillRect(x + w - cw, y, cw, h);
+    g.fillStyle = 'rgba(40,44,50,0.16)';
+    for (var k = 1; k < 4; k++) { g.fillRect(x + cw * k / 4, y, 1.2, h); g.fillRect(x + w - cw + cw * k / 4, y, 1.2, h); }
+  } else if (mode === 1) {    // partially lowered blinds
+    var bh = h * (0.26 + r1 * 0.36);
+    g.fillStyle = 'rgba(236,232,224,' + (0.30 + r2 * 0.22).toFixed(3) + ')';
+    g.fillRect(x, y, w, bh);
+    g.fillStyle = 'rgba(70,72,76,0.28)';
+    for (var yy = y + 2; yy < y + bh; yy += 3.6) { g.fillRect(x, yy, w, 1.1); }
+  } else if (mode === 2) {    // vertical blinds
+    g.fillStyle = 'rgba(224,222,216,' + (0.26 + r2 * 0.20).toFixed(3) + ')';
+    g.fillRect(x, y, w, h);
+    g.fillStyle = 'rgba(64,72,82,0.22)';
+    for (var xx = x + 3; xx < x + w; xx += 6.5) { g.fillRect(xx, y, 1.5, h); }
+  }
+  if (mode === 3 || r1 > 0.55) {   // furniture / plant silhouettes along the bottom
+    g.fillStyle = 'rgba(16,22,30,' + (0.20 + r2 * 0.20).toFixed(3) + ')';
+    var fw = w * (0.26 + r3 * 0.30), fh = h * (0.14 + r1 * 0.20);
+    g.fillRect(x + w * (r2 < 0.5 ? 0.08 : 0.92) - fw * (r2 < 0.5 ? 0 : 1), y + h - fh, fw, fh);
+    if (r4 > 0.6) { g.fillRect(x + w * 0.55, y + h - fh * 1.5, 1.6, fh * 1.5); g.beginPath(); g.arc(x + w * 0.55, y + h - fh * 1.6, fh * 0.42, 0, 6.283); g.fill(); }
+  }
+  // recessed reveal: inner shadow along the top and one side, light bounce at the bottom, diagonal sky streak
+  g.fillStyle = 'rgba(8,14,22,0.40)'; g.fillRect(x, y, w, Math.max(2.5, h * 0.10));
+  g.fillStyle = 'rgba(8,14,22,0.20)'; g.fillRect(x, y, Math.max(1.5, w * 0.06), h);
+  g.fillStyle = 'rgba(210,228,244,0.16)'; g.fillRect(x, y + h - Math.max(1.5, h * 0.04), w, Math.max(1.5, h * 0.04));
+  g.fillStyle = 'rgba(230,242,255,' + (0.12 + r1 * 0.11).toFixed(3) + ')';
+  g.beginPath(); g.moveTo(x + w * 0.10, y + h); g.lineTo(x + w * 0.40, y); g.lineTo(x + w * 0.58, y); g.lineTo(x + w * 0.28, y + h); g.closePath(); g.fill();
+  g.restore();
+}
+
+/* night pane: warm / cool / TV-blue interior glow with curtain, blind, sill and figure silhouettes */
+function facadePaneNight(g, x, y, w, h, seed, litP) {
+  var r1 = rnd1(seed * 3.7 + 0.9), r2 = rnd1(seed * 5.9 + 2.1), r3 = rnd1(seed * 8.3 + 4.7), r4 = rnd1(seed * 4.3 + 7.9);
+  if (r4 > litP) { return; }
+  var col, col2;
+  if (r3 < 0.58) { col = [255, 212, 148]; col2 = [255, 184, 108]; }
+  else if (r3 < 0.82) { col = [255, 240, 214]; col2 = [250, 222, 176]; }
+  else { col = [148, 190, 255]; col2 = [84, 122, 214]; }
+  var br = 0.62 + r2 * 0.38;
+  g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip();
+  var gg = g.createLinearGradient(0, y, 0, y + h);
+  gg.addColorStop(0, 'rgba(' + col[0] + ',' + col[1] + ',' + col[2] + ',' + br.toFixed(3) + ')');
+  gg.addColorStop(1, 'rgba(' + col2[0] + ',' + col2[1] + ',' + col2[2] + ',' + (br * 0.70).toFixed(3) + ')');
+  g.fillStyle = gg; g.fillRect(x, y, w, h);
+  var mode = Math.floor(r2 * 4);
+  if (mode === 0) {
+    var cw = w * (0.18 + r3 * 0.20);
+    g.fillStyle = 'rgba(18,12,6,0.66)'; g.fillRect(x, y, cw, h); g.fillRect(x + w - cw, y, cw, h);
+  } else if (mode === 1) {
+    var bh = h * (0.24 + r1 * 0.36);
+    g.fillStyle = 'rgba(14,9,4,0.58)'; g.fillRect(x, y, w, bh);
+    g.fillStyle = 'rgba(14,9,4,0.24)';
+    for (var yy = y + 2; yy < y + bh; yy += 3.6) { g.fillRect(x, yy, w, 1.2); }
+  } else if (mode === 2) {
+    g.fillStyle = 'rgba(10,7,3,0.42)';
+    g.fillRect(x + w * (0.22 + r1 * 0.4), y + h * 0.34, w * 0.13, h * 0.66);
+  } else if (mode === 3) {
+    g.fillStyle = 'rgba(255,255,255,0.18)'; g.fillRect(x + w * 0.14, y + h * 0.12, w * 0.72, h * 0.30);   // ceiling panel / lamp glow
+  }
+  g.fillStyle = 'rgba(0,0,0,0.44)'; g.fillRect(x, y + h * 0.86, w, h * 0.14);
+  g.restore();
+}
+
 function facadeOffice(night, v) {
-  // 512x512 = 12 m wide x 12 m tall (4 storeys): ribbon window bands with mullions (v = 0/1 variant: mullion rhythm + tint)
+  // 1024x1024 = 12 m x 12 m (4 storeys): precast panel curtain wall, ribbon windows split into 8 panes per bay
   v = v | 0;
-  var k = mkCv(512, 512), g = k.g;
+  var k = mkCv(1024, 1024), g = k.g; g.scale(2, 2);
   if (!night) {
-    g.fillStyle = v === 0 ? '#f2f1ee' : '#e9e7e2'; g.fillRect(0, 0, 512, 512);
-    wallGrain(g, 512, 512, 11 + v * 7, 1900);
+    g.fillStyle = v === 0 ? '#f1f0ed' : '#e7e4df'; g.fillRect(0, 0, 512, 512);
+    wallGrain(g, 512, 512, 11 + v * 7, 2100);
     // precast panel joints (vertical every 4 m, horizontal at each floor slab)
-    g.fillStyle = 'rgba(0,0,0,0.07)';
+    g.fillStyle = 'rgba(0,0,0,0.075)';
     for (var pj = 1; pj < 4; pj++) { g.fillRect(pj * 128 - 1, 0, 2, 512); }
     for (var pj2 = 0; pj2 < 4; pj2++) { g.fillRect(0, pj2 * 128, 512, 2); }
     g.fillStyle = 'rgba(255,255,255,0.30)';
     for (var pj3 = 0; pj3 < 4; pj3++) { g.fillRect(0, pj3 * 128 + 2, 512, 1); }
-    var mull = v === 0 ? 8 : 4, mw = 512 / mull;
+    var palT = v === 0 ? { g0: '#a9bdd1', g1: '#7e94ac', g2: '#5d7188' } : { g0: '#9db3c9', g1: '#728aa2', g2: '#52687e' };
     for (var fl = 0; fl < 4; fl++) {
-      var y0 = 512 - (fl + 1) * 128;           // canvas y of storey top
-      // spandrel wall 0..30 px (0.7 m)
+      var y0 = 512 - (fl + 1) * 128;
       g.fillStyle = v === 0 ? 'rgba(0,0,0,0.05)' : 'rgba(0,0,0,0.09)'; g.fillRect(0, y0 + 96, 512, 32);
       g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(0, y0 + 95, 512, 3);
-      // glass band: 30..96 px (1.55 m tall, sill 0.75 m)
-      var gr = g.createLinearGradient(0, y0 + 30, 0, y0 + 96);
-      if (v === 0) { gr.addColorStop(0, '#9fb2c6'); gr.addColorStop(0.45, '#7c90a6'); gr.addColorStop(1, '#62748a'); }
-      else { gr.addColorStop(0, '#92a8be'); gr.addColorStop(0.45, '#70869b'); gr.addColorStop(1, '#566a7e'); }
-      g.fillStyle = gr; g.fillRect(0, y0 + 30, 512, 66);
-      // recessed glass: inner top shadow + faint inner bottom bounce (window frame depth)
-      g.fillStyle = 'rgba(10,16,24,0.34)'; g.fillRect(0, y0 + 30, 512, 7);
-      g.fillStyle = 'rgba(10,16,24,0.20)'; g.fillRect(0, y0 + 30, 5, 66); g.fillRect(508, y0 + 30, 4, 66);
-      g.fillStyle = 'rgba(210,228,244,0.16)'; g.fillRect(0, y0 + 90, 512, 4);
-      // reflection streaks
-      for (var m2 = 0; m2 < 4; m2++) {
-        g.fillStyle = 'rgba(220,235,250,0.18)';
-        var sx0 = m2 * 128 + (v === 0 ? 10 : 62);
-        g.beginPath(); g.moveTo(sx0, y0 + 96); g.lineTo(sx0 + 38, y0 + 30); g.lineTo(sx0 + 60, y0 + 30); g.lineTo(sx0 + 22, y0 + 96); g.fill();
+      // 8 panes per 12 m bay (1.5 m each)
+      for (var p = 0; p < 8; p++) {
+        var px = p * 64 + 3, pw = 58;
+        facadePaneDay(g, px, y0 + 31, pw, 65, fl * 31.7 + p * 7.3 + v * 19.1, palT);
       }
-      // mullions and frames
-      g.fillStyle = v === 0 ? '#59616b' : '#4a515a';
-      for (var mx = 0; mx < mull; mx++) { g.fillRect(mx * mw - 2, y0 + 28, v === 0 ? 5 : 7, 70); }
-      g.fillRect(0, y0 + 28, 512, 4); g.fillRect(0, y0 + 94, 512, 4);
-      // projecting sill + shadow beneath it, lintel shadow above (3D depth cue)
+      // mullions + rails over the panes
+      g.fillStyle = v === 0 ? '#3d454f' : '#343b44';
+      for (var mx = 0; mx <= 8; mx++) { g.fillRect(mx * 64 - 2.5, y0 + 29, 5.5, 70); }
+      g.fillRect(0, y0 + 28, 512, 4.5); g.fillRect(0, y0 + 94, 512, 4.5);
+      // projecting sill + shadows
       g.fillStyle = v === 0 ? '#f8f7f4' : '#efede8'; g.fillRect(0, y0 + 94, 512, 6);
       g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(0, y0 + 100, 512, 6);
       g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(0, y0 + 24, 512, 5);
-      // random dark/curtain panes
-      for (var p = 0; p < 8; p++) {
-        var hh = rnd1(fl * 31 + p * 7.3 + v * 19.7);
-        if (hh < 0.22) { g.fillStyle = 'rgba(40,50,62,0.42)'; g.fillRect(p * 64 + 3, y0 + 34, 58, 60); }
-        else if (hh > 0.8) { g.fillStyle = 'rgba(235,228,214,0.5)'; g.fillRect(p * 64 + 3, y0 + 34, 58, 22); }
-      }
     }
-    // rain washes under sills + ground grime
     wallWeather(g, 512, 512, 29 + v * 5, { streaks: 16, baseH: 52, grime: 0.11 });
   } else {
     g.fillStyle = '#000'; g.fillRect(0, 0, 512, 512);
     for (var fl2 = 0; fl2 < 4; fl2++) {
       var y1 = 512 - (fl2 + 1) * 128;
       for (var p2 = 0; p2 < 8; p2++) {
-        var h2 = rnd1(fl2 * 13.7 + p2 * 5.1 + 3 + v * 23.1);
-        if (h2 < (v === 0 ? 0.55 : 0.44)) {
-          var br = 0.55 + rnd1(fl2 + p2 * 2.2 + v * 5) * 0.45;
-          var gg = g.createLinearGradient(0, y1 + 32, 0, y1 + 94);
-          gg.addColorStop(0, 'rgba(255,232,180,' + br + ')'); gg.addColorStop(1, 'rgba(255,200,120,' + (br * 0.8) + ')');
-          g.fillStyle = gg; g.fillRect(p2 * 64 + 3, y1 + 32, 58, 62);
-          if (h2 < 0.25) { g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(p2 * 64 + 3, y1 + 32, 58, 24); }
-        }
+        facadePaneNight(g, p2 * 64 + 3, y1 + 31, 58, 65, fl2 * 13.7 + p2 * 5.1 + 3 + v * 23.1, v === 0 ? 0.52 : 0.42);
       }
     }
   }
   return k.c;
 }
 function facadeApt(night, v) {
-  // 512x512 = 12 m x 12 m: Korean apartment slab: balcony windows + railing band (v: pier rhythm / enclosed balconies)
+  // 1024x1024 = 12 m x 12 m: Korean slab apartment — balcony glazing + railing band
   v = v | 0;
-  var k = mkCv(512, 512), g = k.g;
+  var k = mkCv(1024, 1024), g = k.g; g.scale(2, 2);
   if (!night) {
-    g.fillStyle = v === 0 ? '#f3f1ec' : '#ece9e3'; g.fillRect(0, 0, 512, 512);
-    wallGrain(g, 512, 512, 41 + v * 9, 1700);
-    // small balcony-wall tiles: faint 0.5 m courses (96 px ~ 2.2 m so ~ 43 px per 0.5 m; use 32 px grid for a fine tile seam)
+    g.fillStyle = v === 0 ? '#f2f0eb' : '#ebe8e2'; g.fillRect(0, 0, 512, 512);
+    wallGrain(g, 512, 512, 41 + v * 9, 1900);
+    // small balcony-wall tiles: fine 32 px courses
     g.fillStyle = 'rgba(0,0,0,0.035)';
     for (var tl = 0; tl < 16; tl++) { g.fillRect(0, tl * 32, 512, 1.5); }
     for (var tlv = 0; tlv < 8; tlv++) { g.fillRect(tlv * 64, 0, 1.5, 512); }
+    var palT = v === 0 ? { g0: '#abc0d2', g1: '#8299ae', g2: '#65798f' } : { g0: '#b8c8d6', g1: '#8ea3b6', g2: '#708497' };
     for (var fl = 0; fl < 4; fl++) {
       var y0 = 512 - (fl + 1) * 128;
-      // vertical piers every 6 m (256 px); variant 1 has a 4 m rhythm
       if (v === 0) { g.fillStyle = 'rgba(0,0,0,0.07)'; g.fillRect(0, y0, 256, 128); }
       else { g.fillStyle = 'rgba(0,0,0,0.06)'; g.fillRect(0, y0, 170, 128); g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(342, y0, 170, 128); }
-      var gr = g.createLinearGradient(0, y0 + 22, 0, y0 + 86);
-      if (v === 0) { gr.addColorStop(0, '#a7b8c8'); gr.addColorStop(0.5, '#8095aa'); gr.addColorStop(1, '#6b7f95'); }
-      else { gr.addColorStop(0, '#b6c4d2'); gr.addColorStop(0.5, '#8c9fb2'); gr.addColorStop(1, '#74879b'); }
-      g.fillStyle = gr; g.fillRect(18, y0 + 24, 220, 62); g.fillRect(274, y0 + 24, 220, 62);
-      g.fillStyle = 'rgba(235,238,240,0.55)';
-      g.fillRect(18, y0 + 58, 220, 4); g.fillRect(274, y0 + 58, 220, 4);
+      // two wide balcony glazing units, each split into 3 sliding panes
+      for (var u = 0; u < 2; u++) {
+        var ux0 = u === 0 ? 18 : 274;
+        for (var sp = 0; sp < 3; sp++) {
+          var pw2 = 72;
+          facadePaneDay(g, ux0 + sp * 74 + (sp ? 1 : 0), y0 + 24, 72, 62, fl * 17.3 + u * 31.1 + sp * 6.7 + v * 13.3, palT);
+        }
+        // sliding door frames
+        g.fillStyle = '#5c6672';
+        g.fillRect(ux0, y0 + 22, 220, 4); g.fillRect(ux0, y0 + 84, 220, 5);
+        for (var b = 0; b < 4; b++) { g.fillRect(ux0 + b * 73 - 1.5, y0 + 24, 4, 62); }
+      }
+      // balcony rail + bars in front of the glass
+      g.fillStyle = 'rgba(232,236,240,0.50)';
+      g.fillRect(18, y0 + 56, 220, 3.5); g.fillRect(274, y0 + 56, 220, 3.5);
       g.fillStyle = '#c7ccd2';
-      for (var b = 0; b < 10; b++) { g.fillRect(24 + b * 23, y0 + 24, 3, 62); g.fillRect(280 + b * 23, y0 + 24, 3, 62); }
+      for (var b2 = 0; b2 < 10; b2++) { g.fillRect(24 + b2 * 23, y0 + 24, 3, 62); g.fillRect(280 + b2 * 23, y0 + 24, 3, 62); }
       g.fillStyle = '#717985'; g.fillRect(16, y0 + 22, 224, 4); g.fillRect(16, y0 + 84, 224, 5); g.fillRect(272, y0 + 22, 224, 4); g.fillRect(272, y0 + 84, 224, 5);
       // balcony slab shadow under the rail + outer slab lip highlight
       g.fillStyle = 'rgba(0,0,0,0.15)'; g.fillRect(14, y0 + 89, 228, 7); g.fillRect(270, y0 + 89, 228, 7);
@@ -584,10 +854,7 @@ function facadeApt(night, v) {
       g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(0, y0, 512, 6);
       g.fillRect(124, y0 + 22, 5, 64); g.fillRect(380, y0 + 22, 5, 64);
       g.fillStyle = 'rgba(0,0,0,0.05)'; g.fillRect(0, y0 + 122, 512, 4);
-      for (var p = 0; p < 4; p++) { if (rnd1(fl * 9 + p * 3.1 + v * 13.3) < 0.3) { g.fillStyle = 'rgba(45,55,66,0.3)'; g.fillRect(20 + p * 128, y0 + 28, 118, 56); } }
-      // recessed window top shadow inside the balcony glass
-      g.fillStyle = 'rgba(14,22,32,0.30)'; g.fillRect(18, y0 + 24, 220, 6); g.fillRect(274, y0 + 24, 220, 6);
-      // dirt/rain wash running down from the balcony slab lip
+      // dirt / rain wash running down from the slab lip
       for (var ws = 0; ws < 3; ws++) {
         var wxs = rnd1(fl * 7.3 + ws * 3.1 + v * 5.7) * 460 + 16;
         var wg = g.createLinearGradient(0, y0 + 96, 0, y0 + 128);
@@ -600,27 +867,28 @@ function facadeApt(night, v) {
     g.fillStyle = '#000'; g.fillRect(0, 0, 512, 512);
     for (var fl2 = 0; fl2 < 4; fl2++) {
       var y1 = 512 - (fl2 + 1) * 128;
-      for (var p2 = 0; p2 < 4; p2++) {
-        var h2 = rnd1(fl2 * 7.1 + p2 * 4.7 + 1 + v * 9.7);
-        if (h2 < (v === 0 ? 0.42 : 0.50)) {
-          var br = 0.5 + rnd1(fl2 + p2 * 1.3 + v * 3) * 0.5;
-          g.fillStyle = 'rgba(255,214,150,' + br + ')';
-          g.fillRect(20 + p2 * 128, y1 + 26, 118, 58);
-          g.fillStyle = 'rgba(255,236,196,' + (br * 0.6) + ')'; g.fillRect(26 + p2 * 128, y1 + 34, 50, 44);
+      for (var u2 = 0; u2 < 2; u2++) {
+        var ux1 = u2 === 0 ? 18 : 274;
+        for (var sp2 = 0; sp2 < 3; sp2++) {
+          facadePaneNight(g, ux1 + sp2 * 74, y1 + 24, 72, 62, fl2 * 7.1 + u2 * 19.3 + sp2 * 4.7 + 1 + v * 9.7, v === 0 ? 0.40 : 0.48);
         }
+        // rail bars silhouette over the lit glass
+        g.fillStyle = 'rgba(0,0,0,0.72)';
+        g.fillRect(ux1, y1 + 86, 220, 12);
+        for (var b3 = 0; b3 < 10; b3++) { g.fillRect(ux1 + 6 + b3 * 23, y1 + 24, 3, 64); }
       }
     }
   }
   return k.c;
 }
 function facadeHouse(night, v) {
-  // 512x512 = 8 m wide x 6 m tall (2 storeys): stucco wall with 2 windows per storey (v: window frames / wall tint)
+  // 1024x1024 = 8 m wide x 6 m tall (2 storeys): stucco or brick wall, two windows per storey
   v = v | 0;
-  var k = mkCv(512, 512), g = k.g;
+  var k = mkCv(1024, 1024), g = k.g; g.scale(2, 2);
   if (!night) {
     g.fillStyle = v === 0 ? '#f6f4ef' : '#efece5'; g.fillRect(0, 0, 512, 512);
     if (v === 1) {
-      // variant 1: brick-course wall (16 px rows, staggered joints, slight per-brick tone)
+      // brick courses (16 px rows, staggered joints, per-brick tone)
       for (var brw = 0; brw < 32; brw++) {
         g.fillStyle = 'rgba(0,0,0,0.055)'; g.fillRect(0, brw * 16, 512, 1.5);
         for (var bc = 0; bc < 16; bc++) {
@@ -630,8 +898,17 @@ function facadeHouse(night, v) {
           g.fillStyle = 'rgba(0,0,0,0.05)'; g.fillRect(bc * 32 + (brw % 2) * 16, brw * 16, 1.5, 16);
         }
       }
+    } else {
+      // stucco trowel marks
+      for (var tm = 0; tm < 90; tm++) {
+        g.strokeStyle = 'rgba(' + (rnd1(tm * 2.1) < 0.5 ? '255,255,255' : '40,38,34') + ',' + (0.02 + rnd1(tm * 3.3) * 0.03).toFixed(3) + ')';
+        g.lineWidth = 1 + rnd1(tm) * 2;
+        var sx0 = rnd1(tm * 5.1) * 512, sy0 = rnd1(tm * 7.3) * 512;
+        g.beginPath(); g.moveTo(sx0, sy0); g.lineTo(sx0 + 14 + rnd1(tm * 1.7) * 26, sy0 + (rnd1(tm * 2.9) - 0.5) * 10); g.stroke();
+      }
     }
     for (var i = 0; i < 1700; i++) { g.fillStyle = 'rgba(0,0,0,' + (0.015 + rnd1(i + v * 77) * 0.03) + ')'; g.fillRect(rnd1(i * 2.1 + v * 9) * 512, rnd1(i * 5.7 + v * 3) * 512, 3, 2); }
+    var palT = v === 0 ? { g0: '#a7bacb', g1: '#7d92a9', g2: '#5c7087' } : { g0: '#b0c0aa', g1: '#83987e', g2: '#62786a' };
     for (var fl = 0; fl < 2; fl++) {
       var y0 = 512 - (fl + 1) * 256;
       g.fillStyle = 'rgba(0,0,0,0.028)'; g.fillRect(0, y0 + 248, 512, 4);
@@ -644,16 +921,11 @@ function facadeHouse(night, v) {
         g.fillStyle = v === 0 ? '#d9d6cf' : '#c9c3b8'; g.fillRect(wx - 10, wy + 104, 140, 12);
         g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(wx - 10, wy + 116, 140, 8);
         g.fillStyle = 'rgba(255,255,255,0.5)'; g.fillRect(wx - 10, wy + 104, 140, 3);
-        var gr = g.createLinearGradient(0, wy, 0, wy + 110);
-        if (v === 0) { gr.addColorStop(0, '#9fb0c2'); gr.addColorStop(1, '#5f7186'); }
-        else { gr.addColorStop(0, '#a9b8a6'); gr.addColorStop(1, '#67786c'); }
-        g.fillStyle = gr; g.fillRect(wx, wy, 120, 110);
-        // recessed glass: inner shadow along the top and left under the frame
-        g.fillStyle = 'rgba(12,18,24,0.34)'; g.fillRect(wx + 2, wy + 3, 116, 9); g.fillRect(wx + 2, wy + 3, 7, 106);
-        g.fillStyle = 'rgba(220,235,248,0.14)'; g.fillRect(wx + 4, wy + 102, 114, 5);
+        // two sliding sashes as separate panes with their own interior
+        facadePaneDay(g, wx + 2, wy + 2, 57, 106, fl * 11.3 + w * 17.7 + v * 5.1 + 1, palT);
+        facadePaneDay(g, wx + 61, wy + 2, 57, 106, fl * 13.7 + w * 23.1 + v * 7.9 + 4, palT);
         g.fillStyle = '#e9e7e2'; g.fillRect(wx + 57, wy, 6, 110); g.fillRect(wx, wy + 52, 120, 5);
         g.strokeStyle = v === 0 ? '#c8c6c0' : '#b3aea4'; g.lineWidth = 5; g.strokeRect(wx, wy, 120, 110);
-        if (rnd1(fl * 3 + w * 5.1 + v * 7.7) < 0.3) { g.fillStyle = 'rgba(50,60,70,0.35)'; g.fillRect(wx + 3, wy + 3, 54, 106); }
       }
     }
     wallWeather(g, 512, 512, 71 + v * 5, { streaks: 10, baseH: 56, grime: 0.13 });
@@ -662,41 +934,39 @@ function facadeHouse(night, v) {
     for (var fl2 = 0; fl2 < 2; fl2++) {
       var y1 = 512 - (fl2 + 1) * 256;
       for (var w2 = 0; w2 < 2; w2++) {
-        if (rnd1(fl2 * 5.3 + w2 * 2.9 + 4 + v * 11.1) < 0.42) {
-          var wx2 = 70 + w2 * 256 + (v === 1 ? (w2 === 0 ? 16 : -16) : 0);
-          g.fillStyle = 'rgba(255,206,130,0.9)';
-          g.fillRect(wx2 + 2, y1 + 78, 116, 106);
-          g.fillStyle = 'rgba(255,235,190,0.5)'; g.fillRect(wx2 + 8, y1 + 84, 46, 96);
-        }
+        var wx2 = 70 + w2 * 256 + (v === 1 ? (w2 === 0 ? 16 : -16) : 0);
+        facadePaneNight(g, wx2 + 2, y1 + 78, 57, 106, fl2 * 5.3 + w2 * 8.9 + 4 + v * 11.1, 0.44);
+        facadePaneNight(g, wx2 + 61, y1 + 78, 57, 106, fl2 * 6.7 + w2 * 8.3 + 9 + v * 11.1, 0.44);
       }
     }
   }
   return k.c;
 }
 function facadePlain(night, v) {
-  // 512x512 = 12 m x 12 m: concrete panels with plain square windows (v: 3 wide vs 4 narrow windows per panel)
+  // 1024x1024 = 12 m x 12 m: exposed-concrete panels with plain square windows (3 vs 4 per bay)
   v = v | 0;
-  var k = mkCv(512, 512), g = k.g;
+  var k = mkCv(1024, 1024), g = k.g; g.scale(2, 2);
   if (!night) {
-    g.fillStyle = v === 0 ? '#f1f0ed' : '#e8e6e1'; g.fillRect(0, 0, 512, 512);
-    wallGrain(g, 512, 512, 83 + v * 9, 1900);
+    g.fillStyle = v === 0 ? '#f0efec' : '#e7e4df'; g.fillRect(0, 0, 512, 512);
+    wallGrain(g, 512, 512, 83 + v * 9, 2100);
+    // board-marked concrete tie holes + subtle formwork lines
+    for (var th = 0; th < 24; th++) {
+      g.fillStyle = 'rgba(0,0,0,0.10)';
+      g.beginPath(); g.arc(16 + (th % 6) * 96, 20 + Math.floor(th / 6) * 122, 2.2, 0, 6.283); g.fill();
+    }
     g.strokeStyle = 'rgba(0,0,0,0.07)'; g.lineWidth = 2;
     for (var l = 0; l <= 4; l++) { g.beginPath(); g.moveTo(l * 128, 0); g.lineTo(l * 128, 512); g.stroke(); }
     for (var l2 = 0; l2 <= 4; l2++) { g.beginPath(); g.moveTo(0, l2 * 128); g.lineTo(512, l2 * 128); g.stroke(); }
+    var palT = v === 0 ? { g0: '#afc0d0', g1: '#7f93a8', g2: '#5f7389' } : { g0: '#a3b6ae', g1: '#75897f', g2: '#586c64' };
     var nW = v === 0 ? 3 : 4, wW = v === 0 ? 92 : 68, step = 512 / nW;
     for (var fl = 0; fl < 4; fl++) {
       var y0 = 512 - (fl + 1) * 128;
       g.fillStyle = 'rgba(0,0,0,0.03)'; g.fillRect(0, y0 + 124, 512, 3);
       for (var w = 0; w < nW; w++) {
         var wx = (step - wW) / 2 + w * step, wy = y0 + 42;
-        var gr = g.createLinearGradient(0, wy, 0, wy + 62);
-        if (v === 0) { gr.addColorStop(0, '#a9b8c8'); gr.addColorStop(1, '#6f8195'); }
-        else { gr.addColorStop(0, '#9db0a8'); gr.addColorStop(1, '#647a72'); }
-        g.fillStyle = gr; g.fillRect(wx, wy, wW, 62);
-        g.fillStyle = 'rgba(12,18,24,0.32)'; g.fillRect(wx + 2, wy + 2, wW - 4, 7); g.fillRect(wx + 2, wy + 2, 5, 58);
-        g.strokeStyle = '#dfe0e1'; g.lineWidth = 4; g.strokeRect(wx, wy, wW, 62);
+        facadePaneDay(g, wx + 1, wy + 1, wW - 2, 60, fl * 23.3 + w * 13.1 + v * 7.3 + 2, palT);
         g.fillStyle = '#dfe0e1'; g.fillRect(wx + wW / 2 - 2, wy, 4, 62);
-        // sill + shadow, lintel shadow
+        g.strokeStyle = '#dfe0e1'; g.lineWidth = 4; g.strokeRect(wx, wy, wW, 62);
         g.fillStyle = v === 0 ? '#f6f5f2' : '#efede8'; g.fillRect(wx - 6, wy + 62, wW + 12, 6);
         g.fillStyle = 'rgba(0,0,0,0.18)'; g.fillRect(wx - 6, wy + 68, wW + 12, 6);
         g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(wx, wy - 4, wW, 4);
@@ -709,36 +979,38 @@ function facadePlain(night, v) {
     for (var fl2 = 0; fl2 < 4; fl2++) {
       var y1 = 512 - (fl2 + 1) * 128;
       for (var w2 = 0; w2 < nW2; w2++) {
-        if (rnd1(fl2 * 3.7 + w2 * 6.1 + 2 + v * 8.9) < 0.45) {
-          g.fillStyle = 'rgba(235,240,215,0.85)'; g.fillRect((step2 - wW2) / 2 + w2 * step2 + 2, y1 + 44, wW2 - 4, 58);
-        }
+        facadePaneNight(g, (step2 - wW2) / 2 + w2 * step2 + 1, y1 + 43, wW2 - 2, 60, fl2 * 3.7 + w2 * 6.1 + 2 + v * 8.9, 0.48);
       }
     }
   }
   return k.c;
 }
 function facadeShop(night, v) {
-  // 512x256 = 12 m wide x 3.4 m tall: ground-floor storefront glass with doors and columns (v: awning layout + door placement)
+  // 1024x512 = 12 m wide x 3.4 m tall: ground-floor glass curtain wall shopfronts (4 bays) with layered interiors
   v = v | 0;
-  var k = mkCv(512, 256), g = k.g;
+  var k = mkCv(1024, 512), g = k.g; g.scale(2, 2);
   if (!night) {
     g.fillStyle = v === 0 ? '#efede8' : '#e7e3dc'; g.fillRect(0, 0, 512, 256);
+    var palT = v === 0 ? { g0: '#b6c8d8', g1: '#8fa5ba', g2: '#6a7f95' } : { g0: '#bfcdc4', g1: '#93a698', g2: '#6c7f72' };
     for (var bay = 0; bay < 4; bay++) {
       var x0 = bay * 128;
       g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(x0, 0, 10, 256);
       var gy0 = 256 - 2.55 * 75.3, gy1 = 256 - 0.35 * 75.3;
-      var gr = g.createLinearGradient(0, gy0, 0, gy1);
-      if (v === 0) { gr.addColorStop(0, '#b3c4d4'); gr.addColorStop(0.5, '#8ea3b8'); gr.addColorStop(1, '#6d8298'); }
-      else { gr.addColorStop(0, '#bcc9c0'); gr.addColorStop(0.5, '#93a597'); gr.addColorStop(1, '#6e8174'); }
-      g.fillStyle = gr; g.fillRect(x0 + 12, gy0, 104, gy1 - gy0);
-      // recessed storefront glass: inner top/side shadow under the frame
-      g.fillStyle = 'rgba(12,18,24,0.36)'; g.fillRect(x0 + 12, gy0, 104, 9); g.fillRect(x0 + 12, gy0, 5, gy1 - gy0); g.fillRect(x0 + 111, gy0, 5, gy1 - gy0);
+      // three glass panes per bay, each with interior layers (warm shop interior + shelves)
+      for (var sp = 0; sp < 3; sp++) {
+        facadePaneDay(g, x0 + 14 + sp * 34, gy0 + 2, 33, gy1 - gy0 - 3, bay * 31.7 + sp * 9.3 + v * 17.3 + 1, palT);
+      }
+      // shop interior depth: shelves + counter silhouettes + warm glow
       var hv = rnd1(bay * 7.7 + 1 + v * 17.3);
-      g.fillStyle = 'rgba(255,240,210,' + (0.10 + hv * 0.15) + ')'; g.fillRect(x0 + 20, gy0 + 30, 88, 50);
-      // sky reflection streaks across the shop glass
-      g.save(); g.beginPath(); g.rect(x0 + 12, gy0, 104, gy1 - gy0); g.clip();
-      g.fillStyle = 'rgba(235,244,255,0.22)'; g.beginPath(); g.moveTo(x0 + 20, gy1); g.lineTo(x0 + 62, gy0); g.lineTo(x0 + 82, gy0); g.lineTo(x0 + 40, gy1); g.fill();
-      g.fillStyle = 'rgba(235,244,255,0.12)'; g.beginPath(); g.moveTo(x0 + 78, gy1); g.lineTo(x0 + 103, gy0 + 20); g.lineTo(x0 + 112, gy0 + 20); g.lineTo(x0 + 94, gy1); g.fill();
+      g.save(); g.beginPath(); g.rect(x0 + 14, gy0 + 4, 100, gy1 - gy0 - 8); g.clip();
+      g.fillStyle = 'rgba(20,14,8,0.30)';
+      for (var sh = 0; sh < 3; sh++) { g.fillRect(x0 + 30, gy0 + 34 + sh * 22, 70, 4); }
+      for (var it = 0; it < 12; it++) {
+        g.fillStyle = 'rgba(30,24,18,' + (0.18 + rnd1(bay * 3.1 + it * 2.7 + v) * 0.22).toFixed(3) + ')';
+        var iw = 4 + rnd1(bay + it * 5.3) * 8;
+        g.fillRect(x0 + 32 + (it % 6) * 11, gy0 + 34 + Math.floor(it / 6) * 22 - iw * 0.6, iw, iw * 0.6);
+      }
+      g.fillStyle = 'rgba(255,238,206,' + (0.16 + hv * 0.18).toFixed(3) + ')'; g.fillRect(x0 + 20, gy0 + 12, 88, 26);
       g.restore();
       // top frame shadow under the fascia
       g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(x0 + 12, gy0, 104, 7);
@@ -750,7 +1022,7 @@ function facadeShop(night, v) {
       g.fillStyle = 'rgba(180,200,215,0.35)'; g.fillRect(dx0 + 3, gy0 + 14, dw - 6, gy1 - gy0 - 30);
       g.fillStyle = '#d8dde2'; g.fillRect(dx0 + (doorLeft ? dw - 6 : 3), gy0 + 92, 3, 16);
       g.fillStyle = '#4c535c';
-      g.fillRect(x0 + 12, gy0, 104, 4); g.fillRect(x0 + 60, gy0, 5, gy1 - gy0); g.fillRect(x0 + 12, gy0, 4, gy1 - gy0); g.fillRect(x0 + 112, gy0, 4, gy1 - gy0);
+      g.fillRect(x0 + 12, gy0, 104, 4); g.fillRect(x0 + 60, gy0, 4, gy1 - gy0); g.fillRect(x0 + 12, gy0, 4, gy1 - gy0); g.fillRect(x0 + 112, gy0, 4, gy1 - gy0);
       g.fillStyle = '#8c8a86'; g.fillRect(x0 + 10, gy1, 110, 256 - gy1);
       // awning strip above glass (variant 1 leaves every other bay without an awning)
       if (v === 0 || bay % 2 === 0) {
@@ -759,20 +1031,20 @@ function facadeShop(night, v) {
         g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(x0 + 12, gy0 - 4, 104, 5);
       }
     }
-    // pavement splash + grime along the shop plinth (canvas bottom = ground)
+    // pavement splash + grime along the shop plinth
     wallWeather(g, 512, 256, 113 + v * 5, { streaks: 12, baseH: 26, grime: 0.12 });
   } else {
     g.fillStyle = '#000'; g.fillRect(0, 0, 512, 256);
     for (var bay2 = 0; bay2 < 4; bay2++) {
       var x1 = bay2 * 128;
-      var hv2 = rnd1(bay2 * 3.3 + 9 + v * 5.3);
-      if (hv2 < (v === 0 ? 0.72 : 0.60)) {
-        var gy0b = 256 - 2.55 * 75.3, gy1b = 256 - 0.35 * 75.3;
-        var gg = g.createLinearGradient(0, gy0b, 0, gy1b);
-        gg.addColorStop(0, 'rgba(255,236,190,0.95)'); gg.addColorStop(1, 'rgba(255,196,120,0.75)');
-        g.fillStyle = gg; g.fillRect(x1 + 14, gy0b + 4, 100, gy1b - gy0b - 4);
-        g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(x1 + 60, gy0b, 5, gy1b - gy0b);
+      var gy0b = 256 - 2.55 * 75.3, gy1b = 256 - 0.35 * 75.3;
+      for (var sp2 = 0; sp2 < 3; sp2++) {
+        facadePaneNight(g, x1 + 14 + sp2 * 34, gy0b + 2, 33, gy1b - gy0b - 3, bay2 * 3.3 + sp2 * 5.7 + 9 + v * 5.3, v === 0 ? 0.74 : 0.62);
       }
+      // shelves silhouette over lit interior + dark centre divider
+      g.fillStyle = 'rgba(0,0,0,0.55)';
+      g.fillRect(x1 + 60, gy0b, 4, gy1b - gy0b);
+      for (var sh2 = 0; sh2 < 3; sh2++) { g.fillRect(x1 + 28, gy0b + 40 + sh2 * 22, 76, 3); }
     }
   }
   return k.c;
@@ -780,6 +1052,43 @@ function facadeShop(night, v) {
 
 var FACADES = null;
 var FACADE_VARIANTS = 2;
+/* bake 256px tangent-space normal + roughness maps from the day facade canvas (glass = smooth, wall = rough) */
+function facadeNormalRough(dayCanvas) {
+  var S = 256, tmp = mkCv(S, S), tg = tmp.g;
+  tg.drawImage(dayCanvas, 0, 0, S, S);
+  var img = tg.getImageData(0, 0, S, S).data;
+  var hgt = new Float32Array(S * S), glass = new Float32Array(S * S);
+  for (var i = 0; i < S * S; i++) {
+    var r = img[i * 4], gg = img[i * 4 + 1], b = img[i * 4 + 2];
+    var lum = (0.299 * r + 0.587 * gg + 0.114 * b) / 255;
+    hgt[i] = lum;
+    glass[i] = (b - r > 8 && b > 90 && lum < 0.84) ? 1 : 0;   // bluish glass panes
+  }
+  var nk = mkCv(S, S), ng = nk.g, nimg = ng.createImageData(S, S), nd = nimg.data;
+  var rk = mkCv(S, S), rg = rk.g, rimg = rg.createImageData(S, S), rd = rimg.data;
+  function H(x, y) { x = (x + S) % S; y = (y + S) % S; return hgt[y * S + x]; }
+  function G(x, y) { x = (x + S) % S; y = (y + S) % S; return glass[y * S + x]; }
+  for (var y = 0; y < S; y++) {
+    for (var x = 0; x < S; x++) {
+      var i2 = y * S + x;
+      var gx = (H(x + 1, y - 1) + 2 * H(x + 1, y) + H(x + 1, y + 1)) - (H(x - 1, y - 1) + 2 * H(x - 1, y) + H(x - 1, y + 1));
+      var gy = (H(x - 1, y + 1) + 2 * H(x, y + 1) + H(x + 1, y + 1)) - (H(x - 1, y - 1) + 2 * H(x, y - 1) + H(x + 1, y - 1));
+      var nx = -gx * 2.0, ny = gy * 2.0, nz = 1;
+      var il = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+      nd[i2 * 4] = Math.round((nx * il * 0.5 + 0.5) * 255); nd[i2 * 4 + 1] = Math.round((ny * il * 0.5 + 0.5) * 255); nd[i2 * 4 + 2] = Math.round((nz * il * 0.5 + 0.5) * 255); nd[i2 * 4 + 3] = 255;
+      var gf = 0;
+      for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) { gf += G(x + dx, y + dy); } }
+      gf /= 9;
+      var rv = 0.90 * (1 - gf) + 0.10 * gf;
+      var r8 = Math.round(Math.max(0, Math.min(1, rv)) * 255);
+      rd[i2 * 4] = r8; rd[i2 * 4 + 1] = r8; rd[i2 * 4 + 2] = r8; rd[i2 * 4 + 3] = 255;
+    }
+  }
+  ng.putImageData(nimg, 0, 0); rg.putImageData(rimg, 0, 0);
+  var nt = new THREE.CanvasTexture(nk.c); nt.wrapS = nt.wrapT = THREE.RepeatWrapping; nt.anisotropy = 4;
+  var rt = new THREE.CanvasTexture(rk.c); rt.wrapS = rt.wrapT = THREE.RepeatWrapping; rt.anisotropy = 4;
+  return { nrm: nt, rgh: rt };
+}
 function buildFacadeTextures() {
   if (FACADES) { return FACADES; }
   var defs = [
@@ -792,12 +1101,16 @@ function buildFacadeTextures() {
   FACADES = {};
   for (var i = 0; i < defs.length; i++) {
     var d = defs[i];
-    var day = [], emi = [];
+    var day = [], emi = [], nrm = [], rgh = [];
     for (var v = 0; v < FACADE_VARIANTS; v++) {
-      day.push(cvTex(d[1](false, v), true, true));
-      emi.push(cvTex(d[1](true, v), true, true));
+      var dc = d[1](false, v), ec = d[1](true, v);
+      var dt = cvTex(dc, true, true); dt.anisotropy = 8;
+      day.push(dt);
+      emi.push(cvTex(ec, true, true));
+      var nr = facadeNormalRough(dc);
+      nrm.push(nr.nrm); rgh.push(nr.rgh);
     }
-    FACADES[d[0]] = { day: day, emi: emi, tileW: d[2], tileH: d[3], floors: d[4] };
+    FACADES[d[0]] = { day: day, emi: emi, nrm: nrm, rgh: rgh, tileW: d[2], tileH: d[3], floors: d[4] };
   }
   return FACADES;
 }

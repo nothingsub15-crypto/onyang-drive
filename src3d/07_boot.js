@@ -298,6 +298,43 @@ var OD = window.OD = {
   },
   // round 14 API: 3D cockpit diagnostics + cabin functions + raycaster interaction
   r14Info: function () { return (typeof cpInfo === 'function') ? cpInfo() : { built: false }; },
+  // round 15 API: world / sky / facade / road / leaf-cluster diagnostics
+  r15Info: function () {
+    var leafM = W3.mats.leaf, roadM = W3.mats.road, sm = A3.skyDome;
+    var wallStd = 0, wallCount = 0;
+    for (var k in W3.mats) { if (k.indexOf('wall_') === 0) { wallCount++; if (W3.mats[k].isMeshStandardMaterial) { wallStd++; } } }
+    var fa = (typeof FACADES !== 'undefined') ? FACADES : null;
+    var fres = null;
+    if (fa) { fres = {}; for (var kk in fa) { fres[kk] = (fa[kk].day[0] && fa[kk].day[0].image) ? fa[kk].day[0].image.width : 0; } }
+    return {
+      leaf: {
+        shader: !!(leafM && leafM.isShaderMaterial), alphaDiscard: !!(leafM && leafM.isShaderMaterial),
+        atlas: (leafM && leafM.uniforms && leafM.uniforms.uMap && leafM.uniforms.uMap.value && leafM.uniforms.uMap.value.image) ? [leafM.uniforms.uMap.value.image.width, leafM.uniforms.uMap.value.image.height] : null,
+        cards: W3.stats.leafCards || 0, branches: W3.stats.treeBranches || null, ao: W3.stats.treeAO || 0, grassTufts: W3.stats.grassTufts || 0, attach: W3.stats.leafAttach || null,
+        swayUniform: !!(leafM && leafM.uniforms && leafM.uniforms.uTime), time: leafM && leafM.uniforms ? leafM.uniforms.uTime.value : 0,
+        sunAmt: leafM && leafM.uniforms ? leafM.uniforms.uSunAmt.value : 0, wind: leafM && leafM.uniforms ? leafM.uniforms.uWind.value : 0,
+        species: ['broadleaf', 'ginkgo', 'cherry', 'pine']
+      },
+      sky: sm ? {
+        dome: true, fbm: true, radius: sm.geometry.parameters.radius, time: sm.material.uniforms.uTime.value, phase: sm.material.uniforms.uPhase.value,
+        rain: sm.material.uniforms.uRain.value, coverage: sm.material.uniforms.uCoverage.value, sunDisc: sm.material.uniforms.uSunDisc.value,
+        moonAmt: sm.material.uniforms.uMoonAmt.value,
+        followsCam: RND.cam ? (Math.abs(sm.position.x - RND.cam.position.x) < 0.01 && Math.abs(sm.position.z - RND.cam.position.z) < 0.01) : false
+      } : { dome: false },
+      road: roadM ? { standard: !!roadM.isMeshStandardMaterial, normalMap: !!roadM.normalMap, roughnessMap: !!roadM.roughnessMap, wetNormal: !!(W3.mats.roadWet && W3.mats.roadWet.normalMap), tex: (W3.texAsphalt && W3.texAsphalt.image) ? [W3.texAsphalt.image.width, W3.texAsphalt.image.height] : null, markNoise: !!(W3.mats.mark && W3.mats.mark.userData && W3.mats.mark.userData.procNoise) } : null,
+      facades: fa ? { res: fres, normal: !!(fa.office.nrm && fa.office.nrm[0]), rough: !!(fa.office.rgh && fa.office.rgh[0]), standardMats: wallStd, wallMats: wallCount } : null,
+      roofProps: W3.stats.roofProps || null,
+      stats: { calls: RND.stats.calls, tris: RND.stats.tris }
+    };
+  },
+  treesNear: function (x, y, rad) {
+    var out = [];
+    for (var i = 0; i < trees.length; i++) {
+      var t = trees[i];
+      if (Math.hypot(t.x - x, t.y - y) < (rad || 30)) { out.push({ i: i, x: Math.round(t.x * 10) / 10, y: Math.round(t.y * 10) / 10, h: t.h, r: t.r, gk: !!t.gk, bare: !!t.bare, s: t.s }); }
+    }
+    return out;
+  },
   cycleHeadlight: function () { return cycleHeadlight(); },
   setHeadMode: function (m) { S.headMode = ((m | 0) % 4 + 4) % 4; if (typeof applySky === 'function') { applySky(); } return S.headMode; },
   pressHorn: function (down, holdSec) { pressHorn(!!down, holdSec); return hornActive(); },

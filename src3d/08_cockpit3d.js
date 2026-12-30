@@ -125,13 +125,23 @@ function cpBuildTextures() {
   // 5) cluster backing panel (satin black bezel sheet behind the dials / LCD)
   T.panel = cvTex(cpDrawPanel(), true, false);
 
-  // 6) dynamic LCD + nav screen canvases
-  T.lcdCv = mkCv(512, 304);
+  // 6) dynamic LCD + nav screen canvases (round 15: 2x resolution — 1024x608 LCD, 1024x576 nav; 1024x1024 leaf-grain wheel leather)
+  T.lcdCv = mkCv(1024, 608);
   T.lcd = cvTex(T.lcdCv.c, true, false);
   T.lcd.generateMipmaps = false; T.lcd.minFilter = THREE.LinearFilter;
-  T.navCv = mkCv(512, 288);
+  T.navCv = mkCv(1024, 576);
   T.nav = cvTex(T.navCv.c, true, false);
   T.nav.generateMipmaps = false; T.nav.minFilter = THREE.LinearFilter;
+
+  // round 15: windshield top sun-shade tint band (frit gradient: dense dark band at the header fading downward)
+  var stc = mkCv(64, 256), sg = stc.g;
+  var stg = sg.createLinearGradient(0, 0, 0, 256);
+  stg.addColorStop(0.0, 'rgba(14,22,30,0.78)'); stg.addColorStop(0.30, 'rgba(20,30,40,0.50)');
+  stg.addColorStop(0.68, 'rgba(26,38,48,0.16)'); stg.addColorStop(1.0, 'rgba(26,38,48,0.0)');
+  sg.fillStyle = stg; sg.fillRect(0, 0, 64, 256);
+  // faint dot-matrix frit pattern near the top edge
+  for (var fy = 0; fy < 5; fy++) { for (var fx2 = 0; fx2 < 32; fx2++) { sg.fillStyle = 'rgba(10,16,22,' + (0.30 - fy * 0.05) + ')'; sg.beginPath(); sg.arc(fx2 * 2 + (fy % 2), 4 + fy * 4, 0.9, 0, 6.283); sg.fill(); } }
+  T.sunTint = cvTex(stc.c, true, false);
 
   // 7) indicator lamp icons (white glyphs tinted by material colour)
   T.lampHead = cvTex(cpDrawLampIcon('head'), true, false);
@@ -361,6 +371,75 @@ function cpBuildMaterials() {
   M.dome = new THREE.MeshStandardMaterial({ color: 0xd9d2c0, emissive: 0xffdba8, emissiveIntensity: 0.02, roughness: 0.5, metalness: 0.0 });
   M.btns = new THREE.MeshBasicMaterial({ map: T.btns, toneMapped: true });
   M.ventBack = new THREE.MeshBasicMaterial({ color: 0x020304, toneMapped: true });
+  // round 15: sun-shade frit tint + rain glass layer (droplets, trails, wiper wipe fans)
+  M.sunTint = new THREE.MeshBasicMaterial({ map: T.sunTint, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: true });
+  M.stitch = new THREE.MeshStandardMaterial({ color: 0xcfc6b2, roughness: 0.72, metalness: 0.0, envMapIntensity: 0.25 });
+  CP.rainGlassUniforms = { uTime: { value: 0 }, uWet: { value: 1.0 }, uLMin: { value: 1.44 }, uRMin: { value: 1.40 }, uRefill: { value: 0 } };
+  M.rainGlass = new THREE.ShaderMaterial({
+    uniforms: CP.rainGlassUniforms, transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide, fog: false,
+    vertexShader: [
+      'varying vec2 vUv;',
+      'void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }'
+    ].join('\n'),
+    fragmentShader: [
+      'uniform float uTime; uniform float uWet; uniform float uLMin; uniform float uRMin; uniform float uRefill;',
+      'varying vec2 vUv;',
+      'float h21(vec2 p){ p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.23); return fract(p.x * p.y); }',
+      'float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);',
+      '  float a = h21(i), b = h21(i + vec2(1.0, 0.0)), c = h21(i + vec2(0.0, 1.0)), d = h21(i + vec2(1.0, 1.0));',
+      '  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y); }',
+      'float beads(vec2 P, float scale, float dens, float seed){',
+      '  vec2 g = P * scale; vec2 ci = floor(g); vec2 cf = fract(g) - 0.5;',
+      '  float rnd = h21(ci + seed);',
+      '  if (rnd < dens) return 0.0;',
+      '  vec2 off = (vec2(h21(ci + seed + 1.7), h21(ci + seed + 4.1)) - 0.5) * 0.55;',
+      '  float rad = 0.10 + 0.17 * h21(ci + seed + 9.1);',
+      '  vec2 q = cf - off;',
+      '  float d = length(q * vec2(1.0, 0.82));',
+      '  float body = smoothstep(rad, rad * 0.72, d);',
+      '  float rim = smoothstep(rad * 1.05, rad * 0.90, d) * smoothstep(rad * 0.78, rad * 0.92, d);',
+      '  float glint = smoothstep(rad * 0.34, 0.0, length(q + vec2(rad * 0.28, rad * 0.24)));',
+      '  return body * 0.28 + rim * 0.36 + glint * 0.92;',
+      '}',
+      'void main() {',
+      '  vec2 P = vec2((vUv.x - 0.5) * 1.64, vUv.y * 0.79);',
+      '  float trail = 0.0;',
+      '  {',
+      '    vec2 tp = vec2(P.x * 34.0, P.y * 3.2 + uTime * 0.9);',
+      '    vec2 ti = floor(tp); vec2 tf = fract(tp) - 0.5;',
+      '    float rnd = h21(ti + 3.3);',
+      '    float lane = smoothstep(0.42, 0.06, abs(tf.x)) * step(0.78, rnd);',
+      '    float seg = 0.5 + 0.5 * sin(tf.y * 14.0 + rnd * 40.0);',
+      '    trail = lane * seg * 0.40 * step(0.35, vn(tp * vec2(1.0, 0.35)) * 1.25);',
+      '  }',
+      '  float big = beads(P + vec2(0.0, uTime * 0.012), 30.0, 0.60, 5.1);',
+      '  float mid = beads(P + vec2(0.31, 0.17), 62.0, 0.58, 17.7);',
+      '  float fine = beads(P, 118.0, 0.50, 31.3) * 0.50;',
+      '  float drops = clamp(big * 0.55 + mid * 0.45 + fine * 0.35 + trail * 0.50, 0.0, 1.2);',
+      '  float wipe = 0.0;',
+      '  {',
+      '    float dxL = P.x + 0.60, dyL = P.y;',
+      '    float rL = length(vec2(dxL, dyL));',
+      '    float phiL = atan(-dxL, dyL);',
+      '    wipe = max(wipe, step(0.04, rL) * step(rL, 0.64) * step(uLMin - 0.10, phiL) * step(phiL, 1.50));',
+      '  }',
+      '  {',
+      '    float dxR = P.x + 0.06, dyR = P.y;',
+      '    float rR = length(vec2(dxR, dyR));',
+      '    float phiR = atan(-dxR, dyR);',
+      '    wipe = max(wipe, step(0.05, rR) * step(rR, 0.66) * step(uRMin - 0.10, phiR) * step(phiR, 1.48));',
+      '  }',
+      '  float refill = uRefill * (0.18 + 0.50 * beads(P, 80.0, 0.45, 51.1));',
+      '  float zone = mix(1.0, refill, wipe);',
+      '  float a = (0.02 + drops * 0.52) * zone * uWet;',
+      '  vec3 col = mix(vec3(0.70, 0.80, 0.92), vec3(0.98, 1.0, 1.0), clamp(drops * 0.8, 0.0, 1.0));',
+      '  a = clamp(a, 0.0, 0.78);',
+      '  gl_FragColor = vec4(col, a);',
+      '  #include <tonemapping_fragment>',
+      '  #include <colorspace_fragment>',
+      '}'
+    ].join('\n')
+  });
 }
 
 /* ---------- shared build bags (static geometry merged per material) ---------- */
@@ -580,6 +659,23 @@ function buildCockpit3D(scene) {
     g.computeVertexNormals();
     var m = cpMesh(g, M.glass, root); m.renderOrder = 5; CP.parts.windshield = m;
   })();
+  function cpWindQuad(t0, t1, halfW, off) {
+    var B = [0, 1.045, -1.005], T = [0, 1.462, -0.335], gzn = [0, -0.849, 0.5285];
+    function P(t, s) { return [(B[0] + (T[0] - B[0]) * t) + s * halfW + gzn[0] * off, (B[1] + (T[1] - B[1]) * t) + gzn[1] * off, (B[2] + (T[2] - B[2]) * t) + gzn[2] * off]; }
+    var g = new THREE.BufferGeometry();
+    var v = new Float32Array([].concat(P(t0, -1), P(t0, 1), P(t1, 1), P(t1, -1)));
+    g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    g.computeVertexNormals();
+    return g;
+  }
+  // upper sun-shade tint band (frit gradient) always present on the windshield top
+  var sunTintMesh = cpMesh(cpWindQuad(0.58, 1.0, 0.805, 0.004), M.sunTint, root);
+  sunTintMesh.renderOrder = 6; CP.parts.sunTint = sunTintMesh;
+  // rain glass layer: droplets + running trails + wiper wipe fans (shown only when it rains)
+  var rainGlassMesh = cpMesh(cpWindQuad(0.0, 1.0, 0.815, 0.007), M.rainGlass, root);
+  rainGlassMesh.renderOrder = 7; rainGlassMesh.visible = false; CP.parts.rainGlass = rainGlassMesh;
 
   /* ====== 7. headlight switch knob on the left of the binnacle ====== */
   var hlKnob = new THREE.Group(); hlKnob.position.set(-0.715, 0.938, -0.862); root.add(hlKnob); CP.parts.headKnob = hlKnob;
@@ -592,7 +688,27 @@ function buildCockpit3D(scene) {
   var knLed = cpMesh(new THREE.CircleGeometry(0.0036, 10), M.led, hlKnob); knLed.position.set(0.045, 0.020, 0.010);
   var knLbl = cpMesh(new THREE.PlaneGeometry(0.026, 0.026), M.lampHead, hlKnob); knLbl.position.set(0, -0.030, 0.0105);
 
+  /* ====== 7b. round 15: centre console top pad + gear selector gate bezel (right of the fascia) ====== */
+  cpBag('leather', cpExtrude(cpRRShape(0.20, 0.30, 0.035), 0.030, 0.008, 2), partMatrix(0.44, 0.560, -0.735, -0.18, 0, 0));
+  cpBag('gloss', cpExtrude(cpRRShape(0.060, 0.170, 0.016), 0.007, 0.002, 2), partMatrix(0.44, 0.585, -0.760, -0.18, 0, 0));
+  cpBag('darkChrome', cpExtrude(cpRRRingShape(0.070, 0.180, 0.019, 0.060, 0.170, 0.016), 0.005, 0.0015, 2), partMatrix(0.44, 0.585, -0.760, -0.18, 0, 0));
+
   cpFlushBags(root);
+
+  /* ====== 7c. round 15: 3D gear selector (leather boot, brushed shaft, gloss knob, chrome gate studs) ====== */
+  (function () {
+    var gearG = new THREE.Group(); gearG.position.set(0.44, 0.590, -0.770); gearG.rotation.x = -0.18; root.add(gearG); CP.parts.gearLever = gearG;
+    var boot = cpMesh(new THREE.CylinderGeometry(0.015, 0.036, 0.064, 14), M.leather, gearG); boot.position.set(0, 0.030, 0.004);
+    var gknob = cpMesh(cpExtrude(cpRRShape(0.044, 0.034, 0.014), 0.032, 0.009, 3), M.gloss, gearG); gknob.position.set(0, 0.120, 0.006); gknob.rotation.x = Math.PI / 2 - 0.22;
+    var aluParts = [
+      { geo: new THREE.CylinderGeometry(0.0060, 0.0072, 0.070, 10), m: partMatrix(0, 0.082, 0.004) },
+      { geo: cpExtrude(cpRRShape(0.024, 0.010, 0.004), 0.004, 0.001, 1), m: partMatrix(0, 0.136, 0.004, Math.PI / 2 - 0.22, 0, 0) }
+    ];
+    for (var gi = 0; gi < 4; gi++) {
+      aluParts.push({ geo: new THREE.CircleGeometry(0.0034, 8), m: partMatrix(-0.018 + gi * 0.012, 0.008, 0.012, -Math.PI / 2 + 0.18, 0, 0) });
+    }
+    cpMesh(cpMerge(aluParts), M.alu, gearG);
+  })();
 
   /* ====== 8. steering wheel ====== */
   cpBuildWheel(root, WX);
@@ -647,23 +763,34 @@ function cpBuildWheel(root, WX) {
   cpMesh(rimG, M.wheelLeather, spin);
   var mk = cpMesh(new THREE.TorusGeometry(R, TU + 0.0008, 10, 4, 0.050), M.marker, spin);
   mk.rotation.z = Math.PI / 2 - 0.025;
+  // round 15: stitched leather grip bolsters at 10 & 2 o'clock (thicker wrap + two cream thread arcs each)
+  var bolsterList = [], stitchList = [];
+  for (var gs = -1; gs <= 1; gs += 2) {
+    var ac = Math.PI / 2 - gs * 0.62;
+    bolsterList.push({ geo: new THREE.TorusGeometry(R, TU + 0.0035, 12, 16, 0.50), m: partMatrix(0, 0, 0, 0, 0, ac - 0.25) });
+    stitchList.push({ geo: new THREE.TorusGeometry(R + TU * 0.24, 0.0016, 4, 18, 0.44), m: partMatrix(0, 0, 0.0212, 0.34, 0, ac - 0.22) });
+    stitchList.push({ geo: new THREE.TorusGeometry(R - TU * 0.24, 0.0016, 4, 18, 0.44), m: partMatrix(0, 0, 0.0212, -0.34, 0, ac - 0.22) });
+  }
+  cpMesh(cpMerge(bolsterList), M.wheelLeather, spin);
+  cpMesh(cpMerge(stitchList), M.stitch, spin);
 
   function spokeShape(pts) { var s = new THREE.Shape(); s.moveTo(pts[0][0], pts[0][1]); for (var i = 1; i < pts.length; i++) { s.lineTo(pts[i][0], pts[i][1]); } s.closePath(); return s; }
-  var lSpoke = spokeShape([[-0.050, 0.030], [-0.11, 0.033], [-0.194, 0.026], [-0.205, 0.010], [-0.205, -0.024], [-0.11, -0.034], [-0.050, -0.027]]);
-  var rSpoke = spokeShape([[0.050, 0.030], [0.11, 0.033], [0.194, 0.026], [0.205, 0.010], [0.205, -0.024], [0.11, -0.034], [0.050, -0.027]]);
-  var bSpoke = spokeShape([[-0.038, -0.046], [-0.032, -0.11], [-0.024, -0.198], [0.024, -0.198], [0.032, -0.11], [0.038, -0.046]]);
-  var hubCyl = new THREE.CylinderGeometry(0.056, 0.062, 0.036, 26);
+  // round 15: slimmer, more refined spokes (was 0.030..-0.034 wide)
+  var lSpoke = spokeShape([[-0.050, 0.021], [-0.11, 0.024], [-0.194, 0.019], [-0.205, 0.009], [-0.205, -0.015], [-0.11, -0.022], [-0.050, -0.019]]);
+  var rSpoke = spokeShape([[0.050, 0.021], [0.11, 0.024], [0.194, 0.019], [0.205, 0.009], [0.205, -0.015], [0.11, -0.022], [0.050, -0.019]]);
+  var bSpoke = spokeShape([[-0.030, -0.046], [-0.025, -0.11], [-0.018, -0.198], [0.018, -0.198], [0.025, -0.11], [0.030, -0.046]]);
+  var hubCyl = new THREE.CylinderGeometry(0.050, 0.056, 0.034, 26);
   var baseG = cpMerge([
-    { geo: cpExtrude(lSpoke, 0.022, 0.005, 2), m: partMatrix(0, 0, 0, 0, 0, 0) },
-    { geo: cpExtrude(rSpoke, 0.022, 0.005, 2), m: partMatrix(0, 0, 0, 0, 0, 0) },
-    { geo: cpExtrude(bSpoke, 0.022, 0.005, 2), m: partMatrix(0, 0, 0, 0, 0, 0) },
+    { geo: cpExtrude(lSpoke, 0.017, 0.004, 2), m: partMatrix(0, 0, 0, 0, 0, 0) },
+    { geo: cpExtrude(rSpoke, 0.017, 0.004, 2), m: partMatrix(0, 0, 0, 0, 0, 0) },
+    { geo: cpExtrude(bSpoke, 0.017, 0.004, 2), m: partMatrix(0, 0, 0, 0, 0, 0) },
     { geo: hubCyl, m: partMatrix(0, 0, -0.006, Math.PI / 2, 0, 0) }
   ]);
   cpMesh(baseG, M.plastic, spin);
   var trimG = cpMerge([
-    { geo: cpExtrude(cpRRShape(0.070, 0.0085, 0.003), 0.004, 0.001, 1), m: partMatrix(-0.130, 0.002, 0.0125, 0, 0, 0.015) },
-    { geo: cpExtrude(cpRRShape(0.070, 0.0085, 0.003), 0.004, 0.001, 1), m: partMatrix(0.130, 0.002, 0.0125, 0, 0, -0.015) },
-    { geo: cpExtrude(cpRRShape(0.0085, 0.076, 0.003), 0.004, 0.001, 1), m: partMatrix(0, -0.120, 0.0125, 0, 0, 0) }
+    { geo: cpExtrude(cpRRShape(0.060, 0.0065, 0.0025), 0.004, 0.001, 1), m: partMatrix(-0.130, 0.002, 0.0105, 0, 0, 0.015) },
+    { geo: cpExtrude(cpRRShape(0.060, 0.0065, 0.0025), 0.004, 0.001, 1), m: partMatrix(0.130, 0.002, 0.0105, 0, 0, -0.015) },
+    { geo: cpExtrude(cpRRShape(0.0065, 0.076, 0.0025), 0.004, 0.001, 1), m: partMatrix(0, -0.120, 0.0105, 0, 0, 0) }
   ]);
   cpMesh(trimG, M.alu, spin);
 
@@ -852,7 +979,8 @@ function cpInitInput() {
 
 /* ---------- dynamic LCD + nav screen canvas drawing ---------- */
 function cpDrawLcd() {
-  var k = CP.tex.lcdCv, g = k.g, W = k.c.width, H = k.c.height, c = S.car;
+  var k = CP.tex.lcdCv, g = k.g, W = 512, H = 304, c = S.car;
+  g.save(); g.setTransform(2, 0, 0, 2, 0, 0);   // round 15: 1024x608 canvas drawn in 512x304 design space
   var kmh = Math.round(Math.abs(c.v) * 3.6);
   var ph = S.night ? 2 : (S.dusk ? 1 : 0);
   var anySig = S.sigL || S.sigR || S.haz;
@@ -918,10 +1046,12 @@ function cpDrawLcd() {
   g.fillStyle = '#8ea3b8'; g.font = '700 15px ' + FONT_KR; g.fillText('AC 22.0°C · AUTO', W - 20, 258);
   g.textAlign = 'center';
   CP.state.lcdInfo = { speed: kmh, gear: gearLabel(c), cruise: crzOn ? Math.round(S.cruise.target) : 0, limit: lim, fuelPct: Math.round(fp * 100), odo: odoTxt, clock: clock, sigLOn: sigLOn, sigROn: sigROn, haz: !!S.haz, headOn: hl, highBeam: hb, headMode: S.headMode || 0 };
+  g.restore();
   CP.tex.lcd.needsUpdate = true;
 }
 function cpDrawNav() {
-  var k = CP.tex.navCv, g = k.g, W = k.c.width, H = k.c.height, c = S.car;
+  var k = CP.tex.navCv, g = k.g, W = 512, H = 288, c = S.car;
+  g.save(); g.setTransform(2, 0, 0, 2, 0, 0);   // round 15: 1024x576 canvas drawn in 512x288 design space
   var ph = S.night ? 2 : (S.dusk ? 1 : 0);
   var di = destInfo();
   g.fillStyle = '#060b14'; g.fillRect(0, 0, W, H);
@@ -952,6 +1082,7 @@ function cpDrawNav() {
   var gl = g.createLinearGradient(0, 0, W, H * 0.9);
   gl.addColorStop(0, 'rgba(255,255,255,0.10)'); gl.addColorStop(0.28, 'rgba(255,255,255,0)');
   g.fillStyle = gl; g.fillRect(0, 0, W, H);
+  g.restore();
   CP.tex.nav.needsUpdate = true;
 }
 
@@ -1054,17 +1185,44 @@ function updateCockpit3D(dt) {
   M.lampHigh.color.setRGB(hbOn ? 0.35 : 0.05, hbOn ? 0.68 : 0.10, hbOn ? 1.0 : 0.22);
   M.lampSide.color.setRGB(hlOn ? 0.32 : 0.06, hlOn ? 0.95 : 0.12, hlOn ? 0.42 : 0.09);
 
-  // 10) 3D wipers (rain only) — same phase/u as the HUD driver
+  // 10) 3D wipers: always mounted on the windshield — clear weather = parked at the bottom rest pose, rain = swept
   var wroot = P.wiperRoot;
   var wOn = !!S.rain;
-  if (wroot.visible !== wOn) { wroot.visible = wOn; }
+  if (wroot.visible !== true) { wroot.visible = true; }
+  if (!CP.rainGlassFreeze) {
   if (wOn) {
     var u = 0.5 - 0.5 * Math.cos((S.wiperPhase || 0) * Math.PI * 2);
     var u2 = 0.5 - 0.5 * Math.cos(((S.wiperPhase || 0) + 0.07) * Math.PI * 2);
     St.wiperU = u;
     P.wipL.rotation.z = 1.44 - 1.34 * Math.pow(u, 0.9);
     P.wipR.rotation.z = 1.40 - 1.28 * Math.pow(u2, 0.9);
+  } else {
+    St.wiperU = 0;
+    // parked pose sits slightly above the cowl so both blades stay visible at the bottom of the clear windshield
+    P.wipL.rotation.z = (St.parkL = 1.06);
+    P.wipR.rotation.z = (St.parkR = 0.94);
+    St._wipeC = undefined; St.lMin = 1.44; St.rMin = 1.40; St.wipeAge = 0;
   }
+  // 11) round 15: rain glass droplets + wiper wipe fans (uniforms follow the real blade sweep)
+  var rgU = CP.rainGlassUniforms, rgM = P.rainGlass;
+  if (rgM && rgM.visible !== wOn) { rgM.visible = wOn; }
+  if (rgU) {
+    rgU.uTime.value = (St._rgT = (St._rgT || 0) + (dt > 0 ? dt : 0.016));
+    rgU.uWet.value = wOn ? 1.0 : 0.0;
+    if (wOn) {
+      var wp2 = S.wiperPhase || 0;
+      if (St._wipeC === undefined || wp2 < St._wipeC) { St._wipeC = wp2; St.lMin = 1.44; St.rMin = 1.40; St.wipeAge = 0; }
+      St._wipeC = wp2;
+      if (P.wipL.rotation.z < St.lMin) { St.lMin = P.wipL.rotation.z; }
+      if (P.wipR.rotation.z < St.rMin) { St.rMin = P.wipR.rotation.z; }
+      St.wipeAge += (dt > 0 ? dt : 0.016);
+      var refill = clamp((wp2 - 0.45) / 0.55, 0, 1) * 0.55;
+      rgU.uLMin.value = St.lMin; rgU.uRMin.value = St.rMin; rgU.uRefill.value = refill;
+      St.rainRefill = refill;
+    } else { rgU.uLMin.value = 1.44; rgU.uRMin.value = 1.40; rgU.uRefill.value = 0; St.rainRefill = 0; }
+  }
+  }
+  if (P.sunTint && !P.sunTint.visible) { P.sunTint.visible = true; }
 }
 
 /* ---------- live mirrors: render the real rear world into the two render targets mapped on the 3D glass ---------- */
@@ -1106,8 +1264,27 @@ function cpInfo() {
   out.levers = { signalLeft: Math.round(St.leverL * 1000) / 1000, signalLeftDeg: Math.round(-St.leverL / DEG * 10) / 10, wiperRight: Math.round(St.leverR * 1000) / 1000, wiperRightDeg: Math.round(-St.leverR / DEG * 10) / 10, stalkLRotZ: Math.round(P.stalkL.rotation.z * 1000) / 1000, stalkRRotZ: Math.round(P.stalkR.rotation.z * 1000) / 1000 };
   out.hazard = { press: Math.round(St.hazPress * 1000) / 1000, posZ: Math.round(P.hazard.position.z * 10000) / 10000, emissive: Math.round(M.hazard.emissiveIntensity * 100) / 100, haz: !!S.haz, blinkOn: !!S.blinkOn };
   out.horn = { active: (typeof hornActive === 'function') ? hornActive() : !!S.horn, padPress: Math.round(St.hornPad * 1000) / 1000, padZ: Math.round(P.hornPad.position.z * 10000) / 10000, count: S.hornCount || 0, key: !!S.horn, hornT: Math.round((S.hornT || 0) * 1000) / 1000 };
-  out.headlight = { mode: S.headMode || 0, modeName: headModeName(), on: (typeof headlightOn === 'function') ? headlightOn() : null, highBeam: (typeof highBeamOn === 'function') ? highBeamOn() : null, knobAngle: Math.round(St.headKnob * 1000) / 1000, spotIntensity: A3.headSpots && A3.headSpots.length ? Math.round(A3.headSpots[0].intensity * 10) / 10 : 0, spotAngle: A3.headSpots && A3.headSpots.length ? Math.round(A3.headSpots[0].angle * 1000) / 1000 : 0, spotColor: A3.headSpots && A3.headSpots.length ? A3.headSpots[0].color.getHex() : 0, glowVisible: !!(A3.headGlow && A3.headGlow[0] && A3.headGlow[0].visible), glowOpacity: A3.headGlow && A3.headGlow[0] && A3.headGlow[0].material ? Math.round(A3.headGlow[0].material.opacity * 100) / 100 : 0, coneVisible: !!(A3.cones && A3.cones[0] && A3.cones[0].visible), lampHead: M.lampHead.color.getHex(), lampHigh: M.lampHigh.color.getHex() };
+  out.headlight = { mode: S.headMode || 0, modeName: headModeName(), on: (typeof headlightOn === 'function') ? headlightOn() : null, highBeam: (typeof highBeamOn === 'function') ? highBeamOn() : null, knobAngle: Math.round(St.headKnob * 1000) / 1000, spotIntensity: A3.headSpots && A3.headSpots.length ? Math.round(A3.headSpots[0].intensity * 10) / 10 : 0, spotAngle: A3.headSpots && A3.headSpots.length ? Math.round(A3.headSpots[0].angle * 1000) / 1000 : 0, spotColor: A3.headSpots && A3.headSpots.length ? A3.headSpots[0].color.getHex() : 0, glowVisible: !!(A3.headGlow && A3.headGlow[0] && A3.headGlow[0].visible), glowOpacity: A3.headGlow && A3.headGlow[0] && A3.headGlow[0].material ? Math.round(A3.headGlow[0].material.opacity * 100) / 100 : 0, coneVisible: !!(A3.cones && A3.cones[0] && A3.cones[0].visible), coneSoftShader: !!(A3.cones && A3.cones[0] && A3.cones[0].material && A3.cones[0].material.isShaderMaterial), coneOpacity: (A3.cones && A3.cones[0] && A3.cones[0].material && A3.cones[0].material.uniforms) ? A3.cones[0].material.uniforms.uOpacity.value : -1, lampHead: M.lampHead.color.getHex(), lampHigh: M.lampHigh.color.getHex() };
   out.wipers = { rootVisible: !!P.wiperRoot.visible, u: Math.round((St.wiperU || 0) * 1000) / 1000, leftRotZ: Math.round(P.wipL.rotation.z * 1000) / 1000, rightRotZ: Math.round(P.wipR.rotation.z * 1000) / 1000, rain: !!S.rain, phase: Math.round((S.wiperPhase || 0) * 1000) / 1000 };
+  if (RND.cam) {
+    function wipBBox(g, L, bl) {
+      var xs = [], ys = [];
+      for (var q = -1; q <= 1; q++) { var pp2 = cpProjectPoint(cpWorldOf(g, q * bl * 0.5, L, 0.012)); xs.push(pp2[0]); ys.push(pp2[1]); }
+      return [Math.round(Math.min.apply(null, xs)), Math.round(Math.min.apply(null, ys)), Math.round(Math.max.apply(null, xs)), Math.round(Math.max.apply(null, ys))];
+    }
+    out.wipers.bladeBBoxL = wipBBox(P.wipL, 0.36, 0.50);
+    out.wipers.bladeBBoxR = wipBBox(P.wipR, 0.38, 0.52);
+  }
+  // round 15: cockpit upgrades diagnostics (2x LCD/nav, rain glass wipe uniforms, parked wipers, gear lever, stitched wheel)
+  out.r15 = {
+    lcdRes: CP.tex.lcdCv ? [CP.tex.lcdCv.c.width, CP.tex.lcdCv.c.height] : null,
+    navRes: CP.tex.navCv ? [CP.tex.navCv.c.width, CP.tex.navCv.c.height] : null,
+    navMapRes: (typeof DOM3 !== 'undefined' && DOM3.nav) ? [DOM3.nav.width, DOM3.nav.height] : null,
+    sunTint: !!(P.sunTint && P.sunTint.visible),
+    rainGlass: P.rainGlass ? { visible: !!P.rainGlass.visible, wet: CP.rainGlassUniforms.uWet.value, lMin: Math.round(CP.rainGlassUniforms.uLMin.value * 1000) / 1000, rMin: Math.round(CP.rainGlassUniforms.uRMin.value * 1000) / 1000, refill: Math.round(CP.rainGlassUniforms.uRefill.value * 1000) / 1000 } : null,
+    wipersParked: (!S.rain) && !!P.wiperRoot.visible && Math.abs(P.wipL.rotation.z - 1.06) < 0.03 && Math.abs(P.wipR.rotation.z - 0.94) < 0.03,
+    gearLever: !!P.gearLever, stitchMat: !!CP.mats.stitch, spokeDepth: 0.017
+  };
   out.mirrors = { frames: St.mirrorFrames, rearRT: CP.rt ? [CP.rt.rear.width, CP.rt.rear.height] : null, sideRT: CP.rt ? [CP.rt.side.width, CP.rt.side.height] : null, rearGlassBBox: [], sideGlassBBox: [] };
   if (RND.cam && P.mirrorRearGlass) {
     function quadBBox(mesh, w, h) {

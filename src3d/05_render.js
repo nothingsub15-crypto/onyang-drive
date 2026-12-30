@@ -241,7 +241,7 @@ function applySky() {
     A3.hemi.color.setHex(0xdfa886); A3.hemi.groundColor.setHex(0x544648); A3.hemi.intensity = 1.26;
     A3.amb.intensity = 0.11;
     r.toneMappingExposure = 1.02;
-    RND.bloomStrength = 0.30; RND.bloomThreshold = 0.86; RND.haloStrength = 0.62; gp.halo = 0.62;
+    RND.bloomStrength = 0.30; RND.bloomThreshold = 0.96; RND.haloStrength = 0.56; gp.halo = 0.56;
     setGrade(1.01, 1.07, 1.16, 1.045, 1.0, 0.94, 0.006, 0.0, 0.022);
   } else {
     // round 13 day: lower afternoon sun (SUN_EL 17 deg) — warm backlight, long shadows, slightly warmer fill
@@ -321,6 +321,17 @@ function applySky() {
   if (W3.mats.leaf) {
     var lc = phase === 2 ? [0.05, 0.065, 0.115] : (phase === 1 ? [1.05, 0.74, 0.58] : [1.02, 1.03, 0.98]);
     W3.mats.leaf.color.setRGB(lc[0], lc[1], lc[2]);
+    // round 15: backlit translucency + wind-sway leaf shader uniforms (sun direction, fog, Mie scatter)
+    var lu = W3.mats.leaf.uniforms;
+    if (lu) {
+      var ld = phase === 2 ? moonDir3() : (phase === 1 ? duskDir3() : sunDir3());
+      lu.uTint.value.setRGB(lc[0], lc[1], lc[2]);
+      lu.uSunDir.value.copy(ld);
+      lu.uSunCol.value.setHex(phase === 2 ? 0x9fb4e8 : (phase === 1 ? 0xffa14e : 0xffe2b8));
+      lu.uSunAmt.value = (phase === 2 ? 0.06 : (phase === 1 ? 1.10 : 0.42)) * (rain ? 0.30 : 1.0);
+      if (scene.fog) { lu.uFogColor.value.copy(scene.fog.color); lu.uFogNear.value = scene.fog.near; lu.uFogFar.value = scene.fog.far; }
+      if (RND.fogSun) { lu.uFogSunDir.value.copy(RND.fogSun.dir.value); lu.uFogSunColor.value.copy(RND.fogSun.color.value); lu.uFogSunMix.value = RND.fogSun.mix.value; }
+    }
   }
   // car lamps (headlights come on at dusk and night; tail/brake/reverse follow the live brake state in updatePlayerCarVisual)
   // round 10: both the SUV and the sedan materials get the phase values so switching cars at any time of day stays consistent
@@ -330,8 +341,11 @@ function applySky() {
     var cm = cms[cmi];
     if (!cm) { continue; }
     cm.led.emissiveIntensity = phase === 2 ? 2.6 : (phase === 1 ? 2.0 : 1.15);
-    // keep the body's mirror-like sun/env reflection from blowing out into the bloom at dusk
-    cm.body.envMapIntensity = phase === 2 ? 0.35 : (phase === 1 ? 0.55 : 0.95);
+    // keep the body's mirror-like sun/env reflection from blowing out into the bloom at dusk (round 15: softer clearcoat)
+    cm.body.envMapIntensity = phase === 2 ? 0.32 : (phase === 1 ? 0.34 : 0.86);
+    cm.body.roughness = phase === 1 ? 0.42 : 0.24;
+    if ('clearcoatRoughness' in cm.body) { cm.body.clearcoatRoughness = phase === 1 ? 0.24 : (phase === 2 ? 0.10 : 0.09); }
+    if (cm.glass) { cm.glass.envMapIntensity = phase === 2 ? 0.7 : (phase === 1 ? 0.62 : 1.15); cm.glass.roughness = phase === 1 ? 0.14 : 0.06; }
     if (cm.tail) { cm.tail.emissiveIntensity = phase === 2 ? 2.1 : (phase === 1 ? 1.5 : 0.55); }
   }
   // round 14: headlight switch (L) — auto follows dusk/night, low beam on, high beam on, or off; drives the real 3D light intensity
@@ -352,7 +366,12 @@ function applySky() {
   }
   for (var c = 0; c < A3.cones.length; c++) {
     A3.cones[c].visible = headOn && RND.volOn;
-    if (A3.cones[c].material) { A3.cones[c].material.opacity = hiBeam ? 0.36 : (phase === 2 ? 0.26 : 0.16); }
+    if (A3.cones[c].material) {
+      var cOp = hiBeam ? 0.36 : (phase === 2 ? 0.28 : 0.18);
+      var cMat = A3.cones[c].material;
+      if (cMat.uniforms && cMat.uniforms.uOpacity) { cMat.uniforms.uOpacity.value = cOp; if (cMat.uniforms.uColor) { cMat.uniforms.uColor.value.setHex(hiBeam ? 0xeef4ff : 0xfff0d0); } }
+      else { cMat.opacity = cOp; }
+    }
     A3.cones[c].scale.set(hiBeam ? 1.18 : 1, hiBeam ? 1.18 : 1, 1);
   }
   if (A3.pedMats) {
@@ -373,6 +392,7 @@ function applySky() {
   A3.sun.castShadow = RND.shadowOn;
   if (A3.sunRays) { A3.sunRays.visible = false; }
   RND.rainApplied = rain;
+  updateSkyDomeUniforms(phase, rain);
   applyWeather();
 }
 
@@ -556,12 +576,12 @@ function updateSunAndShadow() {
   if (!night) {
     A3.sunSprite.visible = true;
     A3.sunSprite.material.color.setHex(dusk ? 0xffa85c : 0xfff3d8);
-    A3.sunSprite.material.opacity = dusk ? 0.66 : 0.60;
+    A3.sunSprite.material.opacity = dusk ? 0.58 : 0.60;
     A3.sunSprite.position.set(cx + dir.x * 900, dir.y * 900, cz + dir.z * 900);
     if (A3.sunHalo) {
       A3.sunHalo.visible = true;
       A3.haloMat.color.setHex(dusk ? 0xff9450 : 0xfff0d4);
-      A3.haloMat.opacity = dusk ? 0.42 : 0.19;
+      A3.haloMat.opacity = dusk ? 0.34 : 0.19;
       A3.sunHalo.scale.set(dusk ? 780 : 660, dusk ? 780 : 660, 1);
       A3.sunHalo.position.set(cx + dir.x * 900, dir.y * 900, cz + dir.z * 900);
     }
@@ -601,6 +621,8 @@ function render3D(dt) {
   if (A3.carExt) { for (var ei = 0; ei < A3.carExt.length; ei++) { A3.carExt[ei].visible = !hideExt; } }
   updatePlayerCarVisual(dt);
   updateRainVisual(dt);
+  if (W3.mats.leaf && W3.mats.leaf.uniforms) { W3.mats.leaf.uniforms.uTime.value = (RND.leafT = (RND.leafT || 0) + (dt || 0.016)); }
+  if (A3.skyDome) { A3.skyDome.material.uniforms.uTime.value = RND.leafT || 0; }
   updateSpray(dt);
   updateTrafficVisual();
   updateTrainVisual();
@@ -612,6 +634,7 @@ function render3D(dt) {
   updateLampGlow(cx, cz, S.night ? 2 : (S.dusk ? 1 : 0), RND.volOn);
   updateSunAndShadow();
   if (W3.hillGroup) { W3.hillGroup.position.set(RND.cam.position.x, RND.cam.position.y * 0.85, RND.cam.position.z); }
+  if (A3.skyDome) { A3.skyDome.position.copy(RND.cam.position); }   // round 15: sky dome rides with the camera
   // round 7: subtle cloud drift — the equirect sky dome turns very slowly (~4 min per degree)
   if (scene.backgroundRotation) { scene.backgroundRotation.y = (S.t * 0.0024) % (Math.PI * 2); RND.skyDrift = scene.backgroundRotation.y; }
   A3.carG.updateMatrixWorld(true);
@@ -862,6 +885,11 @@ function installCinematicMaterials(scene) {
   installProcNoise(M3.signs2, { scale: 0.55, dust: 0.10, grit: 0.035, lift: 0.05 });
   installProcNoise(M3.wallConc, { scale: 0.5, dust: 0.14, grit: 0.04, lift: 0.05 });
   installProcNoise(M3.wallBrick, { scale: 0.5, dust: 0.12, grit: 0.04, lift: 0.05 });
+  // round 15: worn lane paint, mottled grass / dirt patches and weathered plaza slabs
+  installProcNoise(M3.mark, { scale: 0.65, dust: 0.16, grit: 0.055, lift: 0.07 });
+  installProcNoise(M3.area, { scale: 0.42, dust: 0.22, grit: 0.10, lift: 0.14 });
+  installProcNoise(M3.terrain, { scale: 0.11, dust: 0.18, grit: 0.07, lift: 0.09 });
+  installProcNoise(M3.plaza, { scale: 0.45, dust: 0.14, grit: 0.05, lift: 0.06 });
   var cm = A3.carMats, sm = A3.sedMats;
   if (cm && cm.body) { installProcNoise(cm.body, { scale: 1.2, dust: 0.04, grit: 0.018, rough: 0.30, lift: 0.02, local: true }); }
   if (sm && sm.body && sm.body !== (cm && cm.body)) { installProcNoise(sm.body, { scale: 1.2, dust: 0.04, grit: 0.018, rough: 0.30, lift: 0.02, local: true }); }
