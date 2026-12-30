@@ -24,6 +24,7 @@ function mixHex(a, b, t) {
   return rgbHex(lerp(A[0], B[0], t), lerp(A[1], B[1], t), lerp(A[2], B[2], t));
 }
 var DEG = Math.PI / 180;
+var RAD2DEG = 180 / Math.PI;
 /* ================= round 10: reAL terrain — baked DEM grid (AWS Terrain Tiles z14), decimetres relative to the start elevation ================= */
 var TERR = M.terrain || null;
 /* TER(x, y): height of the ground in metres relative to the start point (0 = 온천대로 start, ~-17 at 곡교천 water, +18 at 금곡초, +239 on the far ridge).
@@ -77,9 +78,18 @@ var roadSigns = [], speedSigns = [], landmarkSigns = [], drains = [], arches = [
 var stationB = null;
 var pedPaths = [], pedestrians = [], pedStats = {}, pedSeed = 20261229, pedFrameNo = 0, pedDrawn = 0;
 var CELL = 16, ACELL = 32, GOFF = 1024, MCELL = 100;
-var SUN_AZ = 248 * DEG, SUN_EL = 23 * DEG;
+var SUN_AZ = 248 * DEG, SUN_EL = 17 * DEG;   // round 13: lower afternoon sun (was 23 deg) for low-angle backlight / long shadows
 var SUNX = Math.sin(SUN_AZ) * Math.cos(SUN_EL), SUNY = Math.cos(SUN_AZ) * Math.cos(SUN_EL), SUNZ = Math.sin(SUN_EL);
 var SH_TAN = SUNZ / Math.cos(SUN_EL); // tan(elevation)
+/* round 13: real gear-ratio steering — one physical state (front road-wheel steer angle c.steer, rad) and the steering
+   wheel angle is exactly wheelAngle × STEER_RATIO (degrees). 15:1 class (14~16:1 real passenger car / SUV).
+   Parked lock 0.56 rad (32.1 deg road wheel) -> 481 deg at the steering wheel (~2.7 turns lock to lock). */
+var STEER_RATIO = 15.0;          // steering wheel deg per road wheel deg
+var STEER_LOCK_MAX = 0.56;       // rad, full lock at standstill
+var STEER_GRIP_A = 7.4;          // m/s^2 cornering budget used to size the speed-sensitive lock
+var STEER_WHEEL_RATE_TURN = 720;    // deg/s at the steering wheel (turning into the lock)
+var STEER_WHEEL_RATE_RETURN = 840;  // deg/s (releasing / counter-steering back)
+var STEER_WHEEL_RATE_CASTER = 420;  // deg/s hands-off caster self-centering
 var initialized = false;
 
 var WALLC = ['#e7e0d3', '#dccfba', '#d5c8b1', '#cbc8c2', '#e4d9c5', '#bed3c8', '#d9b9a4', '#c8a58f', '#bd8d76', '#d8dad7', '#e1d3b1', '#c4cbd3', '#efe9dc', '#d0b9a3'];
@@ -2402,11 +2412,11 @@ function placeCarAtStart() {
   S.car.carY = TER(st.x, st.y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(st.x, st.y, st.a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.camYaw = st.a;
   S.lastRoad = { x: st.x, y: st.y, a: st.a };
-  S.shake = 0;
+  S.shake = 0; S.shakeDrive = 0; S.shakeLevel = 0; S._prevSlopePitch = undefined; S._prevOffroad = undefined; S._prevOnBridge = undefined;
   cancelSignals(); if (S.cruise) { S.cruise.on = false; }
 }
 function OD_startGame(mode) {
-  S.mode = mode; S.state = 'drive'; S.t = 0; S.shake = 0; S.noticeT = 0; S.notice = ''; S.noticeQ = []; S.collCd = 0; S.newBest = false;
+  S.mode = mode; S.state = 'drive'; S.t = 0; S.shake = 0; S.shakeDrive = 0; S.shakeLevel = 0; S.noticeT = 0; S.notice = ''; S.noticeQ = []; S.collCd = 0; S.newBest = false;
   S.keys = {};
   for (var kk in kbdHold) { if (kbdHold[kk]) { S.keys[kk] = true; } }   // keys held while clicking start carry over
   placeCarAtStart();
@@ -2469,7 +2479,7 @@ function resetCar(msg) {
   S.car.vl = 0; S.car.gear = 1; S.car.shiftT = 0; S.car.latAcc = 0;
   S.car.carY = TER(lr.x, lr.y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(lr.x, lr.y, lr.a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.camYaw = lr.a;
-  S.shake = 0;
+  S.shake = 0; S.shakeDrive = 0; S.shakeLevel = 0; S._prevSlopePitch = undefined; S._prevOffroad = undefined; S._prevOnBridge = undefined;
   if (S.cruise) { S.cruise.on = false; }
   notice(msg || '도로로 복귀했습니다', 2.0);
 }
@@ -2592,27 +2602,46 @@ function OD_step(dt) {
     // a car at rest on a slope holds unless the engine or brake is pressed (no creep)
     if (v0 === 0 && !thr && !brk && !hand && !crz && Math.abs(v) < 0.30) { v = 0; }
   }
-  // round 8 steering: bicycle model — yaw rate = v * tan(steer) / wheelbase (2.78 m = 1.42 + 1.36 m axles)
-  // speed-sensitive lock: 32 deg parked, ~13.7 deg at 19 km/h, ~8.7 deg at 30 km/h, ~3.3 deg at 60 km/h, ~1.4 deg at 100 km/h
+  // round 13 steering: bicycle model — yaw rate = v * tan(steer) / wheelbase (2.78 m = 1.42 + 1.36 m axles).
+  // Speed-sensitive lock is now sized to the available grip (corner at ~STEER_GRIP_A m/s^2), so the old 0.56/(1+0.125v+0.024v^2)
+  // curve that made 20-50 km/h feel dull (only 8.7 deg / 4.4 deg of road wheel) is replaced by a livelier, grip-shaped lock:
+  //   standstill 32.1 deg -> 16.4 deg @ 30 km/h -> 6.1 deg @ 50 km/h -> 3.1 deg @ 70 km/h -> 1.5 deg @ 100 km/h
   var av = Math.abs(v);
-  var steerMax = 0.56 / (1 + av * 0.125 + av * av * 0.024);
+  var gripLock = Math.atan((2.78 * STEER_GRIP_A) / (av * av + 0.45));
+  var steerMax = Math.min(STEER_LOCK_MAX, gripLock);
   c.steerMax = steerMax;
   var targetSteer = st * steerMax;
-  // round 10 (NEONBAY-inspired steering feel): a rate-limited rack instead of an exponential snap (turn 2.6 rad/s, return 3.6 rad/s),
-  // plus gentle caster self-centering: with hands off above 4 m/s the front wheels align with the front axle's travel direction
+  // Round 13 rack: a real gear-ratio steering. The rack rate is limited at the STEERING WHEEL in deg/s (540 turn / 640 return /
+  // 300 caster) and converted to road-wheel rad/s through the 15:1 ratio -> 0.63 / 0.74 / 0.35 rad/s at the front wheels.
+  // An ease-out taper over the last ~0.05 rad (11 deg at the wheel) lets the wheel settle into the lock without a hard stop.
+  // Caster self-centering (hands off above 4 m/s) still aligns the front wheels with the front axle's travel direction.
+  var prevSteer = c.steer;
   var towards = (st !== 0) && (c.steer * st >= -1e-6);
   var STUNE = S.steerTune || null;
-  var steerRate = towards ? (STUNE ? STUNE.turn : 2.4) : (STUNE ? STUNE.ret : 3.4);
+  var wheelRateDeg = towards ? (STUNE && STUNE.turnDeg !== undefined ? STUNE.turnDeg : STEER_WHEEL_RATE_TURN)
+    : (STUNE && STUNE.retDeg !== undefined ? STUNE.retDeg : STEER_WHEEL_RATE_RETURN);
+  var steerRate = (wheelRateDeg * DEG) / STEER_RATIO;   // rad/s at the road wheel
   if (st === 0 && av > 4.0 && !hand) {
     // round 11: caster trail toward the front axle's actual travel direction (body slip + yaw arm) instead of the old scripted slip
     var fslip = Math.atan2((c.vl || 0) + (c.yawRate || 0) * 1.42, Math.max(av, 0.6));
     var casterTarget = (STUNE && STUNE.casterK !== undefined ? STUNE.casterK : 0.8) * clamp(fslip, -0.30, 0.30);
     targetSteer = casterTarget;
-    steerRate = STUNE ? STUNE.caster : 1.0;
+    steerRate = ((STUNE && STUNE.casterDeg !== undefined ? STUNE.casterDeg : STEER_WHEEL_RATE_CASTER) * DEG) / STEER_RATIO;
   }
-  c.steer += clamp(targetSteer - c.steer, -steerRate * dt, steerRate * dt);
-  if (st === 0 && Math.abs(c.steer) < 2e-4) { c.steer = 0; }
-  var scrub = 1 - 0.28 * Math.min(1, av / 34);        // subtle high-speed understeer curve
+  var dSteer = targetSteer - c.steer;
+  var maxStep = steerRate * dt;
+  var adS = Math.abs(dSteer);
+  if (adS < 0.05) { maxStep *= Math.max(0.25, adS / 0.05); }   // smooth ease-out into the target (no snap stop)
+  if (adS <= maxStep) { c.steer = targetSteer; } else { c.steer += (dSteer > 0 ? maxStep : -maxStep); }
+  if (st === 0 && Math.abs(targetSteer) < 2e-4 && Math.abs(c.steer) < 4e-4) { c.steer = 0; }
+  // one physical state -> exact gear-ratio linkage: steering wheel deg = road wheel deg × STEER_RATIO
+  c.wheelAngle = c.steer;
+  c.wheelAngleDeg = c.steer * RAD2DEG;
+  c.steerRatio = STEER_RATIO;
+  c.steerWheelDeg = c.steer * STEER_RATIO * RAD2DEG;
+  c.steerWheelVel = dt > 0 ? ((c.steer - prevSteer) * STEER_RATIO * RAD2DEG) / dt : 0;   // deg/s at the steering wheel
+  c.steerWheelMaxDeg = steerMax * STEER_RATIO * RAD2DEG;
+  var scrub = 1 - 0.24 * Math.min(1, av / 34);        // subtle high-speed understeer curve
   var yawRate = (v / 2.78) * Math.tan(c.steer) * scrub;
   if (hand) { yawRate *= 1.55; }
   c.yawRate = yawRate;
@@ -2791,6 +2820,28 @@ function OD_step(dt) {
     }
   }
   if (offroad && Math.abs(v) > 2.5 && S._bumpCd <= 0) { S.cabinKick = Math.min(0.4, (S.cabinKick || 0) + 0.03 + Math.min(0.05, Math.abs(v) * 0.004)); S._bumpCd = 0.18; }
+  // ---- round 13: cinematic camera shake (continuous road/speed/off-road micro-vibration + decaying transition kicks) ----
+  // 0 while stationary or creeping; high-speed (45+ km/h) adds a faint rumble, off-road a rougher coarse shake,
+  // ramp/slope joins, bridge deck joins and curb/off-road transitions throw a decaying impulse (consumed by setupCameraForView).
+  var kmhS = av * 3.6;
+  var spdK = clamp((kmhS - 45) / 75, 0, 1);
+  var sBass = Math.sin(c.x * 1.9 + c.y * 2.7) * 0.5 + Math.sin(c.x * 4.3 - c.y * 3.7 + 1.3) * 0.35 + Math.sin(c.x * 9.1 + c.y * 7.9 + 0.4) * 0.15;
+  var driveAmp = spdK * spdK * (0.72 + 0.28 * sBass) * 0.24;
+  driveAmp += Math.min(0.08, Math.abs(c.latAcc || 0) * 0.006) * spdK;
+  if (offroad) { driveAmp = Math.max(driveAmp, clamp(kmhS / 10, 0, 1) * (0.18 + 0.50 * clamp(kmhS / 45, 0, 1)) * (0.60 + 0.40 * sBass)); }
+  if (Math.abs(v) < 0.3) { driveAmp = 0; }
+  S.shakeDrive = driveAmp;
+  var spNow = c.slopePitch || 0;
+  if (S._prevSlopePitch !== undefined && Math.abs(v) > 3) {
+    var dsp = Math.abs(spNow - S._prevSlopePitch) / Math.max(dt, 1e-3);
+    if (dsp > 0.55) { S.shake = Math.max(S.shake, Math.min(0.5, 0.12 + dsp * 0.12)); }
+  }
+  S._prevSlopePitch = spNow;
+  if (S._prevOffroad !== undefined && S._prevOffroad !== offroad && Math.abs(v) > 2.5) { S.shake = Math.max(S.shake, Math.min(0.45, 0.14 + Math.abs(v) * 0.012)); }
+  S._prevOffroad = offroad;
+  if (S._prevOnBridge !== undefined && S._prevOnBridge !== !!c.onBridge && Math.abs(v) > 2.5) { S.shake = Math.max(S.shake, 0.16 + Math.min(0.18, Math.abs(v) * 0.006)); }
+  S._prevOnBridge = !!c.onBridge;
+  S.shakeLevel = Math.min(1.5, (S.shake || 0) + (S.shakeDrive || 0));
   if (S.mode === 'mission') { updateMission(dt); }
 }
 
@@ -4566,7 +4617,7 @@ function texPedShadow() {
 
 /* ---------- sky (equirectangular, HDR-style: sun, glowing horizon, gradient zenith, clouds) — phase 0 day, 1 dusk, 2 night ---------- */
 var SKY = { day: null, dusk: null, night: null };
-var DUSK_EL = 8 * DEG;   // low evening sun (long shadows)
+var DUSK_EL = 6 * DEG;   // round 13: lower evening sun (was 8 deg) — longer shadows, stronger low-angle backlight
 /* round 7: painterly cumulus sprite (448x224) — soft layered lobes (wide gaussian-like falloff so overlapping
    billows melt together instead of showing hard cartoon circle rims), sun-lit crowns, cool shade underside,
    dry-brush dabs inside and a feathered ragged rim. mode: 0 day / 1 dusk / 2 night; warm = lit by the low sun */
@@ -4739,7 +4790,7 @@ function buildSkyCanvas(phase) {
   }
   if (!night && !dusk) {
     // warm haze around the sun + bright horizon band under it (drawn under the clouds)
-    bigGlow(sx, sy, 250 * KS, 'rgba(255,246,220,0.78)', 'rgba(255,236,198,0.26)');
+    bigGlow(sx, sy, 300 * KS, 'rgba(255,244,214,0.80)', 'rgba(255,232,190,0.30)');
     for (var oxh = -W; oxh <= W; oxh += W) {
       var hg = g.createRadialGradient(sx + oxh, H * 0.5, 0, sx + oxh, H * 0.5, 320 * KS);
       hg.addColorStop(0, 'rgba(255,244,220,0.55)'); hg.addColorStop(0.5, 'rgba(240,236,224,0.18)'); hg.addColorStop(1, 'rgba(240,236,224,0)');
@@ -4754,7 +4805,7 @@ function buildSkyCanvas(phase) {
     g.fillStyle = '#fffdf6'; g.beginPath(); g.arc(sx, sy, 12 * KS, 0, 6.283); g.fill();
   } else if (dusk) {
     // low orange sun: big warm halo under the clouds, bright band along the horizon, lit cloud undersides
-    bigGlow(sx, sy, 400 * KS, 'rgba(255,172,94,0.92)', 'rgba(255,136,66,0.30)');
+    bigGlow(sx, sy, 520 * KS, 'rgba(255,168,88,0.94)', 'rgba(255,132,62,0.34)');
     for (var oxh2 = -W; oxh2 <= W; oxh2 += W) {
       var hg2 = g.createRadialGradient(sx + oxh2, H * 0.5, 0, sx + oxh2, H * 0.5, 390 * KS);
       hg2.addColorStop(0, 'rgba(255,196,120,0.62)'); hg2.addColorStop(0.45, 'rgba(240,150,110,0.22)'); hg2.addColorStop(1, 'rgba(240,150,110,0)');
@@ -4807,6 +4858,91 @@ function getSkyTexture(phase, renderer, pmrem) {
     } catch (e) { SKY[key].env = null; }
   }
   return SKY[key];
+}
+
+/* ================= round 13: procedural surface noise + aerial-perspective fog scatter (shader hooks) =================
+   Both are pure procedural GLSL injected through onBeforeCompile: no textures, no external files, no extra draw calls.
+   The surface noise is a world-space (or object-space for the car) hash value-noise fbm that fades dust / grime /
+   fine grit into diffuseColor and — on standard/physical materials — varies roughnessFactor.
+   The fog scatter replaces <fog_fragment> so distant geometry takes a warm Mie-like tint toward the sun direction. */
+var PROC_NOISE_GLSL = [
+  'float pnHash(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }',
+  'float pnVal(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);',
+  '  float a = pnHash(i), b = pnHash(i + vec2(1.0, 0.0)), c = pnHash(i + vec2(0.0, 1.0)), d = pnHash(i + vec2(1.0, 1.0));',
+  '  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y); }',
+  'float pnFbm(vec2 p){ return 0.62 * pnVal(p) + 0.38 * pnVal(p * 2.31 + 4.7); }'
+].join('\n');
+
+function installProcNoise(mat, opt) {
+  if (!mat || mat.userData.procNoise) { return mat; }
+  opt = opt || {};
+  var sc = (opt.scale === undefined ? 0.35 : opt.scale);
+  var dust = (opt.dust === undefined ? 0.10 : opt.dust);
+  var grit = (opt.grit === undefined ? 0.045 : opt.grit);
+  var rgh = (opt.rough === undefined ? 0.0 : opt.rough);
+  var lift = (opt.lift === undefined ? 0.0 : opt.lift);
+  var local = !!opt.local;
+  var tag = '|pn' + sc + '_' + dust + '_' + grit + '_' + rgh + '_' + lift + '_' + (local ? 1 : 0);
+  mat.userData.procNoise = { scale: sc, dust: dust, grit: grit, rough: rgh, lift: lift, local: local };
+  var prevOBC = mat.onBeforeCompile;
+  var prevKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = function (shader) {
+    if (prevOBC && prevOBC !== THREE.Material.prototype.onBeforeCompile) { prevOBC.call(mat, shader); }
+    shader.vertexShader = 'varying vec3 vPNPos;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\n  vPNPos = ' + (local ? 'position' : '(modelMatrix * vec4(transformed, 1.0)).xyz') + ';');
+    var inj = '#include <color_fragment>\n  {\n' +
+      '    vec2 pnP = (vPNPos.xz + vec2(vPNPos.y * 0.37, vPNPos.y * 0.53)) * ' + sc.toFixed(3) + ';\n' +
+      '    float pnA = pnFbm(pnP);\n' +
+      '    float pnB = pnVal(pnP * 3.7 + 17.3);\n' +
+      '    float pnDirt = smoothstep(0.40, 0.86, pnA);\n' +
+      '    diffuseColor.rgb *= (1.0 + ' + grit.toFixed(3) + ' * (pnB - 0.5) * 2.0) * (1.0 - ' + dust.toFixed(3) + ' * pnDirt + ' + lift.toFixed(3) + ' * pnDirt * pnB);\n' +
+      '  }';
+    shader.fragmentShader = 'varying vec3 vPNPos;\n' + PROC_NOISE_GLSL + '\n' + shader.fragmentShader.replace('#include <color_fragment>', inj);
+    if (rgh > 0) {
+      var injR = '#include <roughnessmap_fragment>\n  {\n' +
+        '    vec2 pnR = (vPNPos.xz + vec2(vPNPos.y * 0.31, 3.0)) * ' + (sc * 0.83).toFixed(3) + ';\n' +
+        '    float pnRn = pnFbm(pnR);\n' +
+        '    roughnessFactor = clamp(roughnessFactor * (' + (1 - rgh).toFixed(3) + ' + ' + (2 * rgh).toFixed(3) + ' * pnRn), 0.02, 1.0);\n' +
+        '  }';
+      shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', injR);
+    }
+  };
+  mat.customProgramCacheKey = function () {
+    var base = (prevKey && prevKey !== THREE.Material.prototype.customProgramCacheKey) ? prevKey.call(mat) : '';
+    return base + tag;
+  };
+  return mat;
+}
+
+function installFogScatter(mat) {
+  if (!mat || mat.userData.fogScatter) { return mat; }
+  mat.userData.fogScatter = true;
+  var prevOBC = mat.onBeforeCompile;
+  var prevKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = function (shader) {
+    if (prevOBC && prevOBC !== THREE.Material.prototype.onBeforeCompile) { prevOBC.call(mat, shader); }
+    if (RND && RND.fogSun) {
+      shader.uniforms.fogSunDir = RND.fogSun.dir;
+      shader.uniforms.fogSunColor = RND.fogSun.color;
+      shader.uniforms.fogSunMix = RND.fogSun.mix;
+    }
+    shader.vertexShader = 'varying vec3 vFogRay;\n' + shader.vertexShader.replace('#include <fog_vertex>',
+      '#include <fog_vertex>\n  {\n    vec4 frw = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\n    frw = instanceMatrix * frw;\n#endif\n    frw = modelMatrix * frw;\n    vFogRay = frw.xyz - cameraPosition;\n  }');
+    var fogInj = '#ifdef USE_FOG\n  {\n' +
+      '    float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );\n' +
+      '    float fogSunD = max( dot( normalize( vFogRay ), fogSunDir ), 0.0 );\n' +
+      '    float fogSunAmt = ( pow( fogSunD, 3.0 ) * 0.60 + pow( fogSunD, 1.25 ) * 0.40 ) * fogSunMix;\n' +
+      '    vec3 fogCol = mix( fogColor, fogSunColor, clamp( fogSunAmt, 0.0, 1.0 ) );\n' +
+      '    gl_FragColor.rgb = mix( gl_FragColor.rgb, fogCol, fogFactor );\n' +
+      '  }\n#endif';
+    shader.fragmentShader = 'varying vec3 vFogRay;\nuniform vec3 fogSunDir;\nuniform vec3 fogSunColor;\nuniform float fogSunMix;\n' +
+      shader.fragmentShader.replace('#include <fog_fragment>', fogInj);
+  };
+  mat.customProgramCacheKey = function () {
+    var base = (prevKey && prevKey !== THREE.Material.prototype.customProgramCacheKey) ? prevKey.call(mat) : '';
+    return base + '|fogscat';
+  };
+  return mat;
 }
 
 /* [03_world] builds the three.js scene from the map data: ground, roads, markings, buildings, roofs, signs, trees, poles, signals, walls, rails */
@@ -5323,6 +5459,7 @@ function buildRoads() {
   var matK = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
   addToScene(gk.toMesh(matK, false, false));
   W3.mats.sidewalk = matS;
+  W3.mats.kerb = matK;       // round 13: kerb faces get procedural dirt noise
 }
 
 /* sidewalk / plaza slab pattern is a near-field detail: blend to the flat average colour with distance
@@ -7206,8 +7343,9 @@ function buildWallsFences() {
       obbBox(gf, px, py, 0, ang, 0.04, 0.04, 0, f2.h, fy);
     }
   }
-  addToScene(gf.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true }), true, false));
-  // bollards
+  var fenceMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  addToScene(gf.toMesh(fenceMat, true, false));
+  W3.mats.guard = fenceMat;  // round 13: pedestrian guard fences / rails get procedural dirt noise
   var gb = new Geo(), bc = C3('#c9c4b8');
   for (i = 0; i < bollards.length; i++) {
     var b2 = bollards[i];
@@ -9672,8 +9810,10 @@ function updatePlayerCarVisual(dt) {
     if (A3.carMats.amberL) { A3.carMats.amberL.emissiveIntensity = (ambOn && (S.sigL || S.haz)) ? (ph === 2 ? 3.4 : 2.6) : 0.02; }
     if (A3.carMats.amberR) { A3.carMats.amberR.emissiveIntensity = (ambOn && (S.sigR || S.haz)) ? (ph === 2 ? 3.4 : 2.6) : 0.02; }
   }
-  // steering diagnostics for tests / reports
-  A3.steerDiag = { steer: c.steer, steerMax: c.steerMax || 0.55, yawRate: c.yawRate || 0, camLag: (function () { var d = c.a - S.camYaw; while (d > Math.PI) { d -= 2 * Math.PI; } while (d < -Math.PI) { d += 2 * Math.PI; } return d; })(), roll: dyn.r, pitch: dyn.p, slopePitch: c.slopePitch || 0, slopeSin: c.slopeSin || 0, carType: S.carType || 'suv', wheelDeg: clamp((c.steer || 0) / (c.steerMax || 0.55), -1, 1) * 110 };
+  // steering diagnostics for tests / reports (round 13: wheelDeg is the real gear-ratio steering wheel angle)
+  A3.steerDiag = { steer: c.steer, steerMax: c.steerMax || 0.55, yawRate: c.yawRate || 0, camLag: (function () { var d = c.a - S.camYaw; while (d > Math.PI) { d -= 2 * Math.PI; } while (d < -Math.PI) { d += 2 * Math.PI; } return d; })(), roll: dyn.r, pitch: dyn.p, slopePitch: c.slopePitch || 0, slopeSin: c.slopeSin || 0, carType: S.carType || 'suv',
+    wheelDeg: (c.steerWheelDeg !== undefined ? c.steerWheelDeg : clamp((c.steer || 0) / (c.steerMax || 0.55), -1, 1) * 110), wheelAngleDeg: c.wheelAngleDeg || 0, steeringWheelDeg: c.steerWheelDeg || 0, steerRatio: c.steerRatio || STEER_RATIO,
+    frontWheelRotY: (function () { var w = null; for (var i = 0; i < A3.wheels.length; i++) { if (A3.wheels[i].steer) { w = A3.wheels[i]; break; } } return w ? w.pivot.rotation.y : null; })() };
 }
 
 
@@ -10030,9 +10170,11 @@ function updateLampGlow(cx, cz, phase, enabled) {
   }
 }
 
-/* [05_render] WebGL renderer, cameras per view, sky/light day-night switching, sun shafts, scissor mirror passes */
+/* [05_render] WebGL renderer, cameras per view, sky/light day-night switching, sun shafts, scissor mirror passes,
+   round 13 cinematic post (halation / radial motion blur / filmic grade) + fog scatter + spray particles */
 
-var RND = { renderer: null, canvas: null, w: 1280, h: 720, dpr: 1, cam: null, rearCam: null, sideCam: null, rearTgt: null, sideTgt: null, frameNo: 0, ready: false, stats: { calls: 0, tris: 0 }, shadowOn: true, volOn: true, nightApplied: null, bloomOn: true, bloomStrength: 0.35 };
+var RND = { renderer: null, canvas: null, w: 1280, h: 720, dpr: 1, cam: null, rearCam: null, sideCam: null, rearTgt: null, sideTgt: null, frameNo: 0, ready: false, stats: { calls: 0, tris: 0 }, shadowOn: true, volOn: true, nightApplied: null, bloomOn: true, bloomStrength: 0.35, haloStrength: 0.35,
+  motionBlur: 0, motionBlurTarget: 0, fogSun: null, fogScatterMats: 0, procNoiseMats: 0, gradeP: null, gradeCss: '', useBloomNow: false };
 var _v1 = null, _v2 = null;
 
 function initRenderer3D(cv) {
@@ -10049,6 +10191,10 @@ function initRenderer3D(cv) {
   var scene = new THREE.Scene();
   R3.scene = scene; W3.scene = scene;
   _v1 = new THREE.Vector3(); _v2 = new THREE.Vector3();
+  // round 13: shared aerial-perspective fog-scatter uniforms (patched into every fogged material via onBeforeCompile)
+  RND.fogSun = { dir: { value: new THREE.Vector3(0.3, 0.25, 0.9) }, color: { value: new THREE.Color(0xffe4bc) }, mix: { value: 0.5 } };
+  RND.gradeP = { bright: 1.0, contrast: 1.04, sat: 1.08, gain: [1.0, 1.0, 1.0], shadow: [0.0, 0.0, 0.0], halo: 0.3 };
+  RND.motionBlur = 0; RND.motionBlurTarget = 0;
 
   buildSkyAndLights(r, scene);
   buildGround();
@@ -10078,6 +10224,8 @@ function initRenderer3D(cv) {
   buildLampGlow(scene);
   buildSignGlow(scene);
   buildRain(scene);
+  buildSpray(scene);
+  installCinematicMaterials(scene);
 
   // cameras
   var cam = new THREE.PerspectiveCamera(60, 1280 / 720, 0.18, 1700);
@@ -10119,6 +10267,9 @@ function buildBloom() {
   var qOpt = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: type, depthBuffer: false, stencilBuffer: false };
   var rtA = new THREE.WebGLRenderTarget(Math.max(2, w >> 2), Math.max(2, h >> 2), qOpt);
   var rtB = new THREE.WebGLRenderTarget(Math.max(2, w >> 2), Math.max(2, h >> 2), qOpt);
+  // round 13: halation (warm red/orange film halation around strong lights) — separate quarter-res bright pass + wider blur
+  var rtHaloA = new THREE.WebGLRenderTarget(Math.max(2, w >> 2), Math.max(2, h >> 2), qOpt);
+  var rtHaloB = new THREE.WebGLRenderTarget(Math.max(2, w >> 2), Math.max(2, h >> 2), qOpt);
   var VERT = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
   var matBright = new THREE.ShaderMaterial({
     uniforms: { tDiffuse: { value: null }, threshold: { value: 0.82 } },
@@ -10143,25 +10294,69 @@ function buildBloom() {
     depthTest: false, depthWrite: false
   });
   var matComp = new THREE.ShaderMaterial({
-    uniforms: { tScene: { value: null }, tBloom: { value: null }, strength: { value: 0.35 }, exposure: { value: 1.0 } },
+    uniforms: {
+      tScene: { value: null }, tBloom: { value: null }, tHalo: { value: null }, strength: { value: 0.35 }, halo: { value: 0.35 }, exposure: { value: 1.0 }, blur: { value: 0.0 },
+      gBright: { value: 1.0 }, gContrast: { value: 1.04 }, gSat: { value: 1.08 }, gGain: { value: new THREE.Vector3(1, 1, 1) }, gShadow: { value: new THREE.Vector3(0, 0, 0) }
+    },
     vertexShader: VERT,
-    fragmentShader: 'uniform sampler2D tScene; uniform sampler2D tBloom; uniform float strength; uniform float exposure; varying vec2 vUv;\n' +
+    fragmentShader: 'uniform sampler2D tScene; uniform sampler2D tBloom; uniform sampler2D tHalo; uniform float strength; uniform float halo; uniform float exposure; uniform float blur;\n' +
+      'uniform float gBright; uniform float gContrast; uniform float gSat; uniform vec3 gGain; uniform vec3 gShadow; varying vec2 vUv;\n' +
       'vec3 RRTAndODTFit(vec3 v) { vec3 a = v * (v + 0.0245786) - 0.000090537; vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081; return a / b; }\n' +
       'vec3 aces(vec3 color) {\n' +
       '  const mat3 inM = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));\n' +
       '  const mat3 outM = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));\n' +
       '  color *= exposure / 0.6; color = inM * color; color = RRTAndODTFit(color); color = outM * color; return clamp(color, 0.0, 1.0); }\n' +
-      'vec3 toSRGB(vec3 c) { return mix(pow(c, vec3(1.0 / 2.4)) * 1.055 - 0.055, c * 12.92, step(c, vec3(0.0031308))); }\n' +
-      'void main() { vec3 base = texture2D(tScene, vUv).rgb; vec3 bl = texture2D(tBloom, vUv).rgb;\n' +
-      '  vec3 c = base + bl * strength; c = aces(c); gl_FragColor = vec4(toSRGB(c), 1.0); }',
+      'vec3 toSRGB(vec3 c) { return mix(pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) * 1.055 - 0.055, c * 12.92, step(c, vec3(0.0031308))); }\n' +
+      'float lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n' +
+      // round 13 cinematic grade in display space: brightness, saturation, contrast, warm gain + cool shadow split tone
+      'vec3 grade(vec3 c) {\n' +
+      '  c *= gBright;\n' +
+      '  float l = lum(c); c = mix(vec3(l), c, gSat);\n' +
+      '  c = (c - 0.5) * gContrast + 0.5;\n' +
+      '  c = c * gGain + gShadow * (1.0 - clamp(lum(clamp(c, 0.0, 1.0)), 0.0, 1.0));\n' +
+      '  return clamp(c, 0.0, 1.0); }\n' +
+      'void main() {\n' +
+      '  vec2 dir = vUv - 0.5;\n' +
+      '  vec3 base;\n' +
+      // round 13: radial speed blur toward the screen edges at high speed (0 below ~60 km/h: uniform blur = 0)
+      '  if (blur > 0.0002) {\n' +
+      '    float edge = smoothstep(0.14, 0.68, length(dir));\n' +
+      '    float rad = blur * edge;\n' +
+      '    vec3 acc = vec3(0.0); float ws = 0.0;\n' +
+      '    for (int i = 0; i < 7; i++) {\n' +
+      '      float t = float(i) / 6.0;\n' +
+      '      vec3 s = texture2D(tScene, vUv - dir * (rad * t)).rgb;\n' +
+      '      if (!(s.r == s.r) || !(s.g == s.g) || !(s.b == s.b)) s = vec3(0.0);\n' +
+      '      s = clamp(s, vec3(0.0), vec3(64.0));\n' +
+      '      float w = 1.0 - 0.55 * t; acc += s * w; ws += w;\n' +
+      '    }\n' +
+      '    base = acc / ws;\n' +
+      '  } else { base = texture2D(tScene, vUv).rgb; if (!(base.r == base.r) || !(base.g == base.g) || !(base.b == base.b)) base = vec3(0.0); }\n' +
+      '  vec3 bl = texture2D(tBloom, vUv).rgb;\n' +
+      '  vec3 hl = texture2D(tHalo, vUv).rgb;\n' +
+      '  if (!(hl.r == hl.r) || !(hl.g == hl.g) || !(hl.b == hl.b)) hl = vec3(0.0);\n' +
+      '  vec3 c = base + bl * strength + hl * halo;\n' +
+      '  gl_FragColor = vec4(grade(toSRGB(aces(c))), 1.0); }',
     depthTest: false, depthWrite: false, toneMapped: false
+  });
+  // round 13: halation bright pass — warm red/orange tint on strong lights, blurred wider than the bloom
+  var matHaloBright = new THREE.ShaderMaterial({
+    uniforms: { tDiffuse: { value: null }, threshold: { value: 0.62 } },
+    vertexShader: VERT,
+    fragmentShader: 'uniform sampler2D tDiffuse; uniform float threshold; varying vec2 vUv;\n' +
+      'void main() { vec3 c = texture2D(tDiffuse, vUv).rgb;\n' +
+      '  if (!(c.r == c.r) || !(c.g == c.g) || !(c.b == c.b)) c = vec3(0.0);\n' +
+      '  c = clamp(c, vec3(0.0), vec3(32.0));\n' +
+      '  float l = max(c.r, max(c.g, c.b));\n' +
+      '  float k = smoothstep(threshold, threshold + 0.55, l); gl_FragColor = vec4(c * k * vec3(1.0, 0.30, 0.11), 1.0); }',
+    depthTest: false, depthWrite: false
   });
   var quadScene = new THREE.Scene();
   var quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   var quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), matBright);
   quad.frustumCulled = false;
   quadScene.add(quad);
-  R3.bloom = { rtScene: rtScene, rtA: rtA, rtB: rtB, matBright: matBright, matBlur: matBlur, matComp: matComp, quadScene: quadScene, quadCam: quadCam, quad: quad, w: w, h: h, scale: w / Math.max(1, RND.w) };
+  R3.bloom = { rtScene: rtScene, rtA: rtA, rtB: rtB, rtHaloA: rtHaloA, rtHaloB: rtHaloB, matBright: matBright, matBlur: matBlur, matComp: matComp, matHaloBright: matHaloBright, quadScene: quadScene, quadCam: quadCam, quad: quad, w: w, h: h, scale: w / Math.max(1, RND.w) };
 }
 function resizeBloom() {
   if (!R3.bloom || !RND.renderer) { return; }
@@ -10172,6 +10367,7 @@ function resizeBloom() {
   R3.bloom.rtScene.setSize(w, h);
   var qw = Math.max(2, w >> 2), qh = Math.max(2, h >> 2);
   R3.bloom.rtA.setSize(qw, qh); R3.bloom.rtB.setSize(qw, qh);
+  R3.bloom.rtHaloA.setSize(qw, qh); R3.bloom.rtHaloB.setSize(qw, qh);
 }
 function bloomPass(renderer, mat, target) {
   var B = R3.bloom;
@@ -10194,6 +10390,9 @@ function applySky() {
   scene.background = sky.bg;
   scene.environment = sky.env || null;
   var fogHex;
+  // round 13: per-phase filmic grade parameters (applied in the bloom composite shader; CSS filter is only the fallback)
+  var gp = RND.gradeP || (RND.gradeP = { bright: 1, contrast: 1.04, sat: 1.08, gain: [1, 1, 1], shadow: [0, 0, 0], halo: 0.3 });
+  function setGrade(b, c, s, g0, g1, g2, s0, s1, s2) { gp.bright = b; gp.contrast = c; gp.sat = s; gp.gain[0] = g0; gp.gain[1] = g1; gp.gain[2] = g2; gp.shadow[0] = s0; gp.shadow[1] = s1; gp.shadow[2] = s2; }
   if (phase === 2) {
     scene.backgroundIntensity = 0.9; scene.environmentIntensity = 0.16;
     fogHex = 0x18233a;
@@ -10202,27 +10401,30 @@ function applySky() {
     A3.hemi.color.setHex(0x2a3a5c); A3.hemi.groundColor.setHex(0x14161c); A3.hemi.intensity = 0.55;
     A3.amb.intensity = 0.05;
     r.toneMappingExposure = 0.96;
-    RND.bloomStrength = 0.62; RND.bloomThreshold = 0.72;
+    RND.bloomStrength = 0.62; RND.bloomThreshold = 0.72; RND.haloStrength = 0.85; gp.halo = 0.85;
+    setGrade(1.01, 1.06, 1.06, 0.97, 0.995, 1.055, 0.0, 0.005, 0.020);
   } else if (phase === 1) {
-    // evening: low orange sun, long shadows, warm haze
+    // round 13 evening: very low orange sun (DUSK_EL 6 deg), long backlight shadows, warm Mie haze
     scene.backgroundIntensity = 1.0; scene.environmentIntensity = 0.44;
-    fogHex = 0xd39f7c;
-    scene.fog.color.setHex(fogHex); scene.fog.near = 160; scene.fog.far = 700;
-    A3.sun.color.setHex(0xffa957); A3.sun.intensity = 2.60;
-    A3.hemi.color.setHex(0xdfa886); A3.hemi.groundColor.setHex(0x544648); A3.hemi.intensity = 1.18;
-    A3.amb.intensity = 0.10;
-    r.toneMappingExposure = 1.0;
-    RND.bloomStrength = 0.26; RND.bloomThreshold = 0.90;
+    fogHex = 0xd59a74;
+    scene.fog.color.setHex(fogHex); scene.fog.near = 140; scene.fog.far = 680;
+    A3.sun.color.setHex(0xffa14e); A3.sun.intensity = 3.15;
+    A3.hemi.color.setHex(0xdfa886); A3.hemi.groundColor.setHex(0x544648); A3.hemi.intensity = 1.26;
+    A3.amb.intensity = 0.11;
+    r.toneMappingExposure = 1.02;
+    RND.bloomStrength = 0.30; RND.bloomThreshold = 0.86; RND.haloStrength = 0.62; gp.halo = 0.62;
+    setGrade(1.01, 1.07, 1.16, 1.045, 1.0, 0.94, 0.006, 0.0, 0.022);
   } else {
-    // day: slightly warm, soft
+    // round 13 day: lower afternoon sun (SUN_EL 17 deg) — warm backlight, long shadows, slightly warmer fill
     scene.backgroundIntensity = 1.0; scene.environmentIntensity = 0.52;
     fogHex = 0xc4d4de;
     scene.fog.color.setHex(fogHex); scene.fog.near = 210; scene.fog.far = 860;
-    A3.sun.color.setHex(0xffe9cc); A3.sun.intensity = 2.55;
-    A3.hemi.color.setHex(0xc4d6f0); A3.hemi.groundColor.setHex(0x968f80); A3.hemi.intensity = 1.62;
-    A3.amb.intensity = 0.17;
+    A3.sun.color.setHex(0xffe2b8); A3.sun.intensity = 3.05;
+    A3.hemi.color.setHex(0xc4d6f0); A3.hemi.groundColor.setHex(0x968f80); A3.hemi.intensity = 1.74;
+    A3.amb.intensity = 0.19;
     r.toneMappingExposure = 1.0;
-    RND.bloomStrength = 0.22; RND.bloomThreshold = 0.92;
+    RND.bloomStrength = 0.24; RND.bloomThreshold = 0.90; RND.haloStrength = 0.22; gp.halo = 0.22;
+    setGrade(1.005, 1.045, 1.10, 1.03, 1.0, 0.965, 0.0, 0.004, 0.014);
   }
   // round 11: rain weather — overcast light, thick grey haze, dimmed sun; laid on top of the time-of-day phase
   var rain = !!S.rain;
@@ -10234,14 +10436,28 @@ function applySky() {
     A3.sun.intensity *= 0.22;
     A3.hemi.intensity *= 0.78; A3.hemi.color.setHex(phase === 1 ? 0xb4b0ae : 0xa6b2c0);
     r.toneMappingExposure = phase === 2 ? 0.92 : 0.90;
-    RND.bloomStrength = phase === 2 ? 0.55 : 0.16;
+    RND.bloomStrength = phase === 2 ? 0.55 : 0.18;
+    RND.haloStrength = phase === 2 ? 0.78 : (phase === 1 ? 0.60 : 0.52); gp.halo = RND.haloStrength;
+    if (phase === 2) { setGrade(0.92, 1.06, 0.55, 0.98, 1.0, 1.04, 0, 0.004, 0.018); }
+    else if (phase === 1) { setGrade(0.90, 1.05, 0.60, 1.0, 0.99, 0.99, 0.004, 0.004, 0.016); }
+    else { setGrade(0.90, 1.04, 0.55, 0.99, 1.0, 1.015, 0.004, 0.006, 0.012); }
   } else if (scene && 'backgroundBlurriness' in scene) { scene.backgroundBlurriness = 0; }
-  // soft per-phase colour grade on the canvas (cheap film look; the bloom composite handles tone mapping)
+  // round 13: aerial perspective (Mie-like forward scattering toward the sun) — uniforms for the patched fog_fragment
+  if (RND.fogSun) {
+    var sdir = phase === 2 ? moonDir3() : (phase === 1 ? duskDir3() : sunDir3());
+    RND.fogSun.dir.value.copy(sdir);
+    if (rain) { RND.fogSun.color.value.setHex(phase === 2 ? 0x2c3a4c : 0xcfc3b6); RND.fogSun.mix.value = phase === 2 ? 0.15 : 0.45; }
+    else if (phase === 2) { RND.fogSun.color.value.setHex(0x93a4c4); RND.fogSun.mix.value = 0.32; }
+    else if (phase === 1) { RND.fogSun.color.value.setHex(0xffac6e); RND.fogSun.mix.value = 0.88; }
+    else { RND.fogSun.color.value.setHex(0xffe6c2); RND.fogSun.mix.value = 0.58; }
+  }
+  // soft per-phase colour grade: in-shader filmic grade when the bloom composite is active; CSS filter only as fallback
   if (RND.canvas && RND.canvas.style) {
     var grade = phase === 2 ? 'saturate(1.05) contrast(1.06) brightness(1.01)'
       : (phase === 1 ? 'saturate(1.16) contrast(1.06) brightness(1.01)' : 'saturate(1.10) contrast(1.035) brightness(1.005)');
     if (rain) { grade = phase === 2 ? 'saturate(0.55) contrast(1.06) brightness(0.92)' : (phase === 1 ? 'saturate(0.6) contrast(1.05) brightness(0.90)' : 'saturate(0.55) contrast(1.04) brightness(0.90)'); }
-    RND.canvas.style.filter = grade;
+    RND.gradeCss = grade;
+    RND.canvas.style.filter = (RND.useBloomNow && RND.volOn && RND.bloomOn) ? '' : grade;
   }
   // window / sign emissives (all facade variants)
   var wallEmi = phase === 2 ? 1.0 : (phase === 1 ? 0.50 : 0);
@@ -10396,8 +10612,8 @@ function setupCameraForView() {
   var aspect = w / h;
   var view = S.state === 'start' ? 1 : S.view;
   var baseFov, px, py, pz, tx, ty, tz;
-  if (view === 1) {          // chase
-    baseFov = aspect < 1 ? 66 : 56; px = 0; py = 3.05 + (aspect < 1 ? 0.6 : 0); pz = 7.8; tx = 0; ty = 1.15; tz = -7;
+  if (view === 1) {          // chase — round 13: lower, mid-angle follow camera (was 3.05 / 7.8) for a stronger backlit silhouette
+    baseFov = aspect < 1 ? 66 : 56; px = 0; py = 2.62 + (aspect < 1 ? 0.55 : 0); pz = 7.5; tx = 0; ty = 1.22; tz = -7;
   } else if (view === 0) {   // hood
     baseFov = aspect < 1 ? 66 : 62; px = 0; py = aspect < 1 ? 1.60 : 1.50; pz = aspect < 1 ? -0.50 : -0.62; tx = 0; ty = aspect < 1 ? 1.0 : 0.86; tz = -16;
   } else {                   // cockpit
@@ -10437,14 +10653,28 @@ function setupCameraForView() {
     p[1] += TER(p[0], -p[2]) - cT;
     t[1] += TER(t[0], -t[2]) - cT;
   }
-  // shake (driving only)
-  if (S.shake > 0 && S.state === 'drive') {
-    var sh = S.shake * 0.06;
-    p[1] += Math.sin(S.t * 61) * sh; p[0] += Math.cos(S.t * 47) * sh * 0.6;
+  // round 13: cinematic camera shake — decaying impulses (collisions / slope / bridge / curb kicks in S.shake) plus the
+  // continuous road / speed / off-road micro-vibration (S.shakeDrive). Multi-frequency deterministic jitter, 0 at standstill.
+  S._camShake = 0;
+  if (S.state === 'drive') {
+    var shk = (S.shake || 0) + (S.shakeDrive || 0);
+    if (shk > 0.001 && Math.abs(c.v) >= 0.3) {
+      var ts = S.t;
+      var jx = Math.sin(ts * 47.0) * 0.52 + Math.sin(ts * 79.3 + 1.7) * 0.30 + Math.sin(ts * 113.1 + 0.4) * 0.18;
+      var jy = Math.sin(ts * 53.7 + 0.9) * 0.52 + Math.sin(ts * 88.1 + 2.6) * 0.30 + Math.sin(ts * 127.7 + 1.1) * 0.18;
+      var amp = shk * 0.060;
+      p[1] += jy * amp; p[0] += jx * amp * 0.62;
+      S._camShake = shk; S._camJitX = jx; S._camJitY = jy;
+    }
   }
   if (RND.freeCam) { p = RND.freeCam.p; t = RND.freeCam.t; cam.fov = RND.freeCam.fov || 40; if (RND.freeCam.far) { cam.far = RND.freeCam.far; } cam.updateProjectionMatrix(); }
   cam.position.set(p[0], p[1], p[2]);
   cam.lookAt(t[0], t[1], t[2]);
+  // round 13: tiny rotational component of the camera shake (roll + pitch), kept subtle so it never feels queasy
+  if (!RND.freeCam && S._camShake > 0 && S.state === 'drive') {
+    cam.rotateZ((S._camJitX || 0) * S._camShake * 0.0048);
+    cam.rotateX((S._camJitY || 0) * S._camShake * 0.0036);
+  }
   // round 8: body-mounted views (hood / cockpit) get a very subtle roll lean from the suspension roll (max ~1.2 deg)
   if (view !== 1 && !RND.freeCam && S.state === 'drive' && A3.carDyn && A3.carDyn.r) {
     cam.rotateZ(clamp(A3.carDyn.r * 0.45, -0.022, 0.022));
@@ -10476,16 +10706,17 @@ function updateSunAndShadow() {
   A3.sun.target.updateMatrixWorld();
   A3.sun.shadow.needsUpdate = true;
 
-  // sun glare sprite & shafts (day & low evening sun)
+  // sun glare sprite & shafts (day & low evening sun) — round 13: stronger warm rim / halo at dusk
   if (!night) {
     A3.sunSprite.visible = true;
-    A3.sunSprite.material.color.setHex(dusk ? 0xffb066 : 0xfff3d8);
-    A3.sunSprite.material.opacity = dusk ? 0.55 : 0.60;
+    A3.sunSprite.material.color.setHex(dusk ? 0xffa85c : 0xfff3d8);
+    A3.sunSprite.material.opacity = dusk ? 0.66 : 0.60;
     A3.sunSprite.position.set(cx + dir.x * 900, dir.y * 900, cz + dir.z * 900);
     if (A3.sunHalo) {
       A3.sunHalo.visible = true;
-      A3.haloMat.color.setHex(dusk ? 0xff9a52 : 0xfff0d4);
-      A3.haloMat.opacity = dusk ? 0.30 : 0.15;
+      A3.haloMat.color.setHex(dusk ? 0xff9450 : 0xfff0d4);
+      A3.haloMat.opacity = dusk ? 0.42 : 0.19;
+      A3.sunHalo.scale.set(dusk ? 780 : 660, dusk ? 780 : 660, 1);
       A3.sunHalo.position.set(cx + dir.x * 900, dir.y * 900, cz + dir.z * 900);
     }
     _v1.set(cx + dir.x * 100, dir.y * 100, cz + dir.z * 100).project(RND.cam);
@@ -10503,7 +10734,7 @@ function updateSunAndShadow() {
       if (on) {
         A3.raysMat.color.setHex(dusk ? 0xffb878 : 0xfff7e6);
         A3.sunRays.position.set(cx + dir.x * 900, dir.y * 900, cz + dir.z * 900);
-        A3.raysMat.opacity = (0.50 + 0.10 * Math.sin(S.t * 0.35)) * vis * elF * (dusk ? 0.72 : 1.0);
+        A3.raysMat.opacity = (0.50 + 0.10 * Math.sin(S.t * 0.35)) * vis * elF * (dusk ? 0.86 : 1.0);
         A3.raysMat.rotation = S.t * 0.005;
       }
     }
@@ -10524,6 +10755,7 @@ function render3D(dt) {
   if (A3.carExt) { for (var ei = 0; ei < A3.carExt.length; ei++) { A3.carExt[ei].visible = !hideExt; } }
   updatePlayerCarVisual(dt);
   updateRainVisual(dt);
+  updateSpray(dt);
   updateTrafficVisual();
   updateTrainVisual();
   updateSignals(S.t);
@@ -10545,6 +10777,19 @@ function render3D(dt) {
   var B = R3.bloom;
   if (B) { resizeBloom(); }
   var useBloom = !!(B && RND.bloomOn && RND.volOn);
+  RND.useBloomNow = useBloom;
+  // keep the canvas CSS grade only when the shader composite is not applying the filmic grade
+  if (RND.canvas && RND.canvas.style) {
+    if (useBloom) { if (RND.canvas.style.filter) { RND.canvas.style.filter = ''; } }
+    else if (!RND.canvas.style.filter && RND.gradeCss) { RND.canvas.style.filter = RND.gradeCss; }
+  }
+  // round 13: radial speed blur amount (0 below 60 km/h, smoothstep to full at 115 km/h) — eased over time
+  var kmhMB = Math.abs(S.car.v) * 3.6;
+  var mbK = S.state === 'drive' ? clamp((kmhMB - 60) / 55, 0, 1) : 0;
+  RND.motionBlurTarget = mbK * mbK * (3 - 2 * mbK) * 0.042;
+  var mbA = dt > 0 ? Math.min(1, dt * 6.0) : 1;
+  RND.motionBlur += (RND.motionBlurTarget - RND.motionBlur) * mbA;
+  if (RND.motionBlur < 0.0002) { RND.motionBlur = 0; }
 
   r.shadowMap.autoUpdate = RND.shadowOn;
   r.autoClear = true;
@@ -10602,29 +10847,228 @@ function render3D(dt) {
     // bright pass -> quarter-res blur (H, V) -> composite with ACES + sRGB to the screen
     r.setViewport(0, 0, RND.w, RND.h);
     r.autoClear = false;
+    var qw = Math.max(2, B.w >> 2), qh = Math.max(2, B.h >> 2);
     B.matBright.uniforms.tDiffuse.value = B.rtScene.texture;
     B.matBright.uniforms.threshold.value = RND.bloomThreshold === undefined ? 0.82 : RND.bloomThreshold;
     bloomPass(r, B.matBright, B.rtA);
     B.matBlur.uniforms.tDiffuse.value = B.rtA.texture;
-    B.matBlur.uniforms.dir.value.set(1 / Math.max(2, B.w >> 2), 0);
+    B.matBlur.uniforms.dir.value.set(1 / qw, 0);
     bloomPass(r, B.matBlur, B.rtB);
     B.matBlur.uniforms.tDiffuse.value = B.rtB.texture;
-    B.matBlur.uniforms.dir.value.set(0, 1 / Math.max(2, B.h >> 2));
+    B.matBlur.uniforms.dir.value.set(0, 1 / qh);
     bloomPass(r, B.matBlur, B.rtA);
     B.matBlur.uniforms.tDiffuse.value = B.rtA.texture;
-    B.matBlur.uniforms.dir.value.set(1 / Math.max(2, B.w >> 2), 0);
+    B.matBlur.uniforms.dir.value.set(1 / qw, 0);
     bloomPass(r, B.matBlur, B.rtB);
     B.matBlur.uniforms.tDiffuse.value = B.rtB.texture;
-    B.matBlur.uniforms.dir.value.set(0, 1 / Math.max(2, B.h >> 2));
+    B.matBlur.uniforms.dir.value.set(0, 1 / qh);
     bloomPass(r, B.matBlur, B.rtA);
-    B.matComp.uniforms.tScene.value = B.rtScene.texture;
-    B.matComp.uniforms.tBloom.value = B.rtA.texture;
-    B.matComp.uniforms.strength.value = RND.bloomStrength;
-    B.matComp.uniforms.exposure.value = r.toneMappingExposure;
+    // round 13: halation — warm red/orange bright pass, blurred wider (2 x H/V at quarter res) into rtHaloA
+    B.matHaloBright.uniforms.tDiffuse.value = B.rtScene.texture;
+    B.matHaloBright.uniforms.threshold.value = Math.max(0.35, (RND.bloomThreshold === undefined ? 0.82 : RND.bloomThreshold) - 0.24);
+    bloomPass(r, B.matHaloBright, B.rtHaloA);
+    B.matBlur.uniforms.tDiffuse.value = B.rtHaloA.texture;
+    B.matBlur.uniforms.dir.value.set(2.1 / qw, 0);
+    bloomPass(r, B.matBlur, B.rtHaloB);
+    B.matBlur.uniforms.tDiffuse.value = B.rtHaloB.texture;
+    B.matBlur.uniforms.dir.value.set(0, 2.1 / qh);
+    bloomPass(r, B.matBlur, B.rtHaloA);
+    B.matBlur.uniforms.tDiffuse.value = B.rtHaloA.texture;
+    B.matBlur.uniforms.dir.value.set(3.4 / qw, 0);
+    bloomPass(r, B.matBlur, B.rtHaloB);
+    B.matBlur.uniforms.tDiffuse.value = B.rtHaloB.texture;
+    B.matBlur.uniforms.dir.value.set(0, 3.4 / qh);
+    bloomPass(r, B.matBlur, B.rtHaloA);
+    var CU = B.matComp.uniforms, gp = RND.gradeP || { bright: 1, contrast: 1.04, sat: 1.08, gain: [1, 1, 1], shadow: [0, 0, 0], halo: 0.3 };
+    CU.tScene.value = B.rtScene.texture;
+    CU.tBloom.value = B.rtA.texture;
+    CU.tHalo.value = B.rtHaloA.texture;
+    CU.strength.value = RND.bloomStrength;
+    CU.halo.value = RND.haloStrength === undefined ? 0.35 : RND.haloStrength;
+    CU.exposure.value = r.toneMappingExposure;
+    CU.blur.value = RND.motionBlur || 0;
+    CU.gBright.value = gp.bright; CU.gContrast.value = gp.contrast; CU.gSat.value = gp.sat;
+    CU.gGain.value.set(gp.gain[0], gp.gain[1], gp.gain[2]);
+    CU.gShadow.value.set(gp.shadow[0], gp.shadow[1], gp.shadow[2]);
     bloomPass(r, B.matComp, null);
     r.autoClear = true;
     r.setRenderTarget(null);
   }
+}
+
+/* ================= round 13: ballistic wheel spray / dust particles (one Points draw call, CPU simulation) ================= */
+var SPRAY_N = 600;
+var SPRAY_V = [
+  'attribute float aSize; attribute float aLife; attribute float aKind;',
+  'uniform float uFocal;',
+  'varying float vA; varying float vK; varying float vD;',
+  'void main() {',
+  '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+  '  gl_Position = projectionMatrix * mv;',
+  '  float dist = max(0.15, -mv.z);',
+  '  gl_PointSize = clamp(aSize * uFocal / dist, 1.0, 22.0);',
+  '  vA = aLife; vK = aKind; vD = dist;',
+  '}'
+].join('\n');
+var SPRAY_F = [
+  'varying float vA; varying float vK; varying float vD;',
+  'void main() {',
+  '  vec2 q = gl_PointCoord - 0.5; float r = length(q);',
+  '  float disc = smoothstep(0.5, 0.0, r); disc = disc * disc * disc;',
+  '  vec3 col = mix(vec3(0.86, 0.91, 0.97), vec3(0.72, 0.63, 0.49), vK);',
+  '  float a = disc * vA * mix(0.26, 0.20, vK) * smoothstep(75.0, 4.0, vD) * smoothstep(1.8, 6.0, vD);',
+  '  gl_FragColor = vec4(col, a);',
+  '}'
+].join('\n');
+
+function buildSpray(scene) {
+  var N = SPRAY_N;
+  var geo = new THREE.BufferGeometry();
+  var pos = new Float32Array(N * 3), size = new Float32Array(N), life = new Float32Array(N), kind = new Float32Array(N);
+  for (var i = 0; i < N; i++) { pos[i * 3 + 1] = -999; }
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aLife', new THREE.BufferAttribute(life, 1).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aKind', new THREE.BufferAttribute(kind, 1).setUsage(THREE.DynamicDrawUsage));
+  var mat = new THREE.ShaderMaterial({ uniforms: { uFocal: { value: 600 } }, vertexShader: SPRAY_V, fragmentShader: SPRAY_F, transparent: true, depthWrite: false, depthTest: true, fog: false });
+  var pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false; pts.renderOrder = 13;
+  scene.add(pts);
+  A3.spray = {
+    mesh: pts, geo: geo, n: N, cursor: 0, alive: 0, spawnedWater: 0, spawnedDust: 0, maxAlive: 0,
+    px: new Float32Array(N), py: new Float32Array(N), pz: new Float32Array(N),
+    vx: new Float32Array(N), vy: new Float32Array(N), vz: new Float32Array(N),
+    life: new Float32Array(N), max: new Float32Array(N), s0: new Float32Array(N), s1: new Float32Array(N), floor: new Float32Array(N), kind: new Float32Array(N),
+    posAttr: geo.attributes.position, sizeAttr: geo.attributes.aSize, lifeAttr: geo.attributes.aLife, kindAttr: geo.attributes.aKind,
+    acc: [0, 0, 0, 0]
+  };
+}
+
+function spawnSpray(x, y, z, vx, vy, vz, lifeMax, s0, s1, kind, floorY) {
+  var P = A3.spray; if (!P) { return; }
+  var i = P.cursor; P.cursor = (P.cursor + 1) % P.n;
+  P.px[i] = x; P.py[i] = y; P.pz[i] = z; P.vx[i] = vx; P.vy[i] = vy; P.vz[i] = vz;
+  P.life[i] = lifeMax; P.max[i] = lifeMax; P.s0[i] = s0; P.s1[i] = s1; P.kind[i] = kind; P.floor[i] = floorY;
+  if (kind > 0.5) { P.spawnedDust++; } else { P.spawnedWater++; }
+}
+
+function updateSpray(dt) {
+  var P = A3.spray, m = P && P.mesh;
+  if (!P || !m) { return; }
+  if (m.material && m.material.uniforms) {
+    var cam = RND.cam;
+    var hh = (RND.h || 720) * 0.5;
+    m.material.uniforms.uFocal.value = cam ? (hh / Math.tan((cam.fov || 60) * DEG * 0.5)) : 600;
+  }
+  if (!(dt > 0)) { dt = 0; }
+  var c = S.car, v = Math.abs(c.v);
+  // ---- emission (driving only): rain = water spray off all four wheels (rear heavier); dry = dust off the rear wheels ----
+  if (S.state === 'drive' && dt > 0) {
+    var a = c.a, fX = Math.sin(a), fZ = -Math.cos(a), rX = Math.cos(a), rZ = Math.sin(a);
+    var carVx = fX * c.v, carVz = fZ * c.v;
+    var baseY = (c.carY || 0);
+    var kmh = v * 3.6;
+    var wheels = [[-0.80, 1.42], [0.80, 1.42], [-0.78, -1.36], [0.78, -1.36]];   // front-left, front-right, rear-left, rear-right [side x, forward +]
+    var isRain = !!S.rain;
+    for (var w = 0; w < 4; w++) {
+      var wx = c.x + fX * wheels[w][1] + rX * wheels[w][0];
+      var wz = -c.y + fZ * wheels[w][1] + rZ * wheels[w][0];
+      var rate = 0;
+      if (isRain) {
+        var rv = clamp(v - 1.0, 0, 34);
+        rate = rv * (w >= 2 ? 11.0 : 4.6);
+        if (Math.abs(c.latAcc || 0) > 5) { rate += rv * 1.3; }
+      } else if (w >= 2) {
+        var dustOn = (!!c.offroad && v > 1.5) || (v > 11 && Math.abs(c.latAcc || 0) > 4.2) || kmh > 72;
+        if (dustOn) {
+          rate = c.offroad ? clamp(v * 1.8, 0, 26) : (kmh > 72 ? clamp((kmh - 70) * 0.55, 0, 16) : clamp((Math.abs(c.latAcc || 0) - 4.0) * 4.5, 0, 18));
+        }
+      }
+      P.acc[w] += rate * dt;
+      var nsp = Math.min(12, Math.floor(P.acc[w]));
+      P.acc[w] -= nsp;
+      for (var k = 0; k < nsp; k++) {
+        var jx = Math.random() - 0.5, jz = Math.random() - 0.5;
+        var sideSgn = wheels[w][0] > 0 ? 1 : -1;
+        if (isRain) {
+          var lf = 0.34 + Math.random() * 0.42;
+          var up = 1.0 + Math.random() * 0.9 + Math.min(2.4, v * 0.10) + (w < 2 ? 0.3 : 0);
+          spawnSpray(wx - fX * 0.30 + jx * 0.22, baseY + 0.05, wz - fZ * 0.30 + jz * 0.22,
+            carVx * 0.20 - fX * (0.5 + v * 0.15) + rX * sideSgn * (0.35 + Math.random() * 0.8) + jx * 1.0,
+            up,
+            carVz * 0.20 - fZ * (0.5 + v * 0.15) + rZ * sideSgn * (0.35 + Math.random() * 0.8) + jz * 1.0,
+            lf, 0.05 + Math.random() * 0.05, 0.13 + Math.random() * 0.14 + Math.min(0.13, v * 0.005), 0, baseY - 0.15);
+        } else {
+          var lf2 = 0.7 + Math.random() * 0.7;
+          spawnSpray(wx - fX * 0.25 + jx * 0.28, baseY + 0.07, wz - fZ * 0.25 + jz * 0.28,
+            carVx * 0.22 - fX * (0.35 + Math.random() * 0.7) + jx * 0.9,
+            0.45 + Math.random() * 0.8,
+            carVz * 0.22 - fZ * (0.35 + Math.random() * 0.7) + jz * 0.9,
+            lf2, 0.16 + Math.random() * 0.11, 0.62 + Math.random() * 0.45, 1, baseY - 0.05);
+        }
+      }
+    }
+  }
+  // ---- integrate: gravity pulls water down (parabola); dust floats and drags out ----
+  var pos = P.posAttr.array, sz = P.sizeAttr.array, lfA = P.lifeAttr.array, kdA = P.kindAttr.array;
+  var alive = 0;
+  for (var i = 0; i < P.n; i++) {
+    if (P.life[i] <= 0) { if (lfA[i] !== 0) { lfA[i] = 0; pos[i * 3 + 1] = -999; } continue; }
+    P.life[i] -= dt;
+    if (P.life[i] <= 0) { lfA[i] = 0; pos[i * 3 + 1] = -999; continue; }
+    var isDust = P.kind[i] > 0.5;
+    P.vy[i] -= (isDust ? 1.6 : 9.8) * dt;
+    if (isDust) { var dg = Math.max(0, 1 - dt * 1.1); P.vx[i] *= dg; P.vz[i] *= dg; P.vy[i] *= Math.max(0, 1 - dt * 0.5); }
+    P.px[i] += P.vx[i] * dt; P.py[i] += P.vy[i] * dt; P.pz[i] += P.vz[i] * dt;
+    if (P.py[i] < P.floor[i]) { P.life[i] = 0; lfA[i] = 0; pos[i * 3 + 1] = -999; continue; }
+    var age = 1 - P.life[i] / P.max[i];
+    pos[i * 3] = P.px[i]; pos[i * 3 + 1] = P.py[i]; pos[i * 3 + 2] = P.pz[i];
+    sz[i] = P.s0[i] + (P.s1[i] - P.s0[i]) * age;
+    lfA[i] = Math.min(1, age * 9) * Math.pow(1 - age, 1.35); kdA[i] = P.kind[i];
+    alive++;
+  }
+  P.alive = alive; if (alive > P.maxAlive) { P.maxAlive = alive; }
+  P.posAttr.needsUpdate = true; P.sizeAttr.needsUpdate = true; P.lifeAttr.needsUpdate = true; P.kindAttr.needsUpdate = true;
+}
+
+/* ================= round 13: install procedural noise on key surfaces + fog scatter on every fogged material ================= */
+function installCinematicMaterials(scene) {
+  var M3 = W3.mats || {};
+  installProcNoise(M3.road, { scale: 0.22, dust: 0.10, grit: 0.05, lift: 0.05 });
+  installProcNoise(M3.roadWet, { scale: 0.22, dust: 0.10, grit: 0.05, rough: 0.55, lift: 0.05 });
+  installProcNoise(M3.roadWear, { scale: 0.30, dust: 0.08, grit: 0.04 });
+  installProcNoise(M3.roadWearWet, { scale: 0.30, dust: 0.08, grit: 0.04, rough: 0.50 });
+  installProcNoise(M3.sidewalk, { scale: 0.45, dust: 0.12, grit: 0.05, lift: 0.06 });
+  installProcNoise(M3.kerb, { scale: 0.9, dust: 0.16, grit: 0.05, lift: 0.05 });
+  installProcNoise(M3.guard, { scale: 0.8, dust: 0.14, grit: 0.05, lift: 0.04 });
+  installProcNoise(M3.signs, { scale: 0.55, dust: 0.10, grit: 0.035, lift: 0.05 });
+  installProcNoise(M3.signs2, { scale: 0.55, dust: 0.10, grit: 0.035, lift: 0.05 });
+  installProcNoise(M3.wallConc, { scale: 0.5, dust: 0.14, grit: 0.04, lift: 0.05 });
+  installProcNoise(M3.wallBrick, { scale: 0.5, dust: 0.12, grit: 0.04, lift: 0.05 });
+  var cm = A3.carMats, sm = A3.sedMats;
+  if (cm && cm.body) { installProcNoise(cm.body, { scale: 1.2, dust: 0.04, grit: 0.018, rough: 0.30, lift: 0.02, local: true }); }
+  if (sm && sm.body && sm.body !== (cm && cm.body)) { installProcNoise(sm.body, { scale: 1.2, dust: 0.04, grit: 0.018, rough: 0.30, lift: 0.02, local: true }); }
+  var pn = 0;
+  for (var k in M3) { if (M3[k] && M3[k].userData && M3[k].userData.procNoise) { pn++; } }
+  if (cm && cm.body && cm.body.userData && cm.body.userData.procNoise) { pn++; }
+  if (sm && sm.body && sm.body.userData && sm.body.userData.procNoise && sm.body !== (cm && cm.body)) { pn++; }
+  RND.procNoiseMats = pn;
+  // aerial-perspective fog scatter on every fogged built-in material in the scene
+  var seen = [], list = [];
+  scene.traverse(function (o) {
+    if (!o.material || o.isSprite) { return; }
+    var mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (var i = 0; i < mats.length; i++) {
+      var m = mats[i];
+      if (!m || seen.indexOf(m) >= 0) { continue; }
+      if (m.isShaderMaterial || m.isSpriteMaterial) { continue; }
+      if (m.fog === false) { continue; }
+      if (!(m.isMeshStandardMaterial || m.isMeshPhysicalMaterial || m.isMeshLambertMaterial || m.isMeshBasicMaterial || m.isMeshPhongMaterial || m.isMeshToonMaterial)) { continue; }
+      seen.push(m); list.push(m);
+    }
+  });
+  for (var j = 0; j < list.length; j++) { installFogScatter(list[j]); }
+  RND.fogScatterMats = list.length;
 }
 
 /* [06_hud] DOM HUD (road name, speed, mission, notices, minimap, touch buttons) + cockpit overlay (cabin frame, mirrors frames, cluster, nav, steering wheel) */
@@ -11251,10 +11695,9 @@ function updateHud(dt) {
     var rpmFrac = clamp(0.10 + (c.rpmN !== undefined ? c.rpmN : 0.25) * 0.86, 0, 1);
     DOM3.el.clRpm.setAttribute('stroke-dasharray', (rpmFrac * 168).toFixed(0) + ' 400');
     if (DOM3.el.clSpd) { DOM3.el.clSpd.setAttribute('stroke-dasharray', (clamp(kmh / 110, 0.02, 1) * 168).toFixed(0) + ' 400'); }
-    // round 8: cockpit steering wheel is driven straight from S.car.steer — the same smoothed angle as the physics
-    // (yaw curvature), the 3D front wheels and the body roll. Right turn (steer > 0) -> clockwise (+deg), left -> CCW.
-    var sMax = c.steerMax || 0.55;
-    var wheelDeg = clamp((c.steer || 0) / sMax, -1, 1) * 110;
+    // round 13: the cockpit wheel is linked to the front road-wheel angle by the real steering ratio (15:1):
+    // steeringWheelDeg = wheelAngleDeg × 15 (right turn / steer > 0 -> clockwise +deg, left -> counter-clockwise).
+    var wheelDeg = (c.steerWheelDeg !== undefined) ? c.steerWheelDeg : ((c.steer || 0) * (typeof STEER_RATIO !== 'undefined' ? STEER_RATIO : 15) * (typeof RAD2DEG !== 'undefined' ? RAD2DEG : 57.2958));
     DOM3.el.wheelSvg.style.transform = 'rotate(' + wheelDeg.toFixed(1) + 'deg)';
     // nav
     var di = destInfo();
@@ -11611,6 +12054,50 @@ var OD = window.OD = {
       dpr: { base: RND.dprBase, scale: RND.qualityScale, applied: RND.dpr, adaptiveOn: RND.adaptiveOn !== false },
       audio: { dualOsc: !!(audio && audio.o2), am: !!(audio && audio.lfo), noise: !!(audio && audio.noise) }
     };
+  },
+  // round 13 API: steering/wheel gear-ratio state + cinematic look diagnostics
+  state: function () {
+    var c = S.car;
+    return {
+      st: S.state, mode: S.mode, view: S.view, phase: S.night ? 2 : (S.dusk ? 1 : 0), rain: !!S.rain,
+      kmh: Math.round(Math.abs(c.v) * 36) / 10, v: Math.round(c.v * 1000) / 1000,
+      x: Math.round(c.x * 100) / 100, y: Math.round(c.y * 100) / 100, a: Math.round(c.a * 10000) / 10000, camYaw: S.camYaw,
+      wheelAngle: c.steer, wheelAngleDeg: c.wheelAngleDeg || 0, steeringWheelDeg: c.steerWheelDeg || 0, steerRatio: c.steerRatio || STEER_RATIO,
+      steerMaxDeg: (c.steerMax || 0) * RAD2DEG, steeringWheelMaxDeg: c.steerWheelMaxDeg || 0, steeringWheelVel: c.steerWheelVel || 0,
+      yawRateDeg: Math.round((c.yawRate || 0) * 1800 / Math.PI) / 10, latAcc: Math.round((c.latAcc || 0) * 100) / 100,
+      onRoad: !!c.onRoad, carY: Math.round((c.carY || 0) * 1000) / 1000,
+      shake: Math.round((S.shake || 0) * 1000) / 1000, shakeDrive: Math.round((S.shakeDrive || 0) * 1000) / 1000, shakeLevel: Math.round((S.shakeLevel || 0) * 1000) / 1000,
+      camShake: S._camShake || 0, motionBlur: Math.round((RND.motionBlur || 0) * 10000) / 10000,
+      fps: RND.fps || 0, frameNo: RND.frameNo || 0
+    };
+  },
+  r13Info: function () {
+    var c = S.car, P = A3.spray;
+    var sp = null;
+    if (P) { sp = { alive: P.alive, maxAlive: P.maxAlive, spawnedWater: P.spawnedWater, spawnedDust: P.spawnedDust, n: P.n }; }
+    var frontPivot = null;
+    if (A3.wheels) { for (var i = 0; i < A3.wheels.length; i++) { if (A3.wheels[i].steer) { frontPivot = A3.wheels[i].pivot.rotation.y; break; } } }
+    return {
+      steering: { wheelAngleDeg: c.wheelAngleDeg || 0, steeringWheelDeg: c.steerWheelDeg || 0, steerRatio: c.steerRatio || STEER_RATIO, steerMaxDeg: (c.steerMax || 0) * RAD2DEG, steeringWheelVel: c.steerWheelVel || 0,
+        frontWheelPivotRotY: frontPivot, wheelMeshMatchesPhysics: frontPivot !== null ? Math.abs(frontPivot + c.steer) < 1e-6 : null },
+      domWheelTransform: (DOM3.el && DOM3.el.wheelSvg) ? DOM3.el.wheelSvg.style.transform : null,
+      motionBlur: RND.motionBlur || 0, motionBlurTarget: RND.motionBlurTarget || 0,
+      cameraShake: { drive: S.shakeDrive || 0, impulse: S.shake || 0, level: S.shakeLevel || 0, camShake: S._camShake || 0 },
+      grade: RND.gradeP ? { bright: RND.gradeP.bright, contrast: RND.gradeP.contrast, sat: RND.gradeP.sat, gain: RND.gradeP.gain.slice(), shadow: RND.gradeP.shadow.slice(), halo: RND.gradeP.halo } : null,
+      bloom: R3.bloom ? { built: true, halo: RND.haloStrength, strength: RND.bloomStrength, threshold: RND.bloomThreshold, hasHaloRT: !!R3.bloom.rtHaloA, compositeBlur: R3.bloom.matComp.uniforms.blur.value, compositeHalo: R3.bloom.matComp.uniforms.halo.value } : { built: false },
+      fogSun: RND.fogSun ? { mix: RND.fogSun.mix.value, dir: [RND.fogSun.dir.value.x, RND.fogSun.dir.value.y, RND.fogSun.dir.value.z], color: RND.fogSun.color.value.getHex() } : null,
+      fogScatterMats: RND.fogScatterMats || 0, procNoiseMats: RND.procNoiseMats || 0,
+      spray: sp, canvasFilter: (RND.canvas && RND.canvas.style) ? RND.canvas.style.filter : null,
+      sun: { elDeg: (S.night ? 38 : (S.dusk ? (typeof DUSK_EL !== 'undefined' ? DUSK_EL : 0) : SUN_EL)) * RAD2DEG, intensity: A3.sun ? A3.sun.intensity : 0 },
+      toneMapping: RND.renderer ? RND.renderer.toneMapping : null, toneMappingExposure: RND.renderer ? RND.renderer.toneMappingExposure : 0,
+      renderer: { calls: RND.stats.calls, tris: RND.stats.tris }
+    };
+  },
+  sprayProbe: function () {
+    var P = A3.spray; if (!P) { return []; }
+    var out = [];
+    for (var i = 0; i < P.n && out.length < 10; i++) { if (P.life[i] > 0) { out.push({ i: i, x: P.px[i], y: P.py[i], z: P.pz[i], vy: P.vy[i], life: P.life[i], kind: P.kind[i] }); } }
+    return out;
   },
   RND: RND, A3: A3, W3: W3, DOM3: DOM3, R3: R3
 };

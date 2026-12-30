@@ -258,6 +258,50 @@ var OD = window.OD = {
       audio: { dualOsc: !!(audio && audio.o2), am: !!(audio && audio.lfo), noise: !!(audio && audio.noise) }
     };
   },
+  // round 13 API: steering/wheel gear-ratio state + cinematic look diagnostics
+  state: function () {
+    var c = S.car;
+    return {
+      st: S.state, mode: S.mode, view: S.view, phase: S.night ? 2 : (S.dusk ? 1 : 0), rain: !!S.rain,
+      kmh: Math.round(Math.abs(c.v) * 36) / 10, v: Math.round(c.v * 1000) / 1000,
+      x: Math.round(c.x * 100) / 100, y: Math.round(c.y * 100) / 100, a: Math.round(c.a * 10000) / 10000, camYaw: S.camYaw,
+      wheelAngle: c.steer, wheelAngleDeg: c.wheelAngleDeg || 0, steeringWheelDeg: c.steerWheelDeg || 0, steerRatio: c.steerRatio || STEER_RATIO,
+      steerMaxDeg: (c.steerMax || 0) * RAD2DEG, steeringWheelMaxDeg: c.steerWheelMaxDeg || 0, steeringWheelVel: c.steerWheelVel || 0,
+      yawRateDeg: Math.round((c.yawRate || 0) * 1800 / Math.PI) / 10, latAcc: Math.round((c.latAcc || 0) * 100) / 100,
+      onRoad: !!c.onRoad, carY: Math.round((c.carY || 0) * 1000) / 1000,
+      shake: Math.round((S.shake || 0) * 1000) / 1000, shakeDrive: Math.round((S.shakeDrive || 0) * 1000) / 1000, shakeLevel: Math.round((S.shakeLevel || 0) * 1000) / 1000,
+      camShake: S._camShake || 0, motionBlur: Math.round((RND.motionBlur || 0) * 10000) / 10000,
+      fps: RND.fps || 0, frameNo: RND.frameNo || 0
+    };
+  },
+  r13Info: function () {
+    var c = S.car, P = A3.spray;
+    var sp = null;
+    if (P) { sp = { alive: P.alive, maxAlive: P.maxAlive, spawnedWater: P.spawnedWater, spawnedDust: P.spawnedDust, n: P.n }; }
+    var frontPivot = null;
+    if (A3.wheels) { for (var i = 0; i < A3.wheels.length; i++) { if (A3.wheels[i].steer) { frontPivot = A3.wheels[i].pivot.rotation.y; break; } } }
+    return {
+      steering: { wheelAngleDeg: c.wheelAngleDeg || 0, steeringWheelDeg: c.steerWheelDeg || 0, steerRatio: c.steerRatio || STEER_RATIO, steerMaxDeg: (c.steerMax || 0) * RAD2DEG, steeringWheelVel: c.steerWheelVel || 0,
+        frontWheelPivotRotY: frontPivot, wheelMeshMatchesPhysics: frontPivot !== null ? Math.abs(frontPivot + c.steer) < 1e-6 : null },
+      domWheelTransform: (DOM3.el && DOM3.el.wheelSvg) ? DOM3.el.wheelSvg.style.transform : null,
+      motionBlur: RND.motionBlur || 0, motionBlurTarget: RND.motionBlurTarget || 0,
+      cameraShake: { drive: S.shakeDrive || 0, impulse: S.shake || 0, level: S.shakeLevel || 0, camShake: S._camShake || 0 },
+      grade: RND.gradeP ? { bright: RND.gradeP.bright, contrast: RND.gradeP.contrast, sat: RND.gradeP.sat, gain: RND.gradeP.gain.slice(), shadow: RND.gradeP.shadow.slice(), halo: RND.gradeP.halo } : null,
+      bloom: R3.bloom ? { built: true, halo: RND.haloStrength, strength: RND.bloomStrength, threshold: RND.bloomThreshold, hasHaloRT: !!R3.bloom.rtHaloA, compositeBlur: R3.bloom.matComp.uniforms.blur.value, compositeHalo: R3.bloom.matComp.uniforms.halo.value } : { built: false },
+      fogSun: RND.fogSun ? { mix: RND.fogSun.mix.value, dir: [RND.fogSun.dir.value.x, RND.fogSun.dir.value.y, RND.fogSun.dir.value.z], color: RND.fogSun.color.value.getHex() } : null,
+      fogScatterMats: RND.fogScatterMats || 0, procNoiseMats: RND.procNoiseMats || 0,
+      spray: sp, canvasFilter: (RND.canvas && RND.canvas.style) ? RND.canvas.style.filter : null,
+      sun: { elDeg: (S.night ? 38 : (S.dusk ? (typeof DUSK_EL !== 'undefined' ? DUSK_EL : 0) : SUN_EL)) * RAD2DEG, intensity: A3.sun ? A3.sun.intensity : 0 },
+      toneMapping: RND.renderer ? RND.renderer.toneMapping : null, toneMappingExposure: RND.renderer ? RND.renderer.toneMappingExposure : 0,
+      renderer: { calls: RND.stats.calls, tris: RND.stats.tris }
+    };
+  },
+  sprayProbe: function () {
+    var P = A3.spray; if (!P) { return []; }
+    var out = [];
+    for (var i = 0; i < P.n && out.length < 10; i++) { if (P.life[i] > 0) { out.push({ i: i, x: P.px[i], y: P.py[i], z: P.pz[i], vy: P.vy[i], life: P.life[i], kind: P.kind[i] }); } }
+    return out;
+  },
   RND: RND, A3: A3, W3: W3, DOM3: DOM3, R3: R3
 };
 

@@ -622,10 +622,9 @@ function updateHud(dt) {
     var rpmFrac = clamp(0.10 + (c.rpmN !== undefined ? c.rpmN : 0.25) * 0.86, 0, 1);
     DOM3.el.clRpm.setAttribute('stroke-dasharray', (rpmFrac * 168).toFixed(0) + ' 400');
     if (DOM3.el.clSpd) { DOM3.el.clSpd.setAttribute('stroke-dasharray', (clamp(kmh / 110, 0.02, 1) * 168).toFixed(0) + ' 400'); }
-    // round 8: cockpit steering wheel is driven straight from S.car.steer — the same smoothed angle as the physics
-    // (yaw curvature), the 3D front wheels and the body roll. Right turn (steer > 0) -> clockwise (+deg), left -> CCW.
-    var sMax = c.steerMax || 0.55;
-    var wheelDeg = clamp((c.steer || 0) / sMax, -1, 1) * 110;
+    // round 13: the cockpit wheel is linked to the front road-wheel angle by the real steering ratio (15:1):
+    // steeringWheelDeg = wheelAngleDeg × 15 (right turn / steer > 0 -> clockwise +deg, left -> counter-clockwise).
+    var wheelDeg = (c.steerWheelDeg !== undefined) ? c.steerWheelDeg : ((c.steer || 0) * (typeof STEER_RATIO !== 'undefined' ? STEER_RATIO : 15) * (typeof RAD2DEG !== 'undefined' ? RAD2DEG : 57.2958));
     DOM3.el.wheelSvg.style.transform = 'rotate(' + wheelDeg.toFixed(1) + 'deg)';
     // nav
     var di = destInfo();

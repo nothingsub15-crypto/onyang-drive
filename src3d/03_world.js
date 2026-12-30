@@ -512,6 +512,7 @@ function buildRoads() {
   var matK = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
   addToScene(gk.toMesh(matK, false, false));
   W3.mats.sidewalk = matS;
+  W3.mats.kerb = matK;       // round 13: kerb faces get procedural dirt noise
 }
 
 /* sidewalk / plaza slab pattern is a near-field detail: blend to the flat average colour with distance
@@ -2395,8 +2396,9 @@ function buildWallsFences() {
       obbBox(gf, px, py, 0, ang, 0.04, 0.04, 0, f2.h, fy);
     }
   }
-  addToScene(gf.toMesh(new THREE.MeshLambertMaterial({ vertexColors: true }), true, false));
-  // bollards
+  var fenceMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  addToScene(gf.toMesh(fenceMat, true, false));
+  W3.mats.guard = fenceMat;  // round 13: pedestrian guard fences / rails get procedural dirt noise
   var gb = new Geo(), bc = C3('#c9c4b8');
   for (i = 0; i < bollards.length; i++) {
     var b2 = bollards[i];

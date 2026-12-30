@@ -1390,7 +1390,7 @@ function texPedShadow() {
 
 /* ---------- sky (equirectangular, HDR-style: sun, glowing horizon, gradient zenith, clouds) — phase 0 day, 1 dusk, 2 night ---------- */
 var SKY = { day: null, dusk: null, night: null };
-var DUSK_EL = 8 * DEG;   // low evening sun (long shadows)
+var DUSK_EL = 6 * DEG;   // round 13: lower evening sun (was 8 deg) — longer shadows, stronger low-angle backlight
 /* round 7: painterly cumulus sprite (448x224) — soft layered lobes (wide gaussian-like falloff so overlapping
    billows melt together instead of showing hard cartoon circle rims), sun-lit crowns, cool shade underside,
    dry-brush dabs inside and a feathered ragged rim. mode: 0 day / 1 dusk / 2 night; warm = lit by the low sun */
@@ -1563,7 +1563,7 @@ function buildSkyCanvas(phase) {
   }
   if (!night && !dusk) {
     // warm haze around the sun + bright horizon band under it (drawn under the clouds)
-    bigGlow(sx, sy, 250 * KS, 'rgba(255,246,220,0.78)', 'rgba(255,236,198,0.26)');
+    bigGlow(sx, sy, 300 * KS, 'rgba(255,244,214,0.80)', 'rgba(255,232,190,0.30)');
     for (var oxh = -W; oxh <= W; oxh += W) {
       var hg = g.createRadialGradient(sx + oxh, H * 0.5, 0, sx + oxh, H * 0.5, 320 * KS);
       hg.addColorStop(0, 'rgba(255,244,220,0.55)'); hg.addColorStop(0.5, 'rgba(240,236,224,0.18)'); hg.addColorStop(1, 'rgba(240,236,224,0)');
@@ -1578,7 +1578,7 @@ function buildSkyCanvas(phase) {
     g.fillStyle = '#fffdf6'; g.beginPath(); g.arc(sx, sy, 12 * KS, 0, 6.283); g.fill();
   } else if (dusk) {
     // low orange sun: big warm halo under the clouds, bright band along the horizon, lit cloud undersides
-    bigGlow(sx, sy, 400 * KS, 'rgba(255,172,94,0.92)', 'rgba(255,136,66,0.30)');
+    bigGlow(sx, sy, 520 * KS, 'rgba(255,168,88,0.94)', 'rgba(255,132,62,0.34)');
     for (var oxh2 = -W; oxh2 <= W; oxh2 += W) {
       var hg2 = g.createRadialGradient(sx + oxh2, H * 0.5, 0, sx + oxh2, H * 0.5, 390 * KS);
       hg2.addColorStop(0, 'rgba(255,196,120,0.62)'); hg2.addColorStop(0.45, 'rgba(240,150,110,0.22)'); hg2.addColorStop(1, 'rgba(240,150,110,0)');
@@ -1631,4 +1631,89 @@ function getSkyTexture(phase, renderer, pmrem) {
     } catch (e) { SKY[key].env = null; }
   }
   return SKY[key];
+}
+
+/* ================= round 13: procedural surface noise + aerial-perspective fog scatter (shader hooks) =================
+   Both are pure procedural GLSL injected through onBeforeCompile: no textures, no external files, no extra draw calls.
+   The surface noise is a world-space (or object-space for the car) hash value-noise fbm that fades dust / grime /
+   fine grit into diffuseColor and — on standard/physical materials — varies roughnessFactor.
+   The fog scatter replaces <fog_fragment> so distant geometry takes a warm Mie-like tint toward the sun direction. */
+var PROC_NOISE_GLSL = [
+  'float pnHash(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }',
+  'float pnVal(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);',
+  '  float a = pnHash(i), b = pnHash(i + vec2(1.0, 0.0)), c = pnHash(i + vec2(0.0, 1.0)), d = pnHash(i + vec2(1.0, 1.0));',
+  '  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y); }',
+  'float pnFbm(vec2 p){ return 0.62 * pnVal(p) + 0.38 * pnVal(p * 2.31 + 4.7); }'
+].join('\n');
+
+function installProcNoise(mat, opt) {
+  if (!mat || mat.userData.procNoise) { return mat; }
+  opt = opt || {};
+  var sc = (opt.scale === undefined ? 0.35 : opt.scale);
+  var dust = (opt.dust === undefined ? 0.10 : opt.dust);
+  var grit = (opt.grit === undefined ? 0.045 : opt.grit);
+  var rgh = (opt.rough === undefined ? 0.0 : opt.rough);
+  var lift = (opt.lift === undefined ? 0.0 : opt.lift);
+  var local = !!opt.local;
+  var tag = '|pn' + sc + '_' + dust + '_' + grit + '_' + rgh + '_' + lift + '_' + (local ? 1 : 0);
+  mat.userData.procNoise = { scale: sc, dust: dust, grit: grit, rough: rgh, lift: lift, local: local };
+  var prevOBC = mat.onBeforeCompile;
+  var prevKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = function (shader) {
+    if (prevOBC && prevOBC !== THREE.Material.prototype.onBeforeCompile) { prevOBC.call(mat, shader); }
+    shader.vertexShader = 'varying vec3 vPNPos;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\n  vPNPos = ' + (local ? 'position' : '(modelMatrix * vec4(transformed, 1.0)).xyz') + ';');
+    var inj = '#include <color_fragment>\n  {\n' +
+      '    vec2 pnP = (vPNPos.xz + vec2(vPNPos.y * 0.37, vPNPos.y * 0.53)) * ' + sc.toFixed(3) + ';\n' +
+      '    float pnA = pnFbm(pnP);\n' +
+      '    float pnB = pnVal(pnP * 3.7 + 17.3);\n' +
+      '    float pnDirt = smoothstep(0.40, 0.86, pnA);\n' +
+      '    diffuseColor.rgb *= (1.0 + ' + grit.toFixed(3) + ' * (pnB - 0.5) * 2.0) * (1.0 - ' + dust.toFixed(3) + ' * pnDirt + ' + lift.toFixed(3) + ' * pnDirt * pnB);\n' +
+      '  }';
+    shader.fragmentShader = 'varying vec3 vPNPos;\n' + PROC_NOISE_GLSL + '\n' + shader.fragmentShader.replace('#include <color_fragment>', inj);
+    if (rgh > 0) {
+      var injR = '#include <roughnessmap_fragment>\n  {\n' +
+        '    vec2 pnR = (vPNPos.xz + vec2(vPNPos.y * 0.31, 3.0)) * ' + (sc * 0.83).toFixed(3) + ';\n' +
+        '    float pnRn = pnFbm(pnR);\n' +
+        '    roughnessFactor = clamp(roughnessFactor * (' + (1 - rgh).toFixed(3) + ' + ' + (2 * rgh).toFixed(3) + ' * pnRn), 0.02, 1.0);\n' +
+        '  }';
+      shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', injR);
+    }
+  };
+  mat.customProgramCacheKey = function () {
+    var base = (prevKey && prevKey !== THREE.Material.prototype.customProgramCacheKey) ? prevKey.call(mat) : '';
+    return base + tag;
+  };
+  return mat;
+}
+
+function installFogScatter(mat) {
+  if (!mat || mat.userData.fogScatter) { return mat; }
+  mat.userData.fogScatter = true;
+  var prevOBC = mat.onBeforeCompile;
+  var prevKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = function (shader) {
+    if (prevOBC && prevOBC !== THREE.Material.prototype.onBeforeCompile) { prevOBC.call(mat, shader); }
+    if (RND && RND.fogSun) {
+      shader.uniforms.fogSunDir = RND.fogSun.dir;
+      shader.uniforms.fogSunColor = RND.fogSun.color;
+      shader.uniforms.fogSunMix = RND.fogSun.mix;
+    }
+    shader.vertexShader = 'varying vec3 vFogRay;\n' + shader.vertexShader.replace('#include <fog_vertex>',
+      '#include <fog_vertex>\n  {\n    vec4 frw = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\n    frw = instanceMatrix * frw;\n#endif\n    frw = modelMatrix * frw;\n    vFogRay = frw.xyz - cameraPosition;\n  }');
+    var fogInj = '#ifdef USE_FOG\n  {\n' +
+      '    float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );\n' +
+      '    float fogSunD = max( dot( normalize( vFogRay ), fogSunDir ), 0.0 );\n' +
+      '    float fogSunAmt = ( pow( fogSunD, 3.0 ) * 0.60 + pow( fogSunD, 1.25 ) * 0.40 ) * fogSunMix;\n' +
+      '    vec3 fogCol = mix( fogColor, fogSunColor, clamp( fogSunAmt, 0.0, 1.0 ) );\n' +
+      '    gl_FragColor.rgb = mix( gl_FragColor.rgb, fogCol, fogFactor );\n' +
+      '  }\n#endif';
+    shader.fragmentShader = 'varying vec3 vFogRay;\nuniform vec3 fogSunDir;\nuniform vec3 fogSunColor;\nuniform float fogSunMix;\n' +
+      shader.fragmentShader.replace('#include <fog_fragment>', fogInj);
+  };
+  mat.customProgramCacheKey = function () {
+    var base = (prevKey && prevKey !== THREE.Material.prototype.customProgramCacheKey) ? prevKey.call(mat) : '';
+    return base + '|fogscat';
+  };
+  return mat;
 }

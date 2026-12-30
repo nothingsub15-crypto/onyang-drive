@@ -22,6 +22,7 @@ function mixHex(a, b, t) {
   return rgbHex(lerp(A[0], B[0], t), lerp(A[1], B[1], t), lerp(A[2], B[2], t));
 }
 var DEG = Math.PI / 180;
+var RAD2DEG = 180 / Math.PI;
 /* ================= round 10: reAL terrain — baked DEM grid (AWS Terrain Tiles z14), decimetres relative to the start elevation ================= */
 var TERR = M.terrain || null;
 /* TER(x, y): height of the ground in metres relative to the start point (0 = 온천대로 start, ~-17 at 곡교천 water, +18 at 금곡초, +239 on the far ridge).
@@ -75,9 +76,18 @@ var roadSigns = [], speedSigns = [], landmarkSigns = [], drains = [], arches = [
 var stationB = null;
 var pedPaths = [], pedestrians = [], pedStats = {}, pedSeed = 20261229, pedFrameNo = 0, pedDrawn = 0;
 var CELL = 16, ACELL = 32, GOFF = 1024, MCELL = 100;
-var SUN_AZ = 248 * DEG, SUN_EL = 23 * DEG;
+var SUN_AZ = 248 * DEG, SUN_EL = 17 * DEG;   // round 13: lower afternoon sun (was 23 deg) for low-angle backlight / long shadows
 var SUNX = Math.sin(SUN_AZ) * Math.cos(SUN_EL), SUNY = Math.cos(SUN_AZ) * Math.cos(SUN_EL), SUNZ = Math.sin(SUN_EL);
 var SH_TAN = SUNZ / Math.cos(SUN_EL); // tan(elevation)
+/* round 13: real gear-ratio steering — one physical state (front road-wheel steer angle c.steer, rad) and the steering
+   wheel angle is exactly wheelAngle × STEER_RATIO (degrees). 15:1 class (14~16:1 real passenger car / SUV).
+   Parked lock 0.56 rad (32.1 deg road wheel) -> 481 deg at the steering wheel (~2.7 turns lock to lock). */
+var STEER_RATIO = 15.0;          // steering wheel deg per road wheel deg
+var STEER_LOCK_MAX = 0.56;       // rad, full lock at standstill
+var STEER_GRIP_A = 7.4;          // m/s^2 cornering budget used to size the speed-sensitive lock
+var STEER_WHEEL_RATE_TURN = 720;    // deg/s at the steering wheel (turning into the lock)
+var STEER_WHEEL_RATE_RETURN = 840;  // deg/s (releasing / counter-steering back)
+var STEER_WHEEL_RATE_CASTER = 420;  // deg/s hands-off caster self-centering
 var initialized = false;
 
 var WALLC = ['#e7e0d3', '#dccfba', '#d5c8b1', '#cbc8c2', '#e4d9c5', '#bed3c8', '#d9b9a4', '#c8a58f', '#bd8d76', '#d8dad7', '#e1d3b1', '#c4cbd3', '#efe9dc', '#d0b9a3'];
@@ -2400,11 +2410,11 @@ function placeCarAtStart() {
   S.car.carY = TER(st.x, st.y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(st.x, st.y, st.a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.camYaw = st.a;
   S.lastRoad = { x: st.x, y: st.y, a: st.a };
-  S.shake = 0;
+  S.shake = 0; S.shakeDrive = 0; S.shakeLevel = 0; S._prevSlopePitch = undefined; S._prevOffroad = undefined; S._prevOnBridge = undefined;
   cancelSignals(); if (S.cruise) { S.cruise.on = false; }
 }
 function OD_startGame(mode) {
-  S.mode = mode; S.state = 'drive'; S.t = 0; S.shake = 0; S.noticeT = 0; S.notice = ''; S.noticeQ = []; S.collCd = 0; S.newBest = false;
+  S.mode = mode; S.state = 'drive'; S.t = 0; S.shake = 0; S.shakeDrive = 0; S.shakeLevel = 0; S.noticeT = 0; S.notice = ''; S.noticeQ = []; S.collCd = 0; S.newBest = false;
   S.keys = {};
   for (var kk in kbdHold) { if (kbdHold[kk]) { S.keys[kk] = true; } }   // keys held while clicking start carry over
   placeCarAtStart();
@@ -2467,7 +2477,7 @@ function resetCar(msg) {
   S.car.vl = 0; S.car.gear = 1; S.car.shiftT = 0; S.car.latAcc = 0;
   S.car.carY = TER(lr.x, lr.y); S.car.onBridge = false; S.car.slopePitch = Math.atan(TER_slope(lr.x, lr.y, lr.a, 2.4)); S.car.slopeSin = Math.sin(S.car.slopePitch);
   S.camYaw = lr.a;
-  S.shake = 0;
+  S.shake = 0; S.shakeDrive = 0; S.shakeLevel = 0; S._prevSlopePitch = undefined; S._prevOffroad = undefined; S._prevOnBridge = undefined;
   if (S.cruise) { S.cruise.on = false; }
   notice(msg || '도로로 복귀했습니다', 2.0);
 }
@@ -2590,27 +2600,46 @@ function OD_step(dt) {
     // a car at rest on a slope holds unless the engine or brake is pressed (no creep)
     if (v0 === 0 && !thr && !brk && !hand && !crz && Math.abs(v) < 0.30) { v = 0; }
   }
-  // round 8 steering: bicycle model — yaw rate = v * tan(steer) / wheelbase (2.78 m = 1.42 + 1.36 m axles)
-  // speed-sensitive lock: 32 deg parked, ~13.7 deg at 19 km/h, ~8.7 deg at 30 km/h, ~3.3 deg at 60 km/h, ~1.4 deg at 100 km/h
+  // round 13 steering: bicycle model — yaw rate = v * tan(steer) / wheelbase (2.78 m = 1.42 + 1.36 m axles).
+  // Speed-sensitive lock is now sized to the available grip (corner at ~STEER_GRIP_A m/s^2), so the old 0.56/(1+0.125v+0.024v^2)
+  // curve that made 20-50 km/h feel dull (only 8.7 deg / 4.4 deg of road wheel) is replaced by a livelier, grip-shaped lock:
+  //   standstill 32.1 deg -> 16.4 deg @ 30 km/h -> 6.1 deg @ 50 km/h -> 3.1 deg @ 70 km/h -> 1.5 deg @ 100 km/h
   var av = Math.abs(v);
-  var steerMax = 0.56 / (1 + av * 0.125 + av * av * 0.024);
+  var gripLock = Math.atan((2.78 * STEER_GRIP_A) / (av * av + 0.45));
+  var steerMax = Math.min(STEER_LOCK_MAX, gripLock);
   c.steerMax = steerMax;
   var targetSteer = st * steerMax;
-  // round 10 (NEONBAY-inspired steering feel): a rate-limited rack instead of an exponential snap (turn 2.6 rad/s, return 3.6 rad/s),
-  // plus gentle caster self-centering: with hands off above 4 m/s the front wheels align with the front axle's travel direction
+  // Round 13 rack: a real gear-ratio steering. The rack rate is limited at the STEERING WHEEL in deg/s (540 turn / 640 return /
+  // 300 caster) and converted to road-wheel rad/s through the 15:1 ratio -> 0.63 / 0.74 / 0.35 rad/s at the front wheels.
+  // An ease-out taper over the last ~0.05 rad (11 deg at the wheel) lets the wheel settle into the lock without a hard stop.
+  // Caster self-centering (hands off above 4 m/s) still aligns the front wheels with the front axle's travel direction.
+  var prevSteer = c.steer;
   var towards = (st !== 0) && (c.steer * st >= -1e-6);
   var STUNE = S.steerTune || null;
-  var steerRate = towards ? (STUNE ? STUNE.turn : 2.4) : (STUNE ? STUNE.ret : 3.4);
+  var wheelRateDeg = towards ? (STUNE && STUNE.turnDeg !== undefined ? STUNE.turnDeg : STEER_WHEEL_RATE_TURN)
+    : (STUNE && STUNE.retDeg !== undefined ? STUNE.retDeg : STEER_WHEEL_RATE_RETURN);
+  var steerRate = (wheelRateDeg * DEG) / STEER_RATIO;   // rad/s at the road wheel
   if (st === 0 && av > 4.0 && !hand) {
     // round 11: caster trail toward the front axle's actual travel direction (body slip + yaw arm) instead of the old scripted slip
     var fslip = Math.atan2((c.vl || 0) + (c.yawRate || 0) * 1.42, Math.max(av, 0.6));
     var casterTarget = (STUNE && STUNE.casterK !== undefined ? STUNE.casterK : 0.8) * clamp(fslip, -0.30, 0.30);
     targetSteer = casterTarget;
-    steerRate = STUNE ? STUNE.caster : 1.0;
+    steerRate = ((STUNE && STUNE.casterDeg !== undefined ? STUNE.casterDeg : STEER_WHEEL_RATE_CASTER) * DEG) / STEER_RATIO;
   }
-  c.steer += clamp(targetSteer - c.steer, -steerRate * dt, steerRate * dt);
-  if (st === 0 && Math.abs(c.steer) < 2e-4) { c.steer = 0; }
-  var scrub = 1 - 0.28 * Math.min(1, av / 34);        // subtle high-speed understeer curve
+  var dSteer = targetSteer - c.steer;
+  var maxStep = steerRate * dt;
+  var adS = Math.abs(dSteer);
+  if (adS < 0.05) { maxStep *= Math.max(0.25, adS / 0.05); }   // smooth ease-out into the target (no snap stop)
+  if (adS <= maxStep) { c.steer = targetSteer; } else { c.steer += (dSteer > 0 ? maxStep : -maxStep); }
+  if (st === 0 && Math.abs(targetSteer) < 2e-4 && Math.abs(c.steer) < 4e-4) { c.steer = 0; }
+  // one physical state -> exact gear-ratio linkage: steering wheel deg = road wheel deg × STEER_RATIO
+  c.wheelAngle = c.steer;
+  c.wheelAngleDeg = c.steer * RAD2DEG;
+  c.steerRatio = STEER_RATIO;
+  c.steerWheelDeg = c.steer * STEER_RATIO * RAD2DEG;
+  c.steerWheelVel = dt > 0 ? ((c.steer - prevSteer) * STEER_RATIO * RAD2DEG) / dt : 0;   // deg/s at the steering wheel
+  c.steerWheelMaxDeg = steerMax * STEER_RATIO * RAD2DEG;
+  var scrub = 1 - 0.24 * Math.min(1, av / 34);        // subtle high-speed understeer curve
   var yawRate = (v / 2.78) * Math.tan(c.steer) * scrub;
   if (hand) { yawRate *= 1.55; }
   c.yawRate = yawRate;
@@ -2789,6 +2818,28 @@ function OD_step(dt) {
     }
   }
   if (offroad && Math.abs(v) > 2.5 && S._bumpCd <= 0) { S.cabinKick = Math.min(0.4, (S.cabinKick || 0) + 0.03 + Math.min(0.05, Math.abs(v) * 0.004)); S._bumpCd = 0.18; }
+  // ---- round 13: cinematic camera shake (continuous road/speed/off-road micro-vibration + decaying transition kicks) ----
+  // 0 while stationary or creeping; high-speed (45+ km/h) adds a faint rumble, off-road a rougher coarse shake,
+  // ramp/slope joins, bridge deck joins and curb/off-road transitions throw a decaying impulse (consumed by setupCameraForView).
+  var kmhS = av * 3.6;
+  var spdK = clamp((kmhS - 45) / 75, 0, 1);
+  var sBass = Math.sin(c.x * 1.9 + c.y * 2.7) * 0.5 + Math.sin(c.x * 4.3 - c.y * 3.7 + 1.3) * 0.35 + Math.sin(c.x * 9.1 + c.y * 7.9 + 0.4) * 0.15;
+  var driveAmp = spdK * spdK * (0.72 + 0.28 * sBass) * 0.24;
+  driveAmp += Math.min(0.08, Math.abs(c.latAcc || 0) * 0.006) * spdK;
+  if (offroad) { driveAmp = Math.max(driveAmp, clamp(kmhS / 10, 0, 1) * (0.18 + 0.50 * clamp(kmhS / 45, 0, 1)) * (0.60 + 0.40 * sBass)); }
+  if (Math.abs(v) < 0.3) { driveAmp = 0; }
+  S.shakeDrive = driveAmp;
+  var spNow = c.slopePitch || 0;
+  if (S._prevSlopePitch !== undefined && Math.abs(v) > 3) {
+    var dsp = Math.abs(spNow - S._prevSlopePitch) / Math.max(dt, 1e-3);
+    if (dsp > 0.55) { S.shake = Math.max(S.shake, Math.min(0.5, 0.12 + dsp * 0.12)); }
+  }
+  S._prevSlopePitch = spNow;
+  if (S._prevOffroad !== undefined && S._prevOffroad !== offroad && Math.abs(v) > 2.5) { S.shake = Math.max(S.shake, Math.min(0.45, 0.14 + Math.abs(v) * 0.012)); }
+  S._prevOffroad = offroad;
+  if (S._prevOnBridge !== undefined && S._prevOnBridge !== !!c.onBridge && Math.abs(v) > 2.5) { S.shake = Math.max(S.shake, 0.16 + Math.min(0.18, Math.abs(v) * 0.006)); }
+  S._prevOnBridge = !!c.onBridge;
+  S.shakeLevel = Math.min(1.5, (S.shake || 0) + (S.shakeDrive || 0));
   if (S.mode === 'mission') { updateMission(dt); }
 }
 
