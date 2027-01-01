@@ -97,7 +97,7 @@ var OD = window.OD = {
   specs: function () { return { carLen: CAR_HL * 2, carWid: CAR_HW * 2, carH: CAR_H, floorH: FLOOR_H, winW: WIN_W, winH: WIN_H, winSill: WIN_SILL, eyeHood: 1.44, eyeCockpit: 1.235, pedHMin: 1.60, pedHMax: 1.75, laneW: 3.2 }; },
   onRoad: function (x, y) { return !!roadAt(x, y); },
   insideBuilding: inBuilding, inWaterAt: inWater,
-  nearestRoadName: function (x, y) { var nb = nearestSeg(x, y, 1); return nb && nb.onRoad ? nb.s.n : ''; },
+  nearestRoadName: function (x, y) { var nb = nearestSeg(x, y, 1); return nb && nb.road ? nb.road.n : ''; },
   groundAt: function (x, y) { var nb = nearestSeg(x, y, 1); if (nb && nb.onRoad) { return 'road'; } var at = inDrivableArea(x, y); return at || 'ground'; },
   trafficList: function () { return traffic; },
   shoveTraffic: function (x, y, r) { for (var i = 0; i < traffic.length; i++) { var tc = traffic[i]; if (Math.hypot(tc.x - x, tc.y - y) < r) { tc.s = (tc.s + 70) % (tc.r.trLen || 100); } } },

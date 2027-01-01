@@ -876,6 +876,7 @@ function updateTrain(dt) {
 /* ---- helpers on the world ---- */
 function nearestSeg(x, y, r) {
   var ci = Math.floor(x / CELL), cj = Math.floor(y / CELL), best = null, bd = 1e9;
+  var onS = null, onD = 1e9;   // round 16 fix: nearest segment whose road SURFACE contains (x, y)
   for (var gx = ci - r; gx <= ci + r; gx++) {
     for (var gy = cj - r; gy <= cj + r; gy++) {
       var arr = getGrid(segGrid, gx, gy); if (!arr) { continue; }
@@ -886,11 +887,17 @@ function nearestSeg(x, y, r) {
         var qx = s.x1 + dx * t, qy = s.y1 + dy * t;
         var d = Math.hypot(x - qx, y - qy);
         if (d < bd) { bd = d; best = { s: s, d: d, qx: qx, qy: qy, tx: dx / (Math.sqrt(l2) || 1), ty: dy / (Math.sqrt(l2) || 1), t: t }; }
+        // round 16 fix: on the outer lane of a wide road (trunk 20 m, primary 20.6 m) the nearest CENTRE LINE can be a
+        // narrow service/track beside it (sw=0), which used to flip onRoad to false -> '도로 밖 · 서행'.  A point is on
+        // road when ANY segment's surface contains it (same width + 0.75*sidewalk + 0.4 margin as before); `road` is
+        // the nearest such segment (identical to best.s whenever the nearest segment itself is on road).
+        if (d <= s.w / 2 + s.sw * 0.75 + 0.4 && d < onD) { onD = d; onS = s; }
       }
     }
   }
   if (!best) { return null; }
-  best.onRoad = (best.d <= best.s.w / 2 + best.s.sw * 0.75 + 0.4);
+  best.onRoad = !!onS;
+  best.road = onS;   // road segment whose surface the point is on (null when off road): name / limit / one-way
   return best;
 }
 function roadAt(x, y) {
@@ -925,8 +932,20 @@ function inDrivableArea(x, y) {
 }
 function inWater(x, y) {
   // a bridge deck carries the road over the water: the road surface on a bridge is not water
-  var nb0 = nearestSeg(x, y, 1);
-  if (nb0 && nb0.s.b && nb0.d <= nb0.s.w / 2 + 0.25) { return false; }
+  // round 16 fix: any nearby bridge road whose deck contains the point (not only the single nearest segment, which can
+  // be a narrow road beside the bridge on its outer lane)
+  var ciB = Math.floor(x / CELL), cjB = Math.floor(y / CELL);
+  for (var gxB = ciB - 1; gxB <= ciB + 1; gxB++) {
+    for (var gyB = cjB - 1; gyB <= cjB + 1; gyB++) {
+      var arrB = getGrid(segGrid, gxB, gyB); if (!arrB) { continue; }
+      for (var iB = 0; iB < arrB.length; iB++) {
+        var sb = arrB[iB]; if (!sb.b) { continue; }
+        var dxb = sb.x2 - sb.x1, dyb = sb.y2 - sb.y1, l2b = dxb * dxb + dyb * dyb;
+        var tb = l2b > 1e-6 ? clamp(((x - sb.x1) * dxb + (y - sb.y1) * dyb) / l2b, 0, 1) : 0;
+        if (Math.hypot(x - (sb.x1 + dxb * tb), y - (sb.y1 + dyb * tb)) <= sb.w / 2 + 0.25) { return false; }
+      }
+    }
+  }
   var ci = Math.floor(x / ACELL), cj = Math.floor(y / ACELL);
   for (var gx = ci - 1; gx <= ci + 1; gx++) {
     for (var gy = cj - 1; gy <= cj + 1; gy++) {
@@ -951,8 +970,20 @@ function inWater(x, y) {
   return false;
 }
 function onRoadSurface(x, y, pad) {
-  var nb = nearestSeg(x, y, 1);
-  return !!(nb && nb.d < nb.s.w / 2 + (pad || 0.3));
+  // round 16 fix: true when ANY nearby segment's carriageway contains the point (the nearest-centre-line-only test
+  // missed the outer lane of a wide road beside a narrow service/track) — used for tree/lamp/pole/sign placement
+  var p = pad || 0.3, ci = Math.floor(x / CELL), cj = Math.floor(y / CELL);
+  for (var gx = ci - 1; gx <= ci + 1; gx++) {
+    for (var gy = cj - 1; gy <= cj + 1; gy++) {
+      var arr = getGrid(segGrid, gx, gy); if (!arr) { continue; }
+      for (var i = 0; i < arr.length; i++) {
+        var s = arr[i], dx = s.x2 - s.x1, dy = s.y2 - s.y1, l2 = dx * dx + dy * dy;
+        var t = l2 > 1e-6 ? clamp(((x - s.x1) * dx + (y - s.y1) * dy) / l2, 0, 1) : 0;
+        if (Math.hypot(x - (s.x1 + dx * t), y - (s.y1 + dy * t)) < s.w / 2 + p) { return true; }
+      }
+    }
+  }
+  return false;
 }
 /* ---- round 9: elevated road overpass height ----
    ovElevS: smoothstep ramps (length ov.ramp) at both ends, flat deck (ov.heff) in between.
@@ -2513,13 +2544,16 @@ function OD_step(dt) {
   var drivableSurface = onRoad || !!areaType;
   var offroad = !drivableSurface;
   c.onRoad = drivableSurface;
-  c.road = (onRoad && nb.s.n) ? nb.s.n : '';
-  c.limit = onRoad ? roadLimit(nb.s) : 0;
+  // round 16 fix: name / speed limit / one-way come from the road whose surface the car is on (nb.road is the
+  // nearest segment that satisfies the onRoad test, so it is the nearest segment itself in the normal case)
+  var onS = onRoad ? nb.road : null;
+  c.road = (onS && onS.n) ? onS.n : '';
+  c.limit = onS ? roadLimit(onS) : 0;
   // round 6: wrong-way warning when driving against a one-way street for 3+ s
   var wwv = 0;
-  if (onRoad && nb.s.o && Math.abs(c.v) > 1.5) {
-    var wdx = nb.s.x2 - nb.s.x1, wdy = nb.s.y2 - nb.s.y1, wdl = Math.hypot(wdx, wdy) || 1;
-    var wdot = (Math.sin(c.a) * wdx + Math.cos(c.a) * wdy) / wdl * nb.s.o;
+  if (onS && onS.o && Math.abs(c.v) > 1.5) {
+    var wdx = onS.x2 - onS.x1, wdy = onS.y2 - onS.y1, wdl = Math.hypot(wdx, wdy) || 1;
+    var wdot = (Math.sin(c.a) * wdx + Math.cos(c.a) * wdy) / wdl * onS.o;
     if (wdot < -0.25) { wwv = 1; }
   }
   if (wwv) { S.wrongT = (S.wrongT || 0) + dt; } else { S.wrongT = Math.max(0, (S.wrongT || 0) - dt * 2.5); }
@@ -13802,7 +13836,7 @@ var OD = window.OD = {
   specs: function () { return { carLen: CAR_HL * 2, carWid: CAR_HW * 2, carH: CAR_H, floorH: FLOOR_H, winW: WIN_W, winH: WIN_H, winSill: WIN_SILL, eyeHood: 1.44, eyeCockpit: 1.235, pedHMin: 1.60, pedHMax: 1.75, laneW: 3.2 }; },
   onRoad: function (x, y) { return !!roadAt(x, y); },
   insideBuilding: inBuilding, inWaterAt: inWater,
-  nearestRoadName: function (x, y) { var nb = nearestSeg(x, y, 1); return nb && nb.onRoad ? nb.s.n : ''; },
+  nearestRoadName: function (x, y) { var nb = nearestSeg(x, y, 1); return nb && nb.road ? nb.road.n : ''; },
   groundAt: function (x, y) { var nb = nearestSeg(x, y, 1); if (nb && nb.onRoad) { return 'road'; } var at = inDrivableArea(x, y); return at || 'ground'; },
   trafficList: function () { return traffic; },
   shoveTraffic: function (x, y, r) { for (var i = 0; i < traffic.length; i++) { var tc = traffic[i]; if (Math.hypot(tc.x - x, tc.y - y) < r) { tc.s = (tc.s + 70) % (tc.r.trLen || 100); } } },
